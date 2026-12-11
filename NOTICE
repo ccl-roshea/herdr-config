@@ -1,0 +1,12 @@
+herdr-config
+
+This repository includes code ported from the example
+`examples/herdr-app-cao-window` of CLI Agent Orchestrator
+(https://github.com/awslabs/cli-agent-orchestrator), tag v2.6.0,
+licensed under the Apache License, Version 2.0.
+The ported files are changed from the original; each change is in this
+repository's git history.
+
+The original NOTICE of that work:
+
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
