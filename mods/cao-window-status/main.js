@@ -1,3 +1,4 @@
+// Changed by herdr-config from CAO v2.6.0 examples/herdr-app-cao-window: no setWindowTitle call (the main window's title stays the operator's).
 // The status bar: "cao, S sessions, A asking, R replied, W working" (middle dots between the parts) from Herdr's
 // push data (no HTTP). Each count is a button with a resting faint fill, a hover and, for the filter that is on, a
 // highlight; asking, replied and working filter the Sessions block, and the sessions part clears the filter. A
@@ -11,13 +12,13 @@
 // lease record is harmless.
 import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { exec, machines, spaces, terminals, theme, props, shared, setShared, setBadge, setWindowTitle, checking } from "herdr";
+import { exec, machines, spaces, terminals, theme, props, shared, setShared, setBadge, checking } from "herdr";
 import { callCao } from "./cao.js";
 import { createStore } from "./store.js";
 import { openDialog, dialogBusyNotice } from "./ui.js";
 import { draftCall } from "./draft-view.js";
 import { buildModel, holdModel, statusCounts, seenState, nextFilter } from "./logic.js";
-import { statusParts, authorDeletes, afterDelete, deleteStarted, deleteEnded, WINDOW_TITLE } from "./shell.js";
+import { statusParts, authorDeletes, afterDelete, deleteStarted, deleteEnded } from "./shell.js";
 
 const KEYS = { filter: "caowin.filter", cao: "caowin.cao", authors: "caowin.authors", drafts: "caowin.drafts", dialog: "caowin.dialog" };
 const listOf = (v) => (Array.isArray(v) ? v : []);
@@ -30,7 +31,6 @@ export default class CaoStatus extends View {
     this.machine = undefined;                       // the CAO machine of the last model, for the delete calls
     this.inFlight = [];                             // the names this mod has a DELETE out for (in memory only)
     if (checking()) return;                         // a check renders once: no timers, no badge, no title, no exec
-    setWindowTitle(WINDOW_TITLE);                   // once: the title does not outlive the app, so it is set at every start, never in render
     this.syncBadge();
     cx.timer.every(1000, () => { this.syncBadge(); this.cleanAuthors(); });
   }
