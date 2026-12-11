@@ -1,0 +1,80 @@
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { BUILD_MODS, bundleFileList, buildMods } from "../build.mjs";
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "build-test-"));
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+const listTree = (dir) =>
+  fs
+    .readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((d) => d.isFile())
+    .map((d) => path.relative(dir, path.join(d.parentPath, d.name)))
+    .sort();
+
+// A small copy of the repository: the real lib, mods and bundler, so the build runs on what ships.
+const copyRepo = (name) => {
+  const root = path.join(tmp, name);
+  for (const rel of ["lib", "mods", "scripts/bundle.sh"]) fs.cpSync(path.join(repo, rel), path.join(root, rel), { recursive: true });
+  return root;
+};
+
+test("U1 builds the side mod only", () => {
+  assert.deepEqual(BUILD_MODS, ["cao-window-side"]);
+});
+
+test("the file list is lib/*.js, then the mod's other .js, then main.js, each group in byte order", () => {
+  const root = path.join(tmp, "order");
+  for (const f of ["lib/a.js", "lib/Z.js", "lib/b.test.mjs", "mods/m/main.js", "mods/m/z.js", "mods/m/B.js", "mods/m/mod.json"]) {
+    fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+    fs.writeFileSync(path.join(root, f), "");
+  }
+  assert.deepEqual(
+    bundleFileList(root, "m").map((f) => path.relative(root, f)),
+    ["lib/Z.js", "lib/a.js", "mods/m/B.js", "mods/m/z.js", "mods/m/main.js"],
+  );
+});
+
+test("the build writes dist/mods/cao-window-side with main.js, mod.json and the three drawings, and nothing else anywhere", () => {
+  const root = copyRepo("one");
+  const before = listTree(root);
+  buildMods(root);
+  const added = listTree(root).filter((f) => !before.includes(f));
+  assert.deepEqual(added, [
+    "dist/mods/cao-window-side/crown.svg",
+    "dist/mods/cao-window-side/main.js",
+    "dist/mods/cao-window-side/mod.json",
+    "dist/mods/cao-window-side/pin-filled.svg",
+    "dist/mods/cao-window-side/pin-tilted.svg",
+  ]);
+  const main = fs.readFileSync(path.join(root, "dist/mods/cao-window-side/main.js"), "utf8");
+  assert.doesNotMatch(main, /from\s+["']\.\.?\//, "no relative import is left");
+  assert.match(main, /from "herdr"/, "the host import stays");
+});
+
+test("a second build, from a different locale, is byte-identical and rebuilds from clean", () => {
+  const root = copyRepo("twice");
+  buildMods(root, { env: { ...process.env, LC_ALL: "en_US.UTF-8", LANG: "en_US.UTF-8" } });
+  const first = fs.readFileSync(path.join(root, "dist/mods/cao-window-side/main.js"));
+  fs.writeFileSync(path.join(root, "dist/mods/cao-window-side/stale.js"), "x");
+  buildMods(root, { env: { ...process.env, LC_ALL: "C" } });
+  assert.ok(first.equals(fs.readFileSync(path.join(root, "dist/mods/cao-window-side/main.js"))));
+  assert.equal(fs.existsSync(path.join(root, "dist/mods/cao-window-side/stale.js")), false);
+});
+
+test("a bundler error fails the build with its message", () => {
+  const root = copyRepo("broken");
+  fs.writeFileSync(path.join(root, "scripts/bundle.sh"), "echo boom >&2; exit 3\n");
+  assert.throws(() => buildMods(root), /boom/);
+});
+
+test("a mod with no mod.json is refused", () => {
+  const root = copyRepo("nomodjson");
+  fs.rmSync(path.join(root, "mods/cao-window-side/mod.json"));
+  assert.throws(() => buildMods(root), /mod\.json/);
+});

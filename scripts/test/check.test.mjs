@@ -1,0 +1,106 @@
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { onPath, runChecks } from "../check.mjs";
+import { CHECKS } from "../checks.mjs";
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "check-test-"));
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+const quiet = () => {
+  const lines = [];
+  return { lines, log: (l) => lines.push(l) };
+};
+const pass = (name) => ({ name, run: async () => ({ status: "pass" }) });
+
+test("all checks passing exits 0 and the summary counts them, with durations", async () => {
+  const { lines, log } = quiet();
+  const r = await runChecks([pass("a"), pass("b")], { log, hasTool: () => true });
+  assert.equal(r.exitCode, 0);
+  assert.match(lines[0], /^ok a \(\d+ ms\)$/);
+  assert.match(lines.at(-1), /^2 passed, 0 failed, 0 skipped \(\d+ ms total\)$/);
+});
+
+test("a failing check exits non-zero, prints its detail, and later checks still run", async () => {
+  const { lines, log } = quiet();
+  const bad = { name: "bad", run: async () => ({ status: "fail", detail: "lib/x.js: broken" }) };
+  const r = await runChecks([bad, pass("after")], { log, hasTool: () => true });
+  assert.equal(r.exitCode, 1);
+  assert.ok(lines.some((l) => /^FAIL bad \(\d+ ms\)$/.test(l)));
+  assert.ok(lines.includes("  lib/x.js: broken"));
+  assert.ok(lines.some((l) => l.startsWith("ok after")));
+});
+
+test("a check that throws is a fail, not a crash", async () => {
+  const { lines, log } = quiet();
+  const r = await runChecks(
+    [
+      {
+        name: "boom",
+        run: async () => {
+          throw new Error("no dist");
+        },
+      },
+    ],
+    { log, hasTool: () => true },
+  );
+  assert.equal(r.exitCode, 1);
+  assert.ok(lines.includes("  no dist"));
+});
+
+test("a check whose tool is missing prints one skip line, is not counted passed, and does not fail the run", async () => {
+  const { lines, log } = quiet();
+  let ran = false;
+  const modCheck = { name: "mod check", needs: ["herdr-app"], run: async () => ((ran = true), { status: "pass" }) };
+  const r = await runChecks([pass("a"), modCheck], { log, hasTool: (t) => t !== "herdr-app" });
+  assert.equal(ran, false);
+  assert.equal(r.exitCode, 0);
+  assert.equal(lines.filter((l) => l.startsWith("skip")).length, 1);
+  assert.match(
+    lines.find((l) => l.startsWith("skip")),
+    /^skip mod check: herdr-app not found \(\d+ ms\)$/,
+  );
+  assert.match(lines.at(-1), /^1 passed, 0 failed, 1 skipped/);
+  assert.deepEqual(
+    r.results.map((x) => x.status),
+    ["pass", "skip"],
+  );
+});
+
+test("a check may skip itself with a reason", async () => {
+  const { lines, log } = quiet();
+  const r = await runChecks([{ name: "s", run: async () => ({ status: "skip", detail: "no display" }) }], { log, hasTool: () => true });
+  assert.equal(r.exitCode, 0);
+  assert.match(lines[0], /^skip s: no display/);
+});
+
+test("a check returning an unknown status is a fail", async () => {
+  const { log } = quiet();
+  const r = await runChecks([{ name: "odd", run: async () => ({ status: "passed" }) }], { log, hasTool: () => true });
+  assert.equal(r.exitCode, 1);
+});
+
+test("the registry runs build, ported tests, notice, bundle, layout, lint, unit tests and coverage, mod check, in that order", () => {
+  assert.deepEqual(
+    CHECKS.map((c) => c.name),
+    ["build", "ported tests", "notice", "bundle", "layout", "lint", "unit tests and coverage", "mod check"],
+  );
+  assert.deepEqual(CHECKS.find((c) => c.name === "mod check").needs, ["herdr-app"]);
+  for (const c of CHECKS) assert.equal(typeof c.run, "function", c.name);
+});
+
+test("the registry's notice and layout checks pass on this repository", async () => {
+  for (const name of ["notice", "layout"]) assert.equal((await CHECKS.find((c) => c.name === name).run()).status, "pass", name);
+});
+
+test("onPath finds an executable on PATH and not a missing or non-executable one", () => {
+  fs.writeFileSync(path.join(tmp, "tool-x"), "#!/bin/sh\n", { mode: 0o755 });
+  fs.writeFileSync(path.join(tmp, "plain"), "", { mode: 0o644 });
+  const env = { PATH: `/nonexistent${path.delimiter}${tmp}` };
+  assert.equal(onPath("tool-x", env), true);
+  assert.equal(onPath("plain", env), false);
+  assert.equal(onPath("nope", env), false);
+  assert.equal(onPath("tool-x", {}), false);
+});

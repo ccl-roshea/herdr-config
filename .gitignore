@@ -1,0 +1,4 @@
+# herdr-config
+dist/
+node_modules/
+coverage/
