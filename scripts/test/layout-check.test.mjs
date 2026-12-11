@@ -1,0 +1,85 @@
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { checkCaoLayout, checkLayouts, checkOtherLayout } from "../lib/layout-check.mjs";
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "layout-check-test-"));
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+const block = (id, mod, props) => ({ id, type: "block", content: { mod, ...(props ? { props } : {}) } });
+const layout = (...blocks) => ({ id: "root", type: "row", children: [{ id: "sidebar", type: "column", children: blocks }] });
+const brand = block("brand", "workspace-chrome");
+const side = (machine = "cao-local") => block("cao-sessions", "cao-window-side", { machine, caoPort: 9889, section: "sessions" });
+const all = () => true;
+
+test("a layout with Herdr's brand and a cao-window-side block on cao-local passes", () => {
+  assert.deepEqual(checkCaoLayout(layout(brand, side()), all), []);
+});
+
+test("a cao-window-* mod with no folder fails, naming it", () => {
+  const problems = checkCaoLayout(layout(brand, side()), () => false);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /cao-sessions.*cao-window-side.*no folder/);
+});
+
+test("a cao-window-* block whose machine is not cao-local fails", () => {
+  assert.match(checkCaoLayout(layout(brand, side("cao")), all)[0], /cao-sessions: machine is "cao", want "cao-local"/);
+  assert.equal(checkCaoLayout(layout(brand, block("x", "cao-window-side")), all).length, 1, "no props at all");
+});
+
+test("no brand block of Herdr's own fails", () => {
+  assert.match(checkCaoLayout(layout(side()), all)[0], /brand/);
+  const caoBrand = block("brand", "cao-window-brand", { machine: "cao-local" });
+  const problems = checkCaoLayout(layout(caoBrand, side()), all);
+  assert.ok(problems.some((p) => /no block "brand" of Herdr's own/.test(p)));
+  assert.ok(problems.some((p) => /cao-window-brand is not shipped/.test(p)));
+});
+
+test("a block naming cao-window-toast fails", () => {
+  const problems = checkCaoLayout(layout(brand, side(), block("t", "cao-window-toast", { machine: "cao-local" })), all);
+  assert.deepEqual(problems, ["t: cao-window-toast is not shipped"]);
+});
+
+test("Herdr's built-in mods are not checked for folders", () => {
+  const seen = [];
+  checkCaoLayout(layout(brand, block("files", "files"), block("ch", "changes"), side()), (m) => (seen.push(m), true));
+  assert.deepEqual(seen, ["cao-window-side"]);
+});
+
+test("another shipped layout that names a cao-window-* mod fails; one without passes", () => {
+  assert.match(
+    checkOtherLayout(layout(brand, side()), "layouts/focus.json")[0],
+    /layouts\/focus\.json: cao-sessions names cao-window-side/,
+  );
+  assert.deepEqual(checkOtherLayout(layout(brand), "layouts/focus.json"), []);
+});
+
+test("checkLayouts reads layouts/: cao.json against the mods, the other layouts for CAO mods, ported references skipped", () => {
+  const root = path.join(tmp, "repo");
+  fs.mkdirSync(path.join(root, "layouts"), { recursive: true });
+  fs.mkdirSync(path.join(root, "mods/cao-window-side"), { recursive: true });
+  fs.writeFileSync(path.join(root, "layouts/cao.json"), JSON.stringify(layout(brand, side())));
+  fs.writeFileSync(path.join(root, "layouts/cao-window.json"), JSON.stringify(layout(side("cao"))));
+  assert.deepEqual(checkLayouts(root, ["layouts/cao-window.json"]), []);
+  fs.writeFileSync(path.join(root, "layouts/focus.json"), JSON.stringify(layout(side())));
+  assert.equal(checkLayouts(root, ["layouts/cao-window.json"]).length, 1);
+  fs.writeFileSync(path.join(root, "layouts/focus.json"), "{");
+  assert.match(checkLayouts(root, ["layouts/cao-window.json"])[0], /layouts\/focus\.json: not JSON/);
+  fs.rmSync(path.join(root, "layouts/cao.json"));
+  assert.ok(checkLayouts(root, []).some((p) => /layouts\/cao\.json: missing/.test(p)));
+});
+
+test("the real layouts/cao.json passes", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(repo, "upstream-manifest.json"), "utf8"));
+  assert.deepEqual(
+    checkLayouts(
+      repo,
+      manifest.files.map((f) => f.local),
+    ),
+    [],
+  );
+});

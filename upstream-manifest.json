@@ -1,0 +1,290 @@
+{
+  "source": {
+    "repository": "https://github.com/awslabs/cli-agent-orchestrator",
+    "path": "examples/herdr-app-cao-window",
+    "tag": "v2.6.0",
+    "commit": "1e8ca3aef851dca6694c626f354f654ca3c9f53b"
+  },
+  "files": [
+    {
+      "upstream": "layouts/cao-window.json",
+      "local": "layouts/cao-window.json",
+      "sha256": "3c6cbf6f133711d51f30fb245c20fa74ffa98cc8f5a92b7fa4243fbd973ae909"
+    },
+    {
+      "upstream": "lib/agents.js",
+      "local": "lib/agents.js",
+      "sha256": "9653a415de98fa0309153539ba8e21c9f602858e28f97ed236699c5cdaad37fd"
+    },
+    {
+      "upstream": "lib/agents.test.mjs",
+      "local": "lib/agents.test.mjs",
+      "sha256": "e09ac9252cdb66635393c63048f7c9375c74de6ca045508cfeb1c00980b00016"
+    },
+    {
+      "upstream": "lib/cao.js",
+      "local": "lib/cao.js",
+      "sha256": "4344e2a905a72904baa918792ad8589cd5a77d93d84a8b784a03b6772bd04e1f"
+    },
+    {
+      "upstream": "lib/cao.test.mjs",
+      "local": "lib/cao.test.mjs",
+      "sha256": "3c9a00c5919244af8ab8a82af1896473c1c3832f3c3268d81c44ba7a228800cd"
+    },
+    {
+      "upstream": "lib/draft-followups.test.mjs",
+      "local": "lib/draft-followups.test.mjs",
+      "sha256": "2e23dd186925882ba2d9f64434988984aca775f415ecca98c32cf61e618ad30a"
+    },
+    {
+      "upstream": "lib/draft-view.js",
+      "local": "lib/draft-view.js",
+      "sha256": "3c39f492c2096d606abd3ede28782082cdfceafb0653472b603c0532b9cee5f4"
+    },
+    {
+      "upstream": "lib/draft-view.test.mjs",
+      "local": "lib/draft-view.test.mjs",
+      "sha256": "18c6328bc6017c0b2bba400194bddd1a733b00bb1c8e5063b5e1fcae0b163fdd"
+    },
+    {
+      "upstream": "lib/draft.js",
+      "local": "lib/draft.js",
+      "sha256": "5e345e52cfac4c1c4b03388a3509908e3a3cee35e69652c8c8e33272e0d86fb3"
+    },
+    {
+      "upstream": "lib/draft.test.mjs",
+      "local": "lib/draft.test.mjs",
+      "sha256": "fc0ee4e487d911ed2b866fbdfb8440a2ff4963fd6e3e593ed9320d782fc11482"
+    },
+    {
+      "upstream": "lib/flows-followups.test.mjs",
+      "local": "lib/flows-followups.test.mjs",
+      "sha256": "604d940ce14484c1f72eec4f9244568532f0f5c04502141585c9e99251bc9634"
+    },
+    {
+      "upstream": "lib/flows-form.test.mjs",
+      "local": "lib/flows-form.test.mjs",
+      "sha256": "ef553391b9c9a30017ab1bc232c9bee82db2270628b1e4a2aa974d3d8fb93fc2"
+    },
+    {
+      "upstream": "lib/flows.js",
+      "local": "lib/flows.js",
+      "sha256": "cd27ef4107ae0f4229d105537ffa30f88c4ad0869b6ddf5aeb4796906af0b917"
+    },
+    {
+      "upstream": "lib/flows.test.mjs",
+      "local": "lib/flows.test.mjs",
+      "sha256": "408113eb409f0fa77a795a2054648570ba16533f26af5dd7d48305fd2725132c"
+    },
+    {
+      "upstream": "lib/honesty.js",
+      "local": "lib/honesty.js",
+      "sha256": "40b3bb17dc32ebad8066b16fedd86b5e78baf6fdbfa07d0b75608a51262a2e3d"
+    },
+    {
+      "upstream": "lib/honesty.test.mjs",
+      "local": "lib/honesty.test.mjs",
+      "sha256": "8fa044474b71b04608f7912256084ed009f6ac6f7849814389829af8057df913"
+    },
+    {
+      "upstream": "lib/launch-followups.test.mjs",
+      "local": "lib/launch-followups.test.mjs",
+      "sha256": "5227f4a0d7d8896888ff71ae24266449f28f92ebc0c69200d2fe754714b00f27"
+    },
+    {
+      "upstream": "lib/launch.js",
+      "local": "lib/launch.js",
+      "sha256": "1a0c0bfb2fd9cf9a0b315717fda8c196e31213bbff29468bd53ada233d8b19de"
+    },
+    {
+      "upstream": "lib/launch.test.mjs",
+      "local": "lib/launch.test.mjs",
+      "sha256": "94b287202b0b7fafd70efbb6e3de2d5b9da35e4901aa0a2a62b1d8b1d17678bd"
+    },
+    {
+      "upstream": "lib/logic.js",
+      "local": "lib/logic.js",
+      "sha256": "d8a14fc3d71f9df52fd83e199ca6ca8feeeaab64e6f7502885d6e15825eed696"
+    },
+    {
+      "upstream": "lib/logic.test.mjs",
+      "local": "lib/logic.test.mjs",
+      "sha256": "b6826a1c374804f02c185bf45cae48730061ccd67a92581690689db5557301d0"
+    },
+    {
+      "upstream": "lib/names.test.mjs",
+      "local": "lib/names.test.mjs",
+      "sha256": "cf8c95643d1f2c83e027a56b479ff2873a104b2a165249c214c109fe59e86d1e"
+    },
+    {
+      "upstream": "lib/shell.js",
+      "local": "lib/shell.js",
+      "sha256": "52aeccc3f913f293114dfd5c1d2da95ab4b269886200cdb88215e7e6e6f4ad09"
+    },
+    {
+      "upstream": "lib/shell.test.mjs",
+      "local": "lib/shell.test.mjs",
+      "sha256": "434606fdf735a3c3e6f9e1975f470108fc370b90d22523a8736ffeb961c30fcd"
+    },
+    {
+      "upstream": "lib/store.js",
+      "local": "lib/store.js",
+      "sha256": "e882070d2701cfdea8ad74bcdb9de64bc9a192d714c6e58aa6a1a6aed6761643"
+    },
+    {
+      "upstream": "lib/store.test.mjs",
+      "local": "lib/store.test.mjs",
+      "sha256": "eed258c2a430bac8c5e3230ab579de23c9babd0375de86f9ee40df5dec413a38"
+    },
+    {
+      "upstream": "lib/ui.js",
+      "local": "lib/ui.js",
+      "sha256": "3c87c8235eb1ce282cb7c6eb77f0819e0597c94364b9d533d4751c14656cea9f"
+    },
+    {
+      "upstream": "lib/widgets.js",
+      "local": "lib/widgets.js",
+      "sha256": "677f3f5113f859ebc25f35c14d9a25ed37149b6db0cabeed47ae6b6a02dc12d9"
+    },
+    {
+      "upstream": "lib/workflows-followups.test.mjs",
+      "local": "lib/workflows-followups.test.mjs",
+      "sha256": "5c38bb8fdbf9cfbc0220df288d8174553bfea06866a2bd8f4a1f48ed566c6344"
+    },
+    {
+      "upstream": "lib/workflows-view.js",
+      "local": "lib/workflows-view.js",
+      "sha256": "698fcc0d5bb1f7b2fab72bdc941ea4291a9d91631cb6b7d926316856c42dbd45"
+    },
+    {
+      "upstream": "lib/workflows-view.test.mjs",
+      "local": "lib/workflows-view.test.mjs",
+      "sha256": "962693f63b6e8022536ab55ef6b55e6c7f7f90d3ef35b9c055cdc488a9894e5b"
+    },
+    {
+      "upstream": "lib/workflows.js",
+      "local": "lib/workflows.js",
+      "sha256": "98471f8b5c2731ad92f573f295226975e8f1879f48476cdfae4abb070feb8d7a"
+    },
+    {
+      "upstream": "lib/workflows.test.mjs",
+      "local": "lib/workflows.test.mjs",
+      "sha256": "3e0fab7011c7ec74a86aec8751ba370343c0180102015eb36dca494fb23fdd51"
+    },
+    {
+      "upstream": "mods/cao-window-panel/dialog.js",
+      "local": "mods/cao-window-panel/dialog.js",
+      "sha256": "a0844a50d1c523b217c2b9b117c32d137b56bfca5c33bd0fe38d3001a68fca2c"
+    },
+    {
+      "upstream": "mods/cao-window-panel/main.js",
+      "local": "mods/cao-window-panel/main.js",
+      "sha256": "bc3fb8d55d58c445d844c3342b5cb9d8cd457da0143ba25b9b667b662b08b115"
+    },
+    {
+      "upstream": "mods/cao-window-panel/mod.json",
+      "local": "mods/cao-window-panel/mod.json",
+      "sha256": "e8e0a91d23a0addf19f9f4dab48f597f252a1d44e5063e4d6ae884a88cbf735d"
+    },
+    {
+      "upstream": "mods/cao-window-panel/sidebar.js",
+      "local": "mods/cao-window-panel/sidebar.js",
+      "sha256": "1c9a4c5668d152d4e90cacb88fc70faebf9557dd2902ce123053c3748e4ca6ec"
+    },
+    {
+      "upstream": "mods/cao-window-panel/templates.js",
+      "local": "mods/cao-window-panel/templates.js",
+      "sha256": "636e50bba4d3989511a385c7106dfc26eab1ed3e190d40dbdd43de64b0b0b781"
+    },
+    {
+      "upstream": "mods/cao-window-side/crown.svg",
+      "local": "mods/cao-window-side/crown.svg",
+      "sha256": "347233dc354945155ea553901da36f049d6f103938fc5c823e8f09ab6705f868"
+    },
+    {
+      "upstream": "mods/cao-window-side/main.js",
+      "local": "mods/cao-window-side/main.js",
+      "sha256": "a39edeb93a93b7a3c86959a3a03bf5c12f881e0199115fbcc74fbd081298b2b2"
+    },
+    {
+      "upstream": "mods/cao-window-side/mod.json",
+      "local": "mods/cao-window-side/mod.json",
+      "sha256": "e8e0a91d23a0addf19f9f4dab48f597f252a1d44e5063e4d6ae884a88cbf735d"
+    },
+    {
+      "upstream": "mods/cao-window-side/pin-filled.svg",
+      "local": "mods/cao-window-side/pin-filled.svg",
+      "sha256": "32dc558d2c54e472fafd27021dcadc47ba9565e9a7a3f9a7d00e4313972cf85e"
+    },
+    {
+      "upstream": "mods/cao-window-side/pin-tilted.svg",
+      "local": "mods/cao-window-side/pin-tilted.svg",
+      "sha256": "484e4fc9ecc8f2f285768bf5a3a6430c44a9f925868b3c2576ae2599a4b50707"
+    },
+    {
+      "upstream": "mods/cao-window-status/main.js",
+      "local": "mods/cao-window-status/main.js",
+      "sha256": "6e8a9b3076a033e317f60876e0023856bafad70338cfc27919f4935e6ef41f7d"
+    },
+    {
+      "upstream": "mods/cao-window-status/mod.json",
+      "local": "mods/cao-window-status/mod.json",
+      "sha256": "e8e0a91d23a0addf19f9f4dab48f597f252a1d44e5063e4d6ae884a88cbf735d"
+    },
+    {
+      "upstream": "mods/cao-window-tabs/flows.svg",
+      "local": "mods/cao-window-tabs/flows.svg",
+      "sha256": "3aac14896be4c0bfa27d7f5c8bb5d9a6261fa545c425753e3bd95f1e4cdcd795"
+    },
+    {
+      "upstream": "mods/cao-window-tabs/main.js",
+      "local": "mods/cao-window-tabs/main.js",
+      "sha256": "75c55683c32c3b6376f74eeb9ec6851ecdfc7497e2b5a721436e8a170f87ebb2"
+    },
+    {
+      "upstream": "mods/cao-window-tabs/mod.json",
+      "local": "mods/cao-window-tabs/mod.json",
+      "sha256": "e8e0a91d23a0addf19f9f4dab48f597f252a1d44e5063e4d6ae884a88cbf735d"
+    },
+    {
+      "upstream": "mods/cao-window-tabs/workflows.svg",
+      "local": "mods/cao-window-tabs/workflows.svg",
+      "sha256": "99c719700c193b0d7060c1567ede1ac1249cc092d6f35c5792eed36f59f348a7"
+    },
+    {
+      "upstream": "install.sh",
+      "local": "scripts/bundle.sh",
+      "sha256": "3c648bca274c6f640785baaf7fa13cffe915ee05ae22c0efc843d4a97cf9ce2d"
+    },
+    {
+      "upstream": "test/fixtures/blocked-record.json",
+      "local": "test/fixtures/blocked-record.json",
+      "sha256": "e3e9cda7ec1851e10d5153f2bd95597bb3497db53ccb036e0ada13a579303b90"
+    },
+    {
+      "upstream": "test/fixtures/cao-window.three-block.json",
+      "local": "test/fixtures/cao-window.three-block.json",
+      "sha256": "5df00284ac01573cab19a4f541edc6fdd709d35970946bbc1640c021ac1030f4"
+    },
+    {
+      "upstream": "test/fixtures/main-0.1.20.json",
+      "local": "test/fixtures/main-0.1.20.json",
+      "sha256": "08cdd5c44005cc9ab5c12ced4b085ecd10c9e3bf55b3db2873c03cd3c8e25036"
+    },
+    {
+      "upstream": "test/harness.mjs",
+      "local": "test/harness.mjs",
+      "sha256": "2e70a920221ce62d71ca6c8c429cba5da37496aabc1b4b8931e01b9d5826502e"
+    },
+    {
+      "upstream": "test/honesty-audit.mjs",
+      "local": "test/honesty-audit.mjs",
+      "sha256": "de559d4932e1c0ccf232c41c415eccce20948637f16a3f92478e36e46330e753"
+    },
+    {
+      "upstream": "test/shell-argv.mjs",
+      "local": "test/shell-argv.mjs",
+      "sha256": "4e5b6109039a6ad025efe4c58f057a2b8cf4202150e996552df64378f6674eab"
+    }
+  ]
+}
