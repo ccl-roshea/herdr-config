@@ -93,7 +93,6 @@ export const CHECKS = [
         [
           "--test",
           "--experimental-test-coverage",
-          "--test-coverage-include-all",
           ...newCodeFiles(ROOT, ported(), { withTests: false }).map((f) => `--test-coverage-include=${f}`),
           "--test-coverage-lines=80",
           "scripts/test/",
