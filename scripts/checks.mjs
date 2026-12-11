@@ -30,6 +30,15 @@ export function newCodeFiles(root, portedList, { withTests = true } = {}) {
     .sort();
 }
 
+// The new-code test files, listed one by one: Node 24 takes a directory argument to `node --test` as a file.
+export function testFiles(root) {
+  return fs
+    .readdirSync(path.join(root, "scripts", "test"))
+    .filter((f) => f.endsWith(".test.mjs"))
+    .sort()
+    .map((f) => `scripts/test/${f}`);
+}
+
 // Runs node with args from the repository root; a non-zero exit is a fail carrying the last lines of output.
 function node(args, label) {
   const r = spawnSync(process.execPath, args, { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -95,7 +104,7 @@ export const CHECKS = [
           "--experimental-test-coverage",
           ...newCodeFiles(ROOT, ported(), { withTests: false }).map((f) => `--test-coverage-include=${f}`),
           "--test-coverage-lines=80",
-          "scripts/test/",
+          ...testFiles(ROOT),
         ],
         "node --test",
       ),

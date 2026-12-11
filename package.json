@@ -9,7 +9,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node scripts/check.mjs",
-    "test:unit": "node --test scripts/test/"
+    "test:unit": "node --test 'scripts/test/*.test.mjs'"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
