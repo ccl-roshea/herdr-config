@@ -73,6 +73,28 @@ test("checkLayouts reads layouts/: cao.json against the mods, the other layouts 
   assert.ok(checkLayouts(root, []).some((p) => /layouts\/cao\.json: missing/.test(p)));
 });
 
+// Contract C5: the props every CAO block carries.
+const C5_PROPS = {
+  machine: "cao-local",
+  caoPort: 9889,
+  talkableProfiles: [],
+  hiddenRootProfiles: ["memory_manager"],
+  quietMinutes: 10,
+  holdMaxSeconds: 120,
+  draftProfile: null,
+  draftProviders: ["claude_code"],
+  contextPercentRegex: null,
+};
+
+test("the real layouts/cao.json runs the CAO status mod in block status, at Herdr's size, with the C5 props", () => {
+  const cao = JSON.parse(fs.readFileSync(path.join(repo, "layouts/cao.json"), "utf8"));
+  const find = (node) => (node.id === "status" ? node : (node.children ?? []).map(find).find(Boolean));
+  const status = find(cao);
+  assert.ok(status, 'a block with id "status"');
+  assert.deepEqual(status.size, { px: 28 });
+  assert.deepEqual(status.content, { mod: "cao-window-status", props: C5_PROPS });
+});
+
 test("the real layouts/cao.json passes", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(repo, "upstream-manifest.json"), "utf8"));
   assert.deepEqual(
