@@ -24,8 +24,8 @@ const copyRepo = (name) => {
   return root;
 };
 
-test("the build list is the side mod, then the status mod", () => {
-  assert.deepEqual(BUILD_MODS, ["cao-window-side", "cao-window-status"]);
+test("the build list is the side mod, then the status mod, then the tabs mod", () => {
+  assert.deepEqual(BUILD_MODS, ["cao-window-side", "cao-window-status", "cao-window-tabs"]);
 });
 
 test("the file list is lib/*.js, then the mod's other .js, then main.js, each group in byte order", () => {
@@ -40,7 +40,7 @@ test("the file list is lib/*.js, then the mod's other .js, then main.js, each gr
   );
 });
 
-test("the build writes the side mod (main.js, mod.json, three drawings) and the status mod (main.js, mod.json), and nothing else anywhere", () => {
+test("the build writes the side mod (main.js, mod.json, three drawings), the status mod (main.js, mod.json) and the tabs mod (main.js, mod.json, two drawings), and nothing else anywhere", () => {
   const root = copyRepo("one");
   const before = listTree(root);
   buildMods(root);
@@ -53,6 +53,10 @@ test("the build writes the side mod (main.js, mod.json, three drawings) and the 
     "dist/mods/cao-window-side/pin-tilted.svg",
     "dist/mods/cao-window-status/main.js",
     "dist/mods/cao-window-status/mod.json",
+    "dist/mods/cao-window-tabs/flows.svg",
+    "dist/mods/cao-window-tabs/main.js",
+    "dist/mods/cao-window-tabs/mod.json",
+    "dist/mods/cao-window-tabs/workflows.svg",
   ]);
   for (const mod of BUILD_MODS) {
     const main = fs.readFileSync(path.join(root, "dist/mods", mod, "main.js"), "utf8");
