@@ -88,16 +88,29 @@ test("the registry runs build, ported tests, notice, bundle, layout, lint, unit 
     ["build", "ported tests", "notice", "bundle", "layout", "lint", "unit tests and coverage", "mod check", "smoke test"],
   );
   assert.deepEqual(CHECKS.find((c) => c.name === "mod check").needs, ["herdr-app"]);
-  assert.deepEqual(CHECKS.find((c) => c.name === "smoke test").needs, ["herdr-app", "hc", "Xvfb", "curl"]);
+  assert.deepEqual(CHECKS.find((c) => c.name === "smoke test").needs, [
+    "herdr-app",
+    "hc",
+    "sway",
+    "swaymsg",
+    "wtype",
+    "cc",
+    "wayland-scanner",
+    "pkg-config",
+    "curl",
+  ]);
   for (const c of CHECKS) assert.equal(typeof c.run, "function", c.name);
 });
 
 test("the smoke test is skipped with a printed line when a tool is missing, or when HERDR_SMOKE_SKIP=1", async () => {
   const smoke = CHECKS.find((c) => c.name === "smoke test");
-  const { lines, log } = quiet();
-  const r = await runChecks([smoke], { log, hasTool: (t) => t !== "Xvfb" });
-  assert.equal(r.exitCode, 0);
-  assert.match(lines[0], /^skip smoke test: Xvfb not found \(\d+ ms\)$/);
+  for (const tool of smoke.needs) {
+    const { lines, log } = quiet();
+    const r = await runChecks([smoke], { log, hasTool: (t) => t !== tool });
+    assert.equal(r.exitCode, 0, tool);
+    assert.equal(r.results[0].status, "skip", tool);
+    assert.match(lines[0], new RegExp(`^skip smoke test: ${tool} not found \\(\\d+ ms\\)$`));
+  }
   const saved = process.env.HERDR_SMOKE_SKIP;
   process.env.HERDR_SMOKE_SKIP = "1";
   try {

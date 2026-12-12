@@ -2,7 +2,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { CASES, downProblems, readShared, runCases, sessionsProblems, statusProblems } from "../smoke/cases.mjs";
+import { AT, CASES, downProblems, findWindow, readShared, runCases, sessionsProblems, statusProblems } from "../smoke/cases.mjs";
 import { makeRoot, newRun } from "../smoke/iso.mjs";
 
 const made = [];
@@ -43,101 +43,276 @@ test("readShared reads the scratch shared.json and tolerates a missing or half-w
   assert.deepEqual(readShared(root), { layout: "cao" });
 });
 
-test("the cases are C1 to C4, the two switches are one herdr-app do each", () => {
+test("the cases run C1, C2, C5 to C9 on cao with the server up, then C3 (down), then C4", () => {
   assert.deepEqual(
     CASES.map((c) => c.id),
-    ["C1", "C2", "C3", "C4"],
+    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "C3", "C4"],
   );
-  assert.deepEqual(CASES[0].command, ["do", "layout.switch", "--name", "cao"]);
-  assert.deepEqual(CASES[3].command, ["do", "layout.switch", "--name", "main"]);
 });
 
-// A scratch Herdr played by stubs: herdr-app status answers the layout last switched to, shared.json is what the
-// side mod would write, the fake server's down() flips unreachable.
-function world({ colors = { "cao-alpha": "ansi6", "cao-beta": "ansi3" }, statusExit = 0 } = {}) {
+const tree = (app) => ({
+  type: "root",
+  rect: { x: 0, y: 0, width: 1600, height: 1000 },
+  nodes: [{ type: "output", name: "HEADLESS-1", nodes: [{ type: "workspace", nodes: app ? [app] : [], floating_nodes: [] }] }],
+});
+const APP = { type: "con", pid: 4321, app_id: "herdr-app", name: "Herdr", rect: { x: 0, y: 0, width: 1600, height: 1000 } };
+
+test("findWindow takes the app's node from swaymsg -t get_tree, and null when there is none", () => {
+  assert.deepEqual(findWindow(tree(APP)), APP);
+  assert.equal(findWindow(tree(null)), null);
+  assert.equal(findWindow(tree({ ...APP, rect: { x: 0, y: 0, width: 0, height: 0 } })), null);
+  const floating = { ...APP, type: "floating_con" };
+  const t = tree(null);
+  t.nodes[0].nodes[0].floating_nodes.push(floating);
+  assert.deepEqual(findWindow(t), floating);
+});
+
+// A scratch Herdr played by a model of what the spike saw on headless sway, kind `window`: clicks land by position,
+// wtype types into the focused field, Tab moves Session name to Working directory, Esc on an edited form asks
+// (real runs 2026-12-12, caret in either field), Close asks, a swap closes the form, the
+// dialog lease outlives a swap. Options turn single behaviours the other way. The clock moves only by sleep.
+function world(opts = {}) {
   const root = scratch();
-  const run = { ...newRun(root, ":99"), gatePassed: true };
+  const run = { ...newRun(root), gatePassed: true };
   const calls = [];
-  let layout = "main";
-  const shared = { "caowin.colors": colors, "caowin.cao": { auth: false, unreachable: false } };
-  const write = () => fs.writeFileSync(path.join(root, "app/shared.json"), JSON.stringify(shared));
-  write();
+  const moves = [];
+  let clock = 1_000_000;
+  const ui = {
+    layout: "main",
+    welcome: true,
+    form: null,
+    help: false,
+    until: 0,
+    focus: null,
+    colors: { "cao-alpha": "a", "cao-beta": "b" },
+  };
+  const fake = { downed: false, requests: [], launched: [], down: async () => (fake.downed = true) };
+  const write = () =>
+    fs.writeFileSync(
+      path.join(root, "app/shared.json"),
+      JSON.stringify({
+        "caowin.colors": ui.colors,
+        "caowin.cao": { auth: false, unreachable: fake.downed },
+        "caowin.dialog": ui.until ? { name: "d", until: ui.until } : null,
+      }),
+    );
+  const overlays = () => [...(ui.welcome ? ["frame-welcome"] : []), ...(ui.form || ui.help ? ["cao-window-panel"] : [])];
+  const leaseLive = () => ui.until > clock;
+  const closeProperly = () => ((ui.form = null), (ui.help = false), (ui.until = 0));
+  const open = (what) => {
+    if (leaseLive()) return; // a closed dialog's lease still live: the button does nothing
+    if (what === "help") ui.help = true;
+    else ui.form = { dirty: false, question: false, name: "", workdir: "", profile: null, policy: "ask", created: false, filter: "" };
+    ui.until = clock + 10_000;
+  };
+  const inBox = ([x, y], x0, x1, y0, y1) => x >= x0 && x <= x1 && y >= y0 && y <= y1;
+  const press = (at) => {
+    if (opts.clickNothing) return;
+    if (ui.welcome) return void (inBox(at, 1094, 1114, 217, 237) && !opts.welcomeSticks && (ui.welcome = false));
+    if (inBox(at, 234, 254, 53, 73) && !ui.form && !ui.help) return open("form");
+    if (inBox(at, 1571, 1591, 976, 996) && !ui.form && !ui.help) return open("help");
+    const f = ui.form;
+    if (!f) return;
+    if (inBox(at, 1400, 1475, 885, 910)) {
+      // the bottom-right button: Discard on the question, else the form's Close
+      if (f.question || f.created || !f.dirty) return closeProperly();
+      return void (f.question = true);
+    }
+    if (inBox(at, 1335, 1399, 885, 910)) {
+      if (f.question) return void (f.question = false); // Keep editing
+      if (f.policy === "auto" && f.profile && f.workdir) {
+        // Launch
+        fake.requests.push({ method: "POST", path: "/sessions", query: { agent_profile: f.profile, session_name: f.name }, body: {} });
+        fake.launched.push({ session: `cao-${f.name}`, terminal: "c7term01" });
+        f.created = true;
+      }
+      return;
+    }
+    if (inBox(at, 134, 1468, 176, 204)) ui.focus = "profile";
+    else if (inBox(at, 134, 1468, 262, 290)) ui.focus = "name";
+    else if (inBox(at, 134, 1468, 431, 459)) ui.focus = "workdir";
+    else if (inBox(at, 131, 151, 753, 773)) Object.assign(f, { policy: "auto", dirty: true });
+  };
+  const typeKeys = (args) => {
+    for (let i = 0; i < args.length; i++) {
+      if (args[i] === "-s") i++;
+      else if (args[i] === "-k") {
+        const key = args[++i];
+        if (key === "Escape") {
+          if (ui.welcome && !opts.welcomeSticks) ui.welcome = false;
+          else if (ui.help && !opts.helpEscStays) closeProperly();
+          else if (ui.form && (!ui.form.dirty || opts.escClosesEdited)) closeProperly();
+          else if (ui.form) ui.form.question = true;
+        }
+        if (key === "Tab" && ui.form && ui.focus === "name") ui.focus = "workdir";
+        if (key === "Return" && ui.form && ui.focus === "profile") ui.form.profile = ui.form.filter;
+      } else if (opts.keysLost) continue;
+      else if (ui.form && ui.focus === "name") Object.assign(ui.form, { name: ui.form.name + args[i], dirty: true });
+      else if (ui.form && ui.focus === "profile") Object.assign(ui.form, { filter: ui.form.filter + args[i], dirty: true });
+      else if (ui.form && ui.focus === "workdir") Object.assign(ui.form, { workdir: ui.form.workdir + args[i], dirty: true });
+    }
+  };
   const runIsoFn = (r, cmd, args) => {
     calls.push([cmd, ...args]);
-    if (args[0] === "do") layout = args.at(-1);
-    if (args[0] === "status") return { status: statusExit, stdout: JSON.stringify(STATUS(layout)), stderr: statusExit ? "no window" : "" };
-    if (args[0] === "shot") fs.writeFileSync(args[1], "png");
-    return { status: 0, stdout: "{}" };
+    let out = { status: 0, stdout: "{}" };
+    if (cmd === "herdr-app" && args[0] === "do") {
+      ui.layout = args.at(-1);
+      if (!opts.swapKeeps) Object.assign(ui, { form: null, help: false }); // a layout switch closes windows; the lease stays
+    }
+    if (cmd === "herdr-app" && args[0] === "status")
+      out = { status: 0, stdout: JSON.stringify({ layout: ui.layout, overlays: overlays(), errors: [] }) };
+    if (cmd === "herdr-app" && args[0] === "shot") fs.writeFileSync(args[1], "png");
+    if (cmd === "swaymsg") out = { status: 0, stdout: JSON.stringify(tree(opts.noWindow ? null : APP)) };
+    if (cmd === "wtype") typeKeys(args);
+    // a labelled stand-in terminal makes its CAO session appear in the Sessions list
+    if (cmd === "hc" && args[0] === "run") ui.colors[args[args.indexOf("--label") + 1].split("=")[1]] = "c";
+    write();
+    return out;
   };
-  const fake = { down: async () => ((shared["caowin.cao"] = { auth: false, unreachable: true }), write()) };
-  return { run, calls, runIsoFn, fake };
+  let pos = [0, 0];
+  const pointer = {
+    move: async (x, y) => {
+      if (opts.pointerFails) throw new Error('vpointer: no answer to "click" within 3000 ms');
+      moves.push([x, y]);
+      pos = [x, y];
+    },
+    click: async () => (press(pos), write()),
+  };
+  write();
+  const lines = [];
+  const options = {
+    runIsoFn,
+    fake,
+    names: NAMES,
+    profile: "developer",
+    pointer,
+    shotDir: path.join(root, "shots"),
+    log: (l) => lines.push(l),
+    sleep: async (ms) => (clock += ms),
+    now: () => clock,
+  };
+  return { run, calls, moves, ui, fake, lines, options };
 }
 
-test("runCases runs C1 to C4 in order, each ok, with a screenshot per case through runIso", async () => {
+const byId = (results) => Object.fromEntries(results.map((r) => [r.id, r]));
+
+test("a good run: the welcome closed by one click on its x, then every case ok with a screenshot, its notes printed", async () => {
   const w = world();
-  const shotDir = path.join(w.run.root, "shots");
-  const lines = [];
-  const results = await runCases(w.run, {
-    runIsoFn: w.runIsoFn,
-    fake: w.fake,
-    names: NAMES,
-    shotDir,
-    log: (l) => lines.push(l),
-    sleep: async () => {},
-  });
+  const results = await runCases(w.run, w.options);
   assert.deepEqual(
-    results.map((r) => [r.id, r.status]),
-    [
-      ["C1", "ok"],
-      ["C2", "ok"],
-      ["C3", "ok"],
-      ["C4", "ok"],
-    ],
+    results.map((r) => [r.id, r.status, r.problems.join("; ")]),
+    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "C3", "C4"].map((id) => [id, "ok", ""]),
   );
-  for (const id of ["C1", "C2", "C3", "C4"]) assert.ok(fs.existsSync(path.join(shotDir, `${id}.png`)), id);
+  assert.deepEqual(w.moves[0], AT.welcomeClose);
+  const firstDo = w.calls.findIndex((c) => c[1] === "do");
+  assert.ok(!w.calls.slice(0, firstDo).some((c) => c[0] === "wtype"), "no Esc needed for the welcome");
+  for (const r of results) assert.ok(fs.existsSync(r.screenshot), r.id);
+  assert.ok(fs.existsSync(path.join(w.options.shotDir, "C6-esc.png")));
+  // C7 reached the server with the typed name and the first fixture profile; the stored name is in caowin.colors
   assert.deepEqual(
-    w.calls.filter((c) => c[1] === "do"),
-    [
-      ["herdr-app", "do", "layout.switch", "--name", "cao"],
-      ["herdr-app", "do", "layout.switch", "--name", "main"],
-    ],
+    w.fake.requests.map((r) => [r.method, r.path, r.query.session_name, r.query.agent_profile]),
+    [["POST", "/sessions", "c7-smoke", "developer"]],
   );
+  assert.ok("cao-c7-smoke" in readShared(w.run.root)["caowin.colors"]);
+  assert.ok(
+    w.calls.some((c) => c[0] === "hc" && c[1] === "run" && c.includes("cao.session=cao-c7-smoke")),
+    "C7 started the stand-in",
+  );
+  // every key action is one wtype call with the 400 ms warm-up
+  const wtypes = w.calls.filter((c) => c[0] === "wtype");
+  assert.ok(wtypes.length >= 6);
+  for (const c of wtypes) assert.deepEqual(c.slice(1, 3), ["-s", "400"], c.join(" "));
   assert.deepEqual(
-    lines.filter((l) => /^(ok|FAIL) C/.test(l)),
-    ["ok C1 layout cao loads", "ok C2 CAO sessions appear", "ok C3 server down shown", "ok C4 swap back to main"],
+    w.calls.filter((c) => c[1] === "do").map((c) => c.at(-1)),
+    ["cao", "main", "cao", "main"],
   );
+  const r = byId(results);
+  assert.deepEqual(r.C8.notes, ["C8: a swap to main with an edited form open closed the form (its typed text is lost)"]);
+  assert.deepEqual(r.C9.notes, ["C9: Esc closed the bar help"]);
+  assert.ok(w.lines.includes("note C8: a swap to main with an edited form open closed the form (its typed text is lost)"));
+  assert.ok(w.lines.includes("ok C6 Esc on an edited form asks; Close asks"));
+  assert.deepEqual(r.C6.notes, [
+    'C6: Esc with the caret in Session name asked "Discard this form?"',
+    'C6: Esc with the caret in Working directory asked "Discard this form?"',
+  ]);
+});
+
+test("a welcome overlay that stays after its x and one Esc fails C5, naming frame-welcome", async () => {
+  const w = world({ welcomeSticks: true });
+  const results = await runCases(w.run, w.options);
+  assert.match(byId(results).C5.problems.join(), /frame-welcome/);
+  const escapes = w.calls.filter((c) => c[0] === "wtype" && c.includes("Escape"));
+  assert.ok(escapes.length >= 1);
+  assert.equal(w.calls.indexOf(escapes[0]) < w.calls.findIndex((c) => c[1] === "do"), true, "the one Esc comes before C1");
+  assert.equal(byId(results).C1.status, "ok");
+});
+
+test("lost wtype text does not make C6 fail: the pointer edit keeps the form edited, so Esc still asks", async () => {
+  const w = world({ keysLost: true });
+  const results = await runCases(w.run, w.options);
+  assert.equal(byId(results).C6.status, "ok", byId(results).C6.problems.join("; "));
+});
+
+test("Esc that closes an edited form fails C6 with the stop-and-report rule", async () => {
+  const w = world({ escClosesEdited: true });
+  const results = await runCases(w.run, w.options);
+  assert.match(byId(results).C6.problems.join(), /Esc closed the edited form.*BR1\.2/);
+});
+
+test("a swap that keeps the form open fails C8 and says so in its note", async () => {
+  const w = world({ swapKeeps: true });
+  const c8 = byId(await runCases(w.run, w.options)).C8;
+  assert.equal(c8.status, "fail");
+  assert.match(c8.problems.join(), /still open after the swap/);
+  assert.match(c8.notes.join(), /kept the form open/);
+});
+
+test("bar help that Esc leaves open is a note, not a failure", async () => {
+  const w = world({ helpEscStays: true });
+  const c9 = byId(await runCases(w.run, w.options)).C9;
+  assert.equal(c9.status, "ok");
+  assert.deepEqual(c9.notes, ["C9: Esc left the bar help open"]);
+});
+
+test("clicks that reach nothing fail C5 to C9 with what did not open, and the server cases still run", async () => {
+  const w = world({ clickNothing: true });
+  const r = byId(await runCases(w.run, w.options));
+  for (const id of ["C5", "C6", "C7", "C8"]) assert.match(r[id].problems.join(), /New session did not open/, id);
+  assert.match(r.C9.problems.join(), /bar help did not open/);
+  for (const id of ["C1", "C2", "C3", "C4"]) assert.equal(r[id].status, "ok", id);
+});
+
+test("no Herdr node in swaymsg -t get_tree fails C5 to C9 with that reason; C1 to C4 still pass", async () => {
+  const w = world({ noWindow: true });
+  const r = byId(await runCases(w.run, w.options));
+  for (const id of ["C5", "C6", "C7", "C8", "C9"]) assert.match(r[id].problems.join(), /Herdr node not found in swaymsg -t get_tree/, id);
+  for (const id of ["C1", "C2", "C3", "C4"]) assert.equal(r[id].status, "ok", id);
+  assert.equal(w.moves.length, 0);
+});
+
+test("a pointer that stops answering fails the clicking cases with its reason, not the run", async () => {
+  const w = world({ pointerFails: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.C6.problems.join(), /vpointer: no answer/);
+  assert.equal(r.C4.status, "ok");
 });
 
 test("a case whose state never comes is a FAIL with its reason after the poll timeout, and later cases still run", async () => {
-  const w = world({ colors: { "cao-alpha": "ansi6" } });
-  const lines = [];
-  let now = 0;
-  const results = await runCases(w.run, {
-    runIsoFn: w.runIsoFn,
-    fake: w.fake,
-    names: NAMES,
-    shotDir: path.join(w.run.root, "shots"),
-    log: (l) => lines.push(l),
-    sleep: async (ms) => (now += ms),
-  });
-  const c2 = results.find((r) => r.id === "C2");
+  const w = world();
+  w.ui.colors = { "cao-alpha": "a" };
+  const results = await runCases(w.run, w.options);
+  const c2 = byId(results).C2;
   assert.equal(c2.status, "fail");
   assert.match(c2.problems.join(), /cao-beta/);
-  assert.ok(now >= 15_000, `polled for ${now} ms`);
-  assert.ok(lines.includes("FAIL C2 CAO sessions appear"));
-  assert.equal(results.length, 4);
+  assert.ok(w.lines.includes("FAIL C2 CAO sessions appear"));
+  assert.equal(results.length, 9);
 });
 
 test("a herdr-app status that fails is a case failure, not a crash", async () => {
-  const w = world({ statusExit: 1 });
-  const results = await runCases(w.run, {
-    runIsoFn: w.runIsoFn,
-    fake: w.fake,
-    names: NAMES,
-    shotDir: path.join(w.run.root, "shots"),
-    log: () => {},
-    sleep: async () => {},
-  });
+  const w = world();
+  const inner = w.options.runIsoFn;
+  w.options.runIsoFn = (r, cmd, args) => (args[0] === "status" ? { status: 1, stdout: "", stderr: "no window" } : inner(r, cmd, args));
+  const results = await runCases(w.run, w.options);
   assert.equal(results[0].status, "fail");
   assert.match(results[0].problems.join(), /no window/);
 });

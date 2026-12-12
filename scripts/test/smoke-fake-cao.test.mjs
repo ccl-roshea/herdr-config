@@ -69,7 +69,7 @@ test("every C2 route and /health answers JSON from the fixtures", async () => {
     assert.equal(typeof r.json, "object", `${method} ${path}`);
   }
   assert.deepEqual(
-    (await call("GET", "/sessions")).json.map((x) => x.name),
+    (await call("GET", "/sessions")).json.map((x) => x.name).slice(0, fx.sessions.length),
     fx.sessions.map((x) => x.name),
   );
   assert.deepEqual((await call("GET", `/sessions/${s.name}`)).json.terminals, s.terminals);
@@ -88,6 +88,73 @@ test("unknown routes, unknown names and other methods answer 404 with a JSON err
     assert.equal(r.status, 404, `${method} ${path}`);
     assert.equal(typeof r.json.error, "string");
   }
+});
+
+// A server of the test's own, closed when the test ends however it ends.
+const fresh = async (t) => {
+  const f = await startFakeCao(fx);
+  t.after(() => f.close());
+  return f;
+};
+
+test("every request is logged with its method, path, query and body", async (t) => {
+  const other = await fresh(t);
+  await fetch(`${other.url}/health`);
+  await fetch(`${other.url}/workflows/runs?limit=20`);
+  await fetch(`${other.url}/flows`, { method: "POST", body: JSON.stringify({ name: "n" }) });
+  await fetch(`${other.url}/nope`);
+  assert.deepEqual(other.requests, [
+    { method: "GET", path: "/health", query: {}, body: {} },
+    { method: "GET", path: "/workflows/runs", query: { limit: "20" }, body: {} },
+    { method: "POST", path: "/flows", query: {}, body: { name: "n" } },
+    { method: "GET", path: "/nope", query: {}, body: {} },
+  ]);
+  await other.close();
+});
+
+test("POST /sessions adds that CAO session, with one terminal, to the /sessions answer, as cao- plus the name", async (t) => {
+  const other = await fresh(t);
+  const q = "agent_profile=developer&provider=claude_code&session_name=c7-smoke";
+  const r = await fetch(`${other.url}/sessions?${q}`, { method: "POST", body: JSON.stringify({ message: "hi" }) });
+  assert.equal(r.status, 201);
+  const terminal = await r.json();
+  assert.equal(terminal.session_name, "cao-c7-smoke");
+  assert.equal(terminal.agent_profile, "developer");
+  assert.equal(terminal.provider, "claude_code");
+  assert.match(terminal.id, /^[a-f0-9]{8}$/);
+  const list = await (await fetch(`${other.url}/sessions`)).json();
+  assert.deepEqual(list.at(-1), { id: "cao-c7-smoke", name: "cao-c7-smoke", status: "active" });
+  assert.equal(list.length, fx.sessions.length + 1);
+  const one = await (await fetch(`${other.url}/sessions/cao-c7-smoke`)).json();
+  assert.deepEqual(one.terminals, [terminal]);
+  assert.deepEqual(other.requests[0], {
+    method: "POST",
+    path: "/sessions",
+    query: { agent_profile: "developer", provider: "claude_code", session_name: "c7-smoke" },
+    body: { message: "hi" },
+  });
+  // a name that already starts with cao- is kept; the fixtures given in are not changed
+  const kept = await (await fetch(`${other.url}/sessions?session_name=cao-kept`, { method: "POST" })).json();
+  assert.equal(kept.session_name, "cao-kept");
+  // each launch is recorded so the run can start its labelled terminal, as CAO would
+  assert.deepEqual(other.launched, [
+    { session: "cao-c7-smoke", terminal: terminal.id },
+    { session: "cao-kept", terminal: kept.id },
+  ]);
+  assert.equal(loadFixtures().sessions.length, fx.sessions.length);
+  assert.equal(fx.sessions.length, 2);
+  await other.close();
+});
+
+test("POST /sessions refuses a bad or taken name with a 400 the form maps to its field, and adds nothing", async (t) => {
+  const other = await fresh(t);
+  for (const name of ["a b", "../x", fx.sessions[0].name]) {
+    const r = await fetch(`${other.url}/sessions?session_name=${encodeURIComponent(name)}`, { method: "POST" });
+    assert.equal(r.status, 400, name);
+    assert.match((await r.json()).detail, /^invalid session_name/, name);
+  }
+  assert.equal((await (await fetch(`${other.url}/sessions`)).json()).length, fx.sessions.length);
+  await other.close();
 });
 
 test("down() closes the listener: every route then refuses connections", async () => {

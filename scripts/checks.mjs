@@ -10,6 +10,7 @@ import { runHerdrCheck } from "./lib/herdr-check.mjs";
 import { checkLayouts } from "./lib/layout-check.mjs";
 import { loadManifest, portedPaths } from "./lib/manifest.mjs";
 import { checkNotices } from "./lib/notice.mjs";
+import { buildVpointer } from "./smoke/vpointer.mjs";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ported = () => portedPaths(loadManifest(path.join(ROOT, "upstream-manifest.json")));
@@ -119,12 +120,15 @@ export const CHECKS = [
     },
   },
   {
-    // The window smoke test (scripts/smoke/run.mjs): a second, isolated Herdr on Xvfb. Its case lines and the
-    // screenshot folder print as it runs. HERDR_SMOKE_SKIP=1 skips it with a printed line.
+    // The window smoke test (scripts/smoke/run.mjs): a second, isolated Herdr on a hidden headless sway. The check
+    // run first builds the pointer helper (scripts/smoke/vpointer.mjs) with an env of PATH alone (the operator's
+    // PATH, so cc and wayland-scanner are found; no display or session variables). Its case
+    // lines and the screenshot folder print as it runs. HERDR_SMOKE_SKIP=1 skips it with a printed line.
     name: "smoke test",
-    needs: ["herdr-app", "hc", "Xvfb", "curl"],
+    needs: ["herdr-app", "hc", "sway", "swaymsg", "wtype", "cc", "wayland-scanner", "pkg-config", "curl"],
     run: async () => {
       if (process.env.HERDR_SMOKE_SKIP === "1") return { status: "skip", detail: "HERDR_SMOKE_SKIP=1" };
+      buildVpointer({ runTool: (cmd, args) => spawnSync(cmd, args, { cwd: ROOT, encoding: "utf8", env: { PATH: process.env.PATH } }) });
       const r = spawnSync(process.execPath, ["scripts/smoke/run.mjs"], { cwd: ROOT, stdio: "inherit" });
       if (r.error) return { status: "fail", detail: `smoke test: ${r.error.message}` };
       return r.status === 0 ? { status: "pass", detail: "smoke test" } : { status: "fail", detail: `smoke test exited ${r.status}` };

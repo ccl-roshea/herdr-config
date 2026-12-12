@@ -6,6 +6,7 @@ This repository includes code ported from the example
 licensed under the Apache License, Version 2.0.
 Some ported files are changed from the original; each changed file carries
 a notice saying so.
+tools/vpointer/wlr-virtual-pointer-unstable-v1.xml is copied unchanged from wlr-protocols (https://gitlab.freedesktop.org/wlroots/wlr-protocols), Copyright © 2019 Josef Gajdusek, MIT licence (kept in the file).
 
 The original NOTICE of that work:
 
