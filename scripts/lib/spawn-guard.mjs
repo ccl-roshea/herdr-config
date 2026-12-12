@@ -1,4 +1,5 @@
-// A static check over the smoke-test modules (BR1.6, BR1.4). It parses one module with espree and lists:
+// A static check over the smoke-test modules and scripts/window.mjs (BR1.6, BR1.4). It parses one module with
+// espree and lists:
 //  - every child_process starter named outside the one spawner and the two read-only operator reads (a name,
 //    not only a call: an alias or a default parameter would carry the starter out of the allowed function);
 //  - every way of ending a process by name: a "kill" program argument, a pkill or killall string, or a
@@ -42,15 +43,16 @@ const forbiddenProblems = (source, file) =>
     return m ? [`${file} line ${i + 1}: ${m[1]} is never run by the smoke test`] : [];
   });
 
-export function guardProblems(source, file) {
+// spawners: the functions allowed to start a process; scripts/window.mjs adds its own one, runWindow.
+export function guardProblems(source, file, spawners = SPAWN_ALLOWED) {
   const ast = espree.parse(source, { ecmaVersion: "latest", sourceType: "module", loc: true });
   const problems = forbiddenProblems(source, file);
   const visit = (node, parent, allowed) => {
     if (!node || typeof node.type !== "string") return;
     if (node.type === "ImportDeclaration") return;
-    const inside = allowed || SPAWN_ALLOWED.includes(functionName(node, parent));
+    const inside = allowed || spawners.includes(functionName(node, parent));
     if (node.type === "Identifier" && STARTERS.has(node.name) && !inside)
-      problems.push(`${file} ${where(node)}: ${node.name} outside ${SPAWN_ALLOWED.join(", ")}`);
+      problems.push(`${file} ${where(node)}: ${node.name} outside ${spawners.join(", ")}`);
     if (node.type === "CallExpression") problems.push(...[killProblem(node)].filter(Boolean).map((p) => `${file} ${p}`));
     if (node.type === "Literal" || node.type === "TemplateLiteral")
       problems.push(...[literalProblem(node)].filter(Boolean).map((p) => `${file} ${p}`));

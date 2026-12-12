@@ -1,6 +1,6 @@
 // npm test: the one entry point. Runs every check in scripts/checks.mjs in order, prints one line per check
 // (ok, FAIL or skip, with its duration), then a summary. Exits non-zero only when a check that ran failed;
-// a skipped check is never counted as passed.
+// a skipped check is never counted as passed. `--report <file>` also writes the results as JSON (reportOf).
 import fs from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -46,7 +46,32 @@ export async function runChecks(checks, { log = console.log, hasTool = onPath } 
   return { exitCode: count("fail") > 0 ? 1 : 0, results };
 }
 
+// The structured result the release script reads (NFR2.2): never the log text.
+export function reportOf(results) {
+  const count = (s) => results.filter((r) => r.status === s).length;
+  return {
+    checks: results.map(({ name, status, detail }) => ({ name, status, detail: detail == null ? "" : String(detail) })),
+    passed: count("pass"),
+    failed: count("fail"),
+    skipped: count("skip"),
+  };
+}
+
+// argv: [] or ["--report", <file>]. Anything else refuses before a check runs.
+export async function main(argv, { checks, ...opts }) {
+  if (argv.length !== 0 && !(argv.length === 2 && argv[0] === "--report" && argv[1]))
+    throw new Error("usage: node scripts/check.mjs [--report <file>]");
+  const { exitCode, results } = await runChecks(checks, opts);
+  if (argv[0] === "--report") fs.writeFileSync(argv[1], `${JSON.stringify(reportOf(results), null, 2)}\n`);
+  return exitCode;
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { CHECKS } = await import("./checks.mjs");
-  process.exitCode = (await runChecks(CHECKS)).exitCode;
+  try {
+    process.exitCode = await main(process.argv.slice(2), { checks: CHECKS });
+  } catch (e) {
+    console.error(e.message);
+    process.exitCode = 2;
+  }
 }

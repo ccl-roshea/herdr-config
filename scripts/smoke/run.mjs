@@ -37,7 +37,7 @@ export function stopProcesses(run, kill = process.kill) {
   }
 }
 
-async function waitFor(ready, ms, sleep) {
+export async function waitFor(ready, ms, sleep) {
   for (let waited = 0; waited < ms; waited += STEP_MS) {
     if (ready()) return true;
     await sleep(STEP_MS);
@@ -75,7 +75,8 @@ async function startWindow(run, { runIsoFn, sleep }) {
     throw new Error(`herdr-app did not answer status within ${WINDOW_MS / 1000} s on headless sway\n${tail(log)}`);
 }
 
-function teardown(run, live, { runIsoFn, kill }) {
+// Also the checklist window's teardown (scripts/window.mjs), with its own spawner as runIsoFn.
+export function teardown(run, live, { runIsoFn, kill }) {
   let done = false;
   return async () => {
     if (done) return;

@@ -39,7 +39,94 @@ function launch(fx, query, launched) {
   return [201, terminal];
 }
 
-// [method, path pattern, answer(fx, ...match) -> [status, body] or undefined for a 404]. First match wins, so
+// Names refused on purpose, so the checklist window (npm run window) shows each form's error under its field:
+// a CAO session that exists (cao-alpha, cao-beta in the fixtures), and `taken` for a schedule or a workflow, in the
+// shapes upstream's forms read (flowChecksFromValidate, fieldErrorsFrom422, workflowSaveResult).
+export const REFUSED_NAMES = { session: ["alpha", "beta"], schedule: "taken", workflow: "taken" };
+const NAME_TAKEN = [{ field: "name", message: "name taken" }];
+const takenFlow = (body) => body?.name === REFUSED_NAMES.schedule;
+
+// POST /workflows/runs:submit: the run joins the runs list, running, as CAO lists a started run.
+function submitRun(fx, body) {
+  const run = {
+    run_id: `r-new-${fx.runs.length}`,
+    workflow: body?.name_or_path,
+    state: "running",
+    started_at: new Date().toISOString().slice(0, 19),
+  };
+  fx.runs.push(run);
+  return [202, { run_id: run.run_id }];
+}
+
+// Schedules and workflows are kept as CAO keeps them, so the panel reads back what a form saved. The next run is
+// a fixed fixture value: the fake runs no scheduler.
+const NEXT_RUN = "2026-11-19T09:00:00";
+const BAD_NAME = [{ field: "name", message: "invalid name" }];
+const remove = (list, name) => {
+  const i = list.findIndex((x) => x.name === name);
+  return i >= 0 && (list.splice(i, 1), [200, { success: true }]);
+};
+
+// POST /flows: the flow is stored disabled unless the body asks for enabled; CAO answers 409 for a name it holds.
+function addFlow(fx, body) {
+  if (takenFlow(body)) return [422, { detail: { errors: NAME_TAKEN } }];
+  if (!NAME.test(String(body?.name ?? ""))) return [422, { detail: { errors: BAD_NAME } }];
+  if (byName(fx.flows, body.name)) return [409, { detail: `Flow '${body.name}' already exists` }];
+  const flow = { next_run: NEXT_RUN, ...body, enabled: body.enabled === true };
+  fx.flows.push(flow);
+  return [201, flow];
+}
+
+// PUT /flows/{name}: the body's fields replace the stored ones; never the name or the enabled flag.
+function updateFlow(fx, name, body) {
+  const flow = byName(fx.flows, name);
+  return flow && [200, Object.assign(flow, body, { name: flow.name, enabled: flow.enabled })];
+}
+
+function flowAction(fx, name, action) {
+  const flow = byName(fx.flows, name);
+  if (!flow) return undefined;
+  if (action !== "run") flow.enabled = action === "enable";
+  return [200, { success: true }];
+}
+
+// A workflow as CAO lists and reads it: the path whose extension names the tier, the content hash a PUT sends back,
+// and for a YAML spec the list row's description and step count read from its source (a Python one keeps its own).
+function storedWorkflow(w) {
+  const source = typeof w.source === "string" ? w.source : "";
+  const yaml = w.tier !== "python";
+  return {
+    ...w,
+    source,
+    path: `${w.name}.${yaml ? "yaml" : "py"}`,
+    content_hash: crypto.createHash("sha256").update(source).digest("hex"),
+    ...(yaml
+      ? { description: source.match(/^description:[ \t]*(.*)$/m)?.[1] ?? "", step_count: (source.match(/^\s*- id:/gm) ?? []).length }
+      : {}),
+  };
+}
+
+function addWorkflow(fx, body) {
+  if (!NAME.test(String(body?.name ?? ""))) return [422, { detail: "invalid workflow name" }];
+  if (body.name === REFUSED_NAMES.workflow || byName(fx.workflows, body.name))
+    return [409, { detail: `Workflow '${body.name}' already exists` }];
+  const workflow = storedWorkflow({ name: body.name, tier: body.tier ?? "yaml", source: body.source });
+  fx.workflows.push(workflow);
+  return [201, workflow];
+}
+
+// PUT /workflows/{name}: refused as CAO refuses it when expected_hash is not the stored content's hash.
+function updateWorkflow(fx, name, body) {
+  const i = fx.workflows.findIndex((w) => w.name === name);
+  if (i < 0) return undefined;
+  const w = fx.workflows[i];
+  if (body?.expected_hash !== undefined && body.expected_hash !== w.content_hash)
+    return [409, { detail: `Workflow '${name}' changed on disk since it was read` }];
+  fx.workflows[i] = storedWorkflow({ ...w, source: body?.source ?? w.source, tier: body?.tier ?? w.tier });
+  return [200, fx.workflows[i]];
+}
+
+// [method, path pattern, answer(fx, ...match, body) -> [status, body] or undefined for a 404]. First match wins, so
 // the /workflows/runs routes come before /workflows/{name}.
 const ROUTES = [
   ["GET", "/health", () => [200, { status: "ok" }]],
@@ -57,29 +144,36 @@ const ROUTES = [
   ["GET", `/agents/profiles/${SEG}`, (fx, n) => byName(fx.profiles, n) && [200, byName(fx.profiles, n)]],
   ["GET", "/agents/providers", (fx) => [200, fx.providers]],
   ["GET", "/flows", (fx) => [200, fx.flows]],
-  ["POST", "/flows", (fx, body) => [201, { ...body, enabled: false }]],
-  ["POST", "/flows/validate", () => [200, { valid: true, errors: [], next_runs: ["2026-11-19T09:00:00"] }]],
+  ["POST", "/flows", (fx, body) => addFlow(fx, body)],
+  [
+    "POST",
+    "/flows/validate",
+    (fx, body) =>
+      takenFlow(body)
+        ? [200, { valid: false, errors: NAME_TAKEN, next_runs: [] }]
+        : [200, { valid: true, errors: [], next_runs: ["2026-11-19T09:00:00"] }],
+  ],
   ["GET", `/flows/${SEG}`, (fx, n) => byName(fx.flows, n) && [200, byName(fx.flows, n)]],
-  ["PUT", `/flows/${SEG}`, (fx, n) => byName(fx.flows, n) && [200, byName(fx.flows, n)]],
-  ["DELETE", `/flows/${SEG}`, (fx, n) => byName(fx.flows, n) && [200, { success: true }]],
-  ["POST", `/flows/${SEG}/(enable|disable|run)`, (fx, n) => byName(fx.flows, n) && [200, { success: true }]],
+  ["PUT", `/flows/${SEG}`, (fx, n, body) => updateFlow(fx, n, body)],
+  ["DELETE", `/flows/${SEG}`, (fx, n) => remove(fx.flows, n)],
+  ["POST", `/flows/${SEG}/(enable|disable|run)`, (fx, n, action) => flowAction(fx, n, action)],
   ["GET", "/workflows", (fx) => [200, fx.workflows]],
-  ["POST", "/workflows", (fx, body) => [201, body]],
+  ["POST", "/workflows", (fx, body) => addWorkflow(fx, body)],
   ["POST", "/workflows/validate", () => [200, { valid: true, errors: [] }]],
   ["GET", "/workflows/runs", (fx) => [200, fx.runs]],
-  ["POST", "/workflows/runs:submit", () => [202, { run_id: "r-new" }]],
+  ["POST", "/workflows/runs:submit", (fx, body) => submitRun(fx, body)],
   ["POST", `/workflows/runs/${SEG}/${SEG}`, (fx, id) => byName(fx.runs, id, "run_id") && [200, { success: true }]],
   ["GET", `/workflows/${SEG}`, (fx, n) => byName(fx.workflows, n) && [200, byName(fx.workflows, n)]],
-  ["PUT", `/workflows/${SEG}`, (fx, n) => byName(fx.workflows, n) && [200, byName(fx.workflows, n)]],
-  ["DELETE", `/workflows/${SEG}`, (fx, n) => byName(fx.workflows, n) && [200, { success: true }]],
+  ["PUT", `/workflows/${SEG}`, (fx, n, body) => updateWorkflow(fx, n, body)],
+  ["DELETE", `/workflows/${SEG}`, (fx, n) => remove(fx.workflows, n)],
 ].map(([method, pattern, answer]) => ({ method, re: new RegExp(`^${pattern}$`), answer }));
 
 export function answer(fx, method, pathname, body, query = {}, launched = undefined) {
   for (const r of ROUTES) {
     const m = r.method === method && pathname.match(r.re);
     if (!m) continue;
-    // POST/PUT bodies and the query go to the answer in place of a path match on routes without one.
-    const args = m.length > 1 ? m.slice(1) : [body, query, launched];
+    // The path's names, then the body; routes without a name get the body, the query and the launched list.
+    const args = m.length > 1 ? [...m.slice(1), body] : [body, query, launched];
     return r.answer(fx, ...args) || [404, { error: `not found: ${pathname}` }];
   }
   return [404, { error: `no route: ${method} ${pathname}` }];
@@ -101,6 +195,7 @@ const readBody = (req) =>
 // requests: every request, in order, as {method, path, query, body}. The fixtures given in are copied, not changed.
 export async function startFakeCao(fixtures = loadFixtures()) {
   const fx = structuredClone(fixtures);
+  fx.workflows = fx.workflows.map(storedWorkflow);
   const requests = [];
   // launched: the CAO sessions a POST /sessions created, as {session, terminal}; the runner starts their terminals
   const launched = [];
