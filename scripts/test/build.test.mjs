@@ -24,8 +24,25 @@ const copyRepo = (name) => {
   return root;
 };
 
-test("the build list is the side mod, then the status mod, then the tabs mod", () => {
-  assert.deepEqual(BUILD_MODS, ["cao-window-side", "cao-window-status", "cao-window-tabs"]);
+test("the build list is the side mod, then the status mod, then the tabs mod, then the panel mod", () => {
+  assert.deepEqual(BUILD_MODS, ["cao-window-side", "cao-window-status", "cao-window-tabs", "cao-window-panel"]);
+});
+
+test("the panel mod bundles the library, then dialog.js, sidebar.js, templates.js, then main.js", () => {
+  const list = bundleFileList(repo, "cao-window-panel").map((f) => path.relative(repo, f));
+  assert.deepEqual(
+    list.filter((f) => f.startsWith("mods/")),
+    [
+      "mods/cao-window-panel/dialog.js",
+      "mods/cao-window-panel/sidebar.js",
+      "mods/cao-window-panel/templates.js",
+      "mods/cao-window-panel/main.js",
+    ],
+  );
+  assert.ok(
+    list.slice(0, -4).every((f) => f.startsWith("lib/")),
+    "the library comes first",
+  );
 });
 
 test("the file list is lib/*.js, then the mod's other .js, then main.js, each group in byte order", () => {
@@ -40,12 +57,14 @@ test("the file list is lib/*.js, then the mod's other .js, then main.js, each gr
   );
 });
 
-test("the build writes the side mod (main.js, mod.json, three drawings), the status mod (main.js, mod.json) and the tabs mod (main.js, mod.json, two drawings), and nothing else anywhere", () => {
+test("the build writes the side mod (main.js, mod.json, three drawings), the status mod (main.js, mod.json), the tabs mod (main.js, mod.json, two drawings) and the panel mod (main.js, mod.json), and nothing else anywhere", () => {
   const root = copyRepo("one");
   const before = listTree(root);
   buildMods(root);
   const added = listTree(root).filter((f) => !before.includes(f));
   assert.deepEqual(added, [
+    "dist/mods/cao-window-panel/main.js",
+    "dist/mods/cao-window-panel/mod.json",
     "dist/mods/cao-window-side/crown.svg",
     "dist/mods/cao-window-side/main.js",
     "dist/mods/cao-window-side/mod.json",

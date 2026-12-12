@@ -212,6 +212,34 @@
                   ]
                 }
               ]
+            },
+            {
+              "id": "cao-window-panel",
+              "type": "block",
+              "size": {
+                "px": 368
+              },
+              "hidden": true,
+              "min": 280,
+              "max": 900,
+              "content": {
+                "mod": "cao-window-panel",
+                "props": {
+                  "machine": "cao-local",
+                  "caoPort": 9889,
+                  "talkableProfiles": [],
+                  "hiddenRootProfiles": [
+                    "memory_manager"
+                  ],
+                  "quietMinutes": 10,
+                  "holdMaxSeconds": 120,
+                  "draftProfile": null,
+                  "draftProviders": [
+                    "claude_code"
+                  ],
+                  "contextPercentRegex": null
+                }
+              }
             }
           ]
         },

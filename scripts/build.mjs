@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Later Units append their mod here.
-export const BUILD_MODS = ["cao-window-side", "cao-window-status", "cao-window-tabs"];
+export const BUILD_MODS = ["cao-window-side", "cao-window-status", "cao-window-tabs", "cao-window-panel"];
 
 const byteOrder = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 const files = (dir, keep) =>
