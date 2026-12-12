@@ -118,4 +118,16 @@ export const CHECKS = [
       return merge(results, BUILD_MODS.join(", "));
     },
   },
+  {
+    // The window smoke test (scripts/smoke/run.mjs): a second, isolated Herdr on Xvfb. Its case lines and the
+    // screenshot folder print as it runs. HERDR_SMOKE_SKIP=1 skips it with a printed line.
+    name: "smoke test",
+    needs: ["herdr-app", "hc", "Xvfb", "curl"],
+    run: async () => {
+      if (process.env.HERDR_SMOKE_SKIP === "1") return { status: "skip", detail: "HERDR_SMOKE_SKIP=1" };
+      const r = spawnSync(process.execPath, ["scripts/smoke/run.mjs"], { cwd: ROOT, stdio: "inherit" });
+      if (r.error) return { status: "fail", detail: `smoke test: ${r.error.message}` };
+      return r.status === 0 ? { status: "pass", detail: "smoke test" } : { status: "fail", detail: `smoke test exited ${r.status}` };
+    },
+  },
 ];

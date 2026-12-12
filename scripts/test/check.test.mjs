@@ -82,13 +82,32 @@ test("a check returning an unknown status is a fail", async () => {
   assert.equal(r.exitCode, 1);
 });
 
-test("the registry runs build, ported tests, notice, bundle, layout, lint, unit tests and coverage, mod check, in that order", () => {
+test("the registry runs build, ported tests, notice, bundle, layout, lint, unit tests and coverage, mod check, smoke test, in that order", () => {
   assert.deepEqual(
     CHECKS.map((c) => c.name),
-    ["build", "ported tests", "notice", "bundle", "layout", "lint", "unit tests and coverage", "mod check"],
+    ["build", "ported tests", "notice", "bundle", "layout", "lint", "unit tests and coverage", "mod check", "smoke test"],
   );
   assert.deepEqual(CHECKS.find((c) => c.name === "mod check").needs, ["herdr-app"]);
+  assert.deepEqual(CHECKS.find((c) => c.name === "smoke test").needs, ["herdr-app", "hc", "Xvfb", "curl"]);
   for (const c of CHECKS) assert.equal(typeof c.run, "function", c.name);
+});
+
+test("the smoke test is skipped with a printed line when a tool is missing, or when HERDR_SMOKE_SKIP=1", async () => {
+  const smoke = CHECKS.find((c) => c.name === "smoke test");
+  const { lines, log } = quiet();
+  const r = await runChecks([smoke], { log, hasTool: (t) => t !== "Xvfb" });
+  assert.equal(r.exitCode, 0);
+  assert.match(lines[0], /^skip smoke test: Xvfb not found \(\d+ ms\)$/);
+  const saved = process.env.HERDR_SMOKE_SKIP;
+  process.env.HERDR_SMOKE_SKIP = "1";
+  try {
+    const out = quiet();
+    await runChecks([smoke], { log: out.log, hasTool: () => true });
+    assert.match(out.lines[0], /^skip smoke test: HERDR_SMOKE_SKIP=1 \(\d+ ms\)$/);
+  } finally {
+    if (saved === undefined) delete process.env.HERDR_SMOKE_SKIP;
+    else process.env.HERDR_SMOKE_SKIP = saved;
+  }
 });
 
 test("the registry's notice and layout checks pass on this repository", async () => {

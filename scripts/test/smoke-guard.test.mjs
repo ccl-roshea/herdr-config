@@ -1,0 +1,65 @@
+// The static guard over the smoke-test modules (BR1.6, BR1.4): no process starts outside the one spawner and the
+// two operator reads, and nothing is ever ended by name.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { SPAWN_ALLOWED, guardProblems } from "../lib/spawn-guard.mjs";
+
+const smokeDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../smoke");
+
+test("the allowed spawners are runIso and the two operator reads, nothing else", () => {
+  assert.deepEqual(SPAWN_ALLOWED, ["runIso", "readOperatorCore", "readOperatorHome"]);
+});
+
+test("every scripts/smoke/*.mjs passes the guard", () => {
+  const files = fs.readdirSync(smokeDir).filter((f) => f.endsWith(".mjs"));
+  assert.ok(files.includes("iso.mjs"), files.join(", "));
+  for (const f of files) assert.deepEqual(guardProblems(fs.readFileSync(path.join(smokeDir, f), "utf8"), f), [], f);
+});
+
+test("a spawn outside runIso fails the guard, for every child_process starter and alias", () => {
+  const cases = [
+    `import { spawnSync } from "node:child_process"; export function f() { spawnSync("hc", ["run"]); }`,
+    `import { spawn } from "node:child_process"; export const f = () => spawn("herdr-app", []);`,
+    `import cp from "node:child_process"; export function f() { cp.execFile("hc", []); }`,
+    `import cp from "node:child_process"; export function f() { cp.execFileSync("hc", []); }`,
+    `import { exec } from "node:child_process"; exec("hc ls");`,
+    `import { execSync } from "node:child_process"; function g() { execSync("hc ls"); }`,
+    `import { spawnSync } from "node:child_process"; const run = spawnSync; export function f() { run("hc"); }`,
+    `import { spawnSync } from "node:child_process"; export function f({ s = spawnSync } = {}) { s("hc"); }`,
+  ];
+  for (const src of cases)
+    assert.ok(
+      guardProblems(src, "x.mjs").some((p) => /spawn|exec/.test(p)),
+      src,
+    );
+});
+
+test("the same calls inside runIso, readOperatorCore or readOperatorHome pass", () => {
+  const src = `import { spawn, spawnSync } from "node:child_process";
+    export function runIso(run, cmd, args, { impl = { spawn, spawnSync } } = {}) { return impl.spawnSync(cmd, args); }
+    export const readOperatorCore = ({ run = spawnSync } = {}) => run("hc", ["server", "status"]);
+    export function readOperatorHome() { return []; }`;
+  assert.deepEqual(guardProblems(src, "ok.mjs"), []);
+});
+
+test("ending a process by name fails the guard; ending one by its pid passes", () => {
+  const bad = [
+    `runIso(run, "hc", ["kill", "t1"]);`,
+    `const c = "pkill -f herdr-app";`,
+    "const c = `killall ${name}`;",
+    `process.kill(name, "SIGTERM");`,
+    `process.kill(run.pids[0]);`,
+  ];
+  for (const src of bad)
+    assert.ok(
+      guardProblems(src, "x.mjs").some((p) => /kill/.test(p)),
+      src,
+    );
+  assert.deepEqual(
+    guardProblems(`for (const pid of run.pids) process.kill(pid, "SIGTERM"); kill(pid, 0); const s = "SIGKILL";`, "ok.mjs"),
+    [],
+  );
+});

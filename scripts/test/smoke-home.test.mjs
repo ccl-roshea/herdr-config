@@ -1,0 +1,98 @@
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { loadFixtures } from "../smoke/fake-cao.mjs";
+import { machineAddArgs, prepareHome, scratchLayout, setupCao, standInArgs } from "../smoke/home.mjs";
+import { makeRoot, newRun } from "../smoke/iso.mjs";
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const made = [];
+const scratch = () => (made.push(makeRoot("/tmp/hs-test-")), made.at(-1));
+after(() => made.forEach((r) => fs.rmSync(r, { recursive: true, force: true })));
+
+// Every caoPort value in a layout, wherever it sits.
+const ports = (node) =>
+  Array.isArray(node)
+    ? node.flatMap(ports)
+    : node && typeof node === "object"
+      ? Object.entries(node).flatMap(([k, v]) => (k === "caoPort" ? [v] : ports(v)))
+      : [];
+const withoutPorts = (node) =>
+  Array.isArray(node)
+    ? node.map(withoutPorts)
+    : node && typeof node === "object"
+      ? Object.fromEntries(
+          Object.entries(node)
+            .filter(([k]) => k !== "caoPort")
+            .map(([k, v]) => [k, withoutPorts(v)]),
+        )
+      : node;
+
+test("scratchLayout changes every caoPort and nothing else, and leaves its input alone", () => {
+  const original = JSON.parse(fs.readFileSync(path.join(repo, "layouts/cao.json"), "utf8"));
+  const before = structuredClone(original);
+  const out = scratchLayout(original, 45123);
+  assert.deepEqual(original, before);
+  assert.ok(ports(original).length >= 2);
+  assert.ok(ports(out).every((p) => p === 45123));
+  assert.equal(ports(out).length, ports(original).length);
+  assert.deepEqual(withoutPorts(out), withoutPorts(original));
+});
+
+test("prepareHome copies the built mods and writes the scratch layout, never touching the repository's file", () => {
+  const root = scratch();
+  const layoutBefore = fs.readFileSync(path.join(repo, "layouts/cao.json"), "utf8");
+  prepareHome(root, 45123, { repo });
+  const app = path.join(root, "app");
+  assert.deepEqual(fs.readdirSync(path.join(app, "mods")).sort(), fs.readdirSync(path.join(repo, "dist/mods")).sort());
+  assert.ok(fs.existsSync(path.join(app, "mods/cao-window-side/main.js")));
+  const written = JSON.parse(fs.readFileSync(path.join(app, "layouts/cao.json"), "utf8"));
+  assert.deepEqual(written, scratchLayout(JSON.parse(layoutBefore), 45123));
+  assert.equal(fs.readFileSync(path.join(repo, "layouts/cao.json"), "utf8"), layoutBefore);
+});
+
+test("prepareHome fails with a clear reason when the mods are not built", () => {
+  const fakeRepo = scratch();
+  fs.mkdirSync(path.join(fakeRepo, "layouts"));
+  fs.writeFileSync(path.join(fakeRepo, "layouts/cao.json"), "{}");
+  assert.throws(() => prepareHome(scratch(), 1, { repo: fakeRepo }), /dist\/mods.*build/);
+});
+
+test("the CAO machine is added as upstream's local topology: --via 'sh -c', name cao-local, hc session cao", () => {
+  assert.deepEqual(machineAddArgs(), ["machine", "add", "--via", "sh -c", "--name", "cao-local", "--session", "cao"]);
+});
+
+test("a stand-in terminal runs only a shell on cao-local, labelled with its fixture CAO session and terminal id", () => {
+  assert.deepEqual(standInArgs("cao-alpha", "a1b2c3d4"), [
+    "run",
+    "--bg",
+    "--no-parent",
+    "--on",
+    "cao-local",
+    "--label",
+    "cao.session=cao-alpha",
+    "--label",
+    "cao.terminal_id=a1b2c3d4",
+    "--",
+    "sh",
+    "-c",
+    "sleep 3600",
+  ]);
+  assert.throws(() => standInArgs("a b", "x"), /name/);
+});
+
+test("setupCao adds the machine, then one stand-in per fixture terminal, and stops on the first failure", () => {
+  const run = { ...newRun(scratch(), ":99"), gatePassed: true };
+  const fx = loadFixtures();
+  const calls = [];
+  setupCao(run, fx.sessions, { runIsoFn: (r, cmd, args) => (calls.push([cmd, ...args]), { status: 0, stdout: "" }) });
+  const terms = fx.sessions.flatMap((s) => s.terminals);
+  assert.equal(calls.length, 1 + terms.length);
+  assert.deepEqual(calls[0], ["hc", ...machineAddArgs()]);
+  for (const [i, t] of terms.entries()) assert.deepEqual(calls[i + 1], ["hc", ...standInArgs(t.session_name, t.id)]);
+
+  const failing = (r, cmd, args) => (args[1] === "add" ? { status: 1, stdout: "", stderr: "cannot reach cao" } : { status: 0 });
+  assert.throws(() => setupCao(run, fx.sessions, { runIsoFn: failing }), /machine add.*cannot reach cao/);
+});

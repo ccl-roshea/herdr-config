@@ -1,0 +1,18 @@
+[
+  {
+    "id": "cao-alpha",
+    "name": "cao-alpha",
+    "status": "active",
+    "terminals": [
+      { "id": "a1b2c3d4", "name": "developer-a1b2", "session_name": "cao-alpha", "provider": "claude_code", "agent_profile": "developer", "status": "idle" }
+    ]
+  },
+  {
+    "id": "cao-beta",
+    "name": "cao-beta",
+    "status": "active",
+    "terminals": [
+      { "id": "e5f6a7b8", "name": "reviewer-e5f6", "session_name": "cao-beta", "provider": "claude_code", "agent_profile": "reviewer", "status": "completed" }
+    ]
+  }
+]

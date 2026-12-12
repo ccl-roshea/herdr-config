@@ -1,0 +1,4 @@
+[
+  { "name": "claude_code", "installed": true },
+  { "name": "kiro_cli", "installed": false }
+]
