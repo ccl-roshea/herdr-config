@@ -95,6 +95,22 @@ test("the real layouts/cao.json runs the CAO status mod in block status, at Herd
   assert.deepEqual(status.content, { mod: "cao-window-status", props: C5_PROPS });
 });
 
+test("the real layouts/cao.json runs the CAO tabs mod in block cao-window-tabs, at upstream's size, with the C5 props, in place of Herdr's tabs", () => {
+  const cao = JSON.parse(fs.readFileSync(path.join(repo, "layouts/cao.json"), "utf8"));
+  const blocks = (node) => [node, ...(node.children ?? []).flatMap(blocks)];
+  const tabs = blocks(cao).find((n) => n.id === "cao-window-tabs");
+  assert.ok(tabs, 'a block with id "cao-window-tabs"');
+  assert.deepEqual(tabs.size, { px: 34 });
+  assert.equal(tabs.min, 34);
+  assert.equal(tabs.window_drag, true);
+  assert.deepEqual(tabs.content, { mod: "cao-window-tabs", props: C5_PROPS });
+  assert.equal(
+    blocks(cao).some((n) => n.id === "tabs" || n.content?.mod === "tabs"),
+    false,
+    "no block runs Herdr's own tabs mod",
+  );
+});
+
 test("the real layouts/cao.json passes", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(repo, "upstream-manifest.json"), "utf8"));
   assert.deepEqual(

@@ -119,14 +119,30 @@
       "resizable": false,
       "children": [
         {
-          "id": "tabs",
+          "id": "cao-window-tabs",
           "type": "block",
           "size": {
-            "px": 42
+            "px": 34
           },
+          "min": 34,
           "window_drag": true,
           "content": {
-            "mod": "tabs"
+            "mod": "cao-window-tabs",
+            "props": {
+              "machine": "cao-local",
+              "caoPort": 9889,
+              "talkableProfiles": [],
+              "hiddenRootProfiles": [
+                "memory_manager"
+              ],
+              "quietMinutes": 10,
+              "holdMaxSeconds": 120,
+              "draftProfile": null,
+              "draftProviders": [
+                "claude_code"
+              ],
+              "contextPercentRegex": null
+            }
           }
         },
         {
