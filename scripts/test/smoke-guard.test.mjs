@@ -45,6 +45,21 @@ test("the same calls inside runIso, readOperatorCore or readOperatorHome pass", 
   assert.deepEqual(guardProblems(src, "ok.mjs"), []);
 });
 
+test("naming a forbidden program anywhere in a smoke module fails the guard, even in a comment", () => {
+  for (const name of ["Hyprland", "ydotool", "dotool", "wlrctl", "Xvfb", "xdotool"]) {
+    for (const src of [`runIso(run, "${name}", []);`, `const p = \`/usr/bin/${name}\`;`, `// start ${name} here\nconst a = 1;`]) {
+      const problems = guardProblems(src, "x.mjs");
+      assert.ok(
+        problems.some((p) => p.includes(`${name} is never run by the smoke test`)),
+        `${name}: ${src}`,
+      );
+    }
+  }
+  assert.match(guardProblems(`const a = 1;\nconst b = "Xvfb";`, "x.mjs").join(), /x\.mjs line 2: Xvfb/);
+  // the env name the sway pre-start check looks for is not the program
+  assert.deepEqual(guardProblems(`const k = "HYPRLAND_INSTANCE_SIGNATURE"; const w = "wtype";`, "ok.mjs"), []);
+});
+
 test("ending a process by name fails the guard; ending one by its pid passes", () => {
   const bad = [
     `runIso(run, "hc", ["kill", "t1"]);`,

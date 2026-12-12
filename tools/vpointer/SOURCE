@@ -1,0 +1,6 @@
+wlr-virtual-pointer-unstable-v1.xml is vendored unchanged.
+url: https://gitlab.freedesktop.org/wlroots/wlr-protocols
+commit: c11408942e2fb54d41dadb84cdf844331076ae11
+path: unstable/wlr-virtual-pointer-unstable-v1.xml
+sha256: 3ff6d540be0bc5228195bf072bde42117ea17945a5c2061add5d3cf97d6bb524
+licence: MIT, Copyright © 2019 Josef Gajdusek (the header in the file)

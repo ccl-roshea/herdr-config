@@ -2,7 +2,8 @@
 //  - every child_process starter named outside the one spawner and the two read-only operator reads (a name,
 //    not only a call: an alias or a default parameter would carry the starter out of the allowed function);
 //  - every way of ending a process by name: a "kill" program argument, a pkill or killall string, or a
-//    kill(...) whose first argument is not a variable named pid.
+//    kill(...) whose first argument is not a variable named pid;
+//  - every line naming a program the smoke test never runs (FORBIDDEN).
 import * as espree from "espree";
 
 export const SPAWN_ALLOWED = ["runIso", "readOperatorCore", "readOperatorHome"];
@@ -32,9 +33,18 @@ function literalProblem(node) {
   return BY_NAME.test(text) ? `${where(node)}: ${text.match(BY_NAME)[1]} ends processes by name` : null;
 }
 
+// Programs the smoke test never runs (BR2.1): a name anywhere in the source, comments included, fails.
+const FORBIDDEN = /\b(Hyprland|ydotool|dotool|wlrctl|Xvfb|xdotool)\b/;
+
+const forbiddenProblems = (source, file) =>
+  source.split("\n").flatMap((line, i) => {
+    const m = line.match(FORBIDDEN);
+    return m ? [`${file} line ${i + 1}: ${m[1]} is never run by the smoke test`] : [];
+  });
+
 export function guardProblems(source, file) {
   const ast = espree.parse(source, { ecmaVersion: "latest", sourceType: "module", loc: true });
-  const problems = [];
+  const problems = forbiddenProblems(source, file);
   const visit = (node, parent, allowed) => {
     if (!node || typeof node.type !== "string") return;
     if (node.type === "ImportDeclaration") return;

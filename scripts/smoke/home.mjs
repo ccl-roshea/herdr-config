@@ -1,5 +1,5 @@
 // The scratch Herdr home (BR3.1, BR3.2): the built mods and layout `cao` with only caoPort pointed at the fake
-// server, then, in the scratch core, the CAO machine and labelled stand-in terminals for the fixture CAO sessions.
+// server, the headless sway config, then, in the scratch core, the CAO machine and labelled stand-in terminals for the fixture CAO sessions.
 // hc flags from `hc machine add --help` (--via, --name, --session) and `hc run --help` (--bg, --no-parent, --on,
 // --label); the labels are the ones the mods read (cao.session, cao.terminal_id).
 import fs from "node:fs";
@@ -26,6 +26,15 @@ export function prepareHome(root, port, { repo = REPO } = {}) {
   const layout = JSON.parse(fs.readFileSync(path.join(repo, "layouts", "cao.json"), "utf8"));
   fs.mkdirSync(path.join(app, "layouts"), { recursive: true });
   fs.writeFileSync(path.join(app, "layouts", "cao.json"), `${JSON.stringify(scratchLayout(layout, port), null, 2)}\n`);
+}
+
+// The headless compositor's own config (BR2.5): read by `sway -c`, never the operator's (HOME is scratch).
+const SWAY_CONFIG = ["xwayland disable", "output HEADLESS-1 resolution 1600x1000", "default_border none", "focus_follows_mouse no"];
+
+export function writeSwayConfig(root) {
+  const file = path.join(root, "sway.conf");
+  fs.writeFileSync(file, `${SWAY_CONFIG.join("\n")}\n`);
+  return file;
 }
 
 export const machineAddArgs = () => ["machine", "add", "--via", "sh -c", "--name", MACHINE, "--session", "cao"];

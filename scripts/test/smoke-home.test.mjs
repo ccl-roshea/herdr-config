@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadFixtures } from "../smoke/fake-cao.mjs";
-import { machineAddArgs, prepareHome, scratchLayout, setupCao, standInArgs } from "../smoke/home.mjs";
+import { machineAddArgs, prepareHome, scratchLayout, setupCao, standInArgs, writeSwayConfig } from "../smoke/home.mjs";
 import { makeRoot, newRun } from "../smoke/iso.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -84,7 +84,7 @@ test("a stand-in terminal runs only a shell on cao-local, labelled with its fixt
 });
 
 test("setupCao adds the machine, then one stand-in per fixture terminal, and stops on the first failure", () => {
-  const run = { ...newRun(scratch(), ":99"), gatePassed: true };
+  const run = { ...newRun(scratch()), gatePassed: true };
   const fx = loadFixtures();
   const calls = [];
   setupCao(run, fx.sessions, { runIsoFn: (r, cmd, args) => (calls.push([cmd, ...args]), { status: 0, stdout: "" }) });
@@ -95,4 +95,16 @@ test("setupCao adds the machine, then one stand-in per fixture terminal, and sto
 
   const failing = (r, cmd, args) => (args[1] === "add" ? { status: 1, stdout: "", stderr: "cannot reach cao" } : { status: 0 });
   assert.throws(() => setupCao(run, fx.sessions, { runIsoFn: failing }), /machine add.*cannot reach cao/);
+});
+
+test("the sway config the run writes is headless-only: no Xwayland, one 1600x1000 output, no borders, no focus by pointer", () => {
+  const root = scratch();
+  const conf = writeSwayConfig(root);
+  assert.equal(conf, path.join(root, "sway.conf"));
+  assert.deepEqual(fs.readFileSync(conf, "utf8").trim().split("\n"), [
+    "xwayland disable",
+    "output HEADLESS-1 resolution 1600x1000",
+    "default_border none",
+    "focus_follows_mouse no",
+  ]);
 });

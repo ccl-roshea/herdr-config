@@ -1,10 +1,11 @@
-// The runner (W1) with every outside call stubbed: runIso, the operator reads, the fake server, Xvfb's socket.
+// The runner (W2.1) with every outside call stubbed: runIso, the operator reads, the fake server, the cases, the
+// pointer helper. sway is played by a stub that makes its two sockets in the run's runtime dir.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { makeRoot } from "../smoke/iso.mjs";
-import { freeDisplay, smokeRun, stopProcesses, xvfbArgs } from "../smoke/run.mjs";
+import { findSockets, smokeRun, stopProcesses } from "../smoke/run.mjs";
 
 const made = [];
 after(() => made.forEach((r) => fs.rmSync(r, { recursive: true, force: true })));
@@ -13,40 +14,35 @@ const outDir = fs.mkdtempSync("/tmp/hs-test-out-");
 made.push(outDir);
 
 const OPERATOR = { pid: 1, coreId: "c-op", home: { top: ["shared.json"], mods: [], layouts: [] } };
-const NAMES = ["cao-alpha", "cao-beta"];
 
-// A scratch Herdr played by stubs. upOn: the displays a window comes up on. scratchId: the id the scratch core reports.
-function world({ upOn = [":99"], scratchId = "c-scratch", states = [], x11Display = ":1" } = {}) {
+// A scratch Herdr played by stubs. swayUp: sway makes its sockets. appUp: herdr-app status answers.
+function world({ swayUp = true, appUp = true, scratchId = "c-scratch", states = [] } = {}) {
   const calls = [];
   const kills = [];
   const lines = [];
+  const pointer = { closed: false, close: () => (pointer.closed = true) };
   let nextPid = 500;
-  let layout = "main";
-  const fake = { port: 41000, downed: false, closed: false };
-  fake.down = async () => (fake.downed = true);
+  const fake = { port: 41000, closed: false };
   fake.close = async () => (fake.closed = true);
   let reads = 0;
   const runIsoFn = (run, cmd, args, opts = {}) => {
-    calls.push({ cmd, args, display: run.display, bg: !!opts.bg, gate: run.gatePassed, session: opts.session });
+    calls.push({ cmd, args, bg: !!opts.bg, gate: run.gatePassed, session: opts.session, wayland: run.wayland });
     if (opts.bg) {
-      run.pids.push(nextPid++);
-      return { pid: run.pids.at(-1) };
+      const pid = nextPid++;
+      run.pids.push(pid);
+      if (cmd === "sway") {
+        fs.writeFileSync(path.join(run.root, "sway.log"), "sway: started\n");
+        if (swayUp) for (const s of ["wayland-1", `sway-ipc.1000.${pid}.sock`]) fs.writeFileSync(path.join(run.root, "run", s), "");
+      }
+      if (cmd === "herdr-app") fs.writeFileSync(path.join(run.root, "app.log"), "app: no surface\n");
+      return { pid };
     }
-    if (cmd === "herdr-app" && args[0] === "status") {
-      if (!upOn.includes(run.display)) return { status: 1, stdout: "", stderr: "no window" };
-      return { status: 0, stdout: JSON.stringify({ layout, overlays: [], errors: [] }) };
-    }
-    if (cmd === "herdr-app" && args[0] === "do") layout = args.at(-1);
-    if (cmd === "herdr-app" && args[0] === "shot") fs.writeFileSync(args[1], "png");
+    if (cmd === "herdr-app" && args[0] === "status") return appUp ? { status: 0, stdout: "{}" } : { status: 1, stdout: "", stderr: "down" };
     if (cmd === "hc" && args[1] === "status") return { status: 0, stdout: JSON.stringify({ pid: 9, core: { id: scratchId } }) };
     return { status: 0, stdout: "" };
   };
-  const shared = (root) => {
-    const s = { "caowin.colors": { "cao-alpha": "a", "cao-beta": "b" }, "caowin.cao": { auth: false, unreachable: fake.downed } };
-    fs.writeFileSync(path.join(root, "app/shared.json"), JSON.stringify(s));
-  };
   const deps = {
-    runIsoFn: (run, ...a) => (fs.existsSync(path.join(run.root, "app")) && shared(run.root), runIsoFn(run, ...a)),
+    runIsoFn,
     readState: () => states[reads++] ?? OPERATOR,
     startFake: async () => fake,
     reap: () => [],
@@ -55,25 +51,23 @@ function world({ upOn = [":99"], scratchId = "c-scratch", states = [], x11Displa
     log: (l) => lines.push(l),
     sleep: async () => {},
     kill: (pid, sig) => kills.push([pid, sig]),
-    exists: (p) => p.startsWith("/tmp/.X11-unix/"),
-    x11Display,
-    names: NAMES,
+    helperReady: () => {},
+    startPointerFn: (run) => (calls.push({ cmd: "vpointer", args: [], bg: true, gate: run.gatePassed }), run.pids.push(nextPid++), pointer),
+    runCasesFn: async (run, ctx) => (calls.push({ cmd: "cases", ctx }), [{ id: "C1", status: "ok", problems: [], notes: [] }]),
   };
-  return { deps, calls, kills, lines, fake };
+  return { deps, calls, kills, lines, fake, pointer };
 }
 
-test("freeDisplay picks the first display from :99 with no lock file", () => {
-  assert.equal(
-    freeDisplay(99, () => false),
-    99,
-  );
-  assert.throws(() => freeDisplay(99, () => true), /no free display/);
-  const taken = new Set(["/tmp/.X99-lock", "/tmp/.X100-lock"]);
-  assert.equal(
-    freeDisplay(99, (p) => taken.has(p)),
-    101,
-  );
-  assert.deepEqual(xvfbArgs(101), [":101", "-screen", "0", "1600x1000x24", "-nolisten", "tcp"]);
+const order = (calls) => calls.map((c) => `${c.cmd} ${c.args?.[0] ?? ""} ${c.args?.[1] ?? ""}`.trim());
+
+test("findSockets finds the compositor socket and sway's IPC socket among the runtime dir's names", () => {
+  assert.deepEqual(findSockets("/tmp/hs-x/run", ["wayland-1.lock", "wayland-1", "sway-ipc.1000.42.sock", "hc"]), {
+    wayland: "/tmp/hs-x/run/wayland-1",
+    swaysock: "/tmp/hs-x/run/sway-ipc.1000.42.sock",
+  });
+  assert.equal(findSockets("/tmp/hs-x/run", ["wayland-1"]), null);
+  assert.equal(findSockets("/tmp/hs-x/run", ["sway-ipc.1000.42.sock"]), null);
+  assert.equal(findSockets("/tmp/hs-x/run", []), null);
 });
 
 test("stopProcesses ends only the run's own pids, by pid, newest first, and forgets them", () => {
@@ -91,72 +85,70 @@ test("stopProcesses ends only the run's own pids, by pid, newest first, and forg
   });
 });
 
-test("a good run: Xvfb, the app, the gate, the CAO machine, four ok cases, then everything stopped and the root removed", async () => {
+test("a good run: headless sway from a run-written config, the app on its socket, the gate, the CAO machine, the pointer, the cases, then all stopped", async () => {
   const w = world();
+  let conf;
+  const runIsoFn = w.deps.runIsoFn;
+  w.deps.runIsoFn = (run, cmd, args, opts) => {
+    if (cmd === "sway") conf = fs.readFileSync(args[1], "utf8");
+    return runIsoFn(run, cmd, args, opts);
+  };
   const r = await smokeRun(w.deps);
   assert.deepEqual(r.problems, []);
   assert.equal(r.ok, true);
-  assert.equal(r.fellBack, false);
-  assert.deepEqual(
-    r.results.map((x) => x.status),
-    ["ok", "ok", "ok", "ok"],
-  );
-  const order = w.calls.map((c) => `${c.cmd} ${c.args[0] ?? ""} ${c.args[1] ?? ""}`.trim());
-  assert.equal(order[0], "Xvfb :99 -screen");
-  assert.equal(order[1], "herdr-app");
-  assert.ok(order.indexOf("hc server status") < order.indexOf("hc machine add"));
+  const o = order(w.calls);
+  assert.equal(o[0], `sway -c ${r.root}/sway.conf`);
+  assert.match(conf, /^xwayland disable$/m);
+  assert.match(conf, /^output HEADLESS-1 resolution 1600x1000$/m);
+  assert.equal(o[1], "herdr-app");
+  assert.equal(w.calls[1].wayland, `${r.root}/run/wayland-1`, "the app starts on the run's own socket");
+  assert.ok(o.indexOf("hc server status") < o.indexOf("hc machine add"));
+  assert.ok(o.indexOf("hc machine add") < o.indexOf("vpointer"));
+  assert.equal(w.calls.find((c) => c.cmd === "vpointer").gate, true);
+  const cases = w.calls.find((c) => c.cmd === "cases").ctx;
+  assert.equal(cases.pointer, w.pointer);
+  assert.equal(cases.profile, "developer");
+  assert.deepEqual(cases.names, ["cao-alpha", "cao-beta"]);
   // both scratch cores stop: the CAO machine's `cao` session first, then the window's default one
-  const stops = w.calls.filter((c) => c.cmd === "hc" && c.args[1] === "stop");
   assert.deepEqual(
-    stops.map((c) => c.session),
+    w.calls.filter((c) => c.cmd === "hc" && c.args[1] === "stop").map((c) => c.session),
     ["cao", undefined],
   );
-  assert.equal(order.at(-1), "hc server stop");
   for (const c of w.calls.filter((c) => c.cmd === "hc" && c.args[1] !== "status")) assert.equal(c.gate, true, c.args.join(" "));
+  // the pointer's stdin is closed, then vpointer, the app and sway end by pid, newest first
+  assert.equal(w.pointer.closed, true);
   assert.deepEqual(w.kills, [
+    [502, "SIGTERM"],
     [501, "SIGTERM"],
     [500, "SIGTERM"],
   ]);
   assert.equal(w.fake.closed, true);
   assert.equal(fs.existsSync(r.root), false);
   assert.ok(w.lines.some((l) => l.startsWith(`smoke test: screenshots in ${outDir}`)));
-  assert.ok(fs.readdirSync(outDir).length >= 1);
 });
 
-test("when Xvfb cannot host Herdr, the first app is stopped, then one visible retry on the X11 display, said", async () => {
-  const w = world({ upOn: [":1"] });
-  const r = await smokeRun(w.deps);
-  assert.equal(r.ok, true, r.problems.join("\n"));
-  assert.equal(r.fellBack, true);
-  assert.ok(w.lines.includes("smoke test: fell back to a visible window on DISPLAY=:1"));
-  const starts = w.calls.filter((c) => c.cmd === "herdr-app" && c.bg);
-  assert.deepEqual(
-    starts.map((c) => c.display),
-    [":99", ":1"],
-  );
-  assert.ok(
-    w.kills.some(([pid]) => pid === 501),
-    "the first app was stopped by its pid",
-  );
-  assert.ok(w.kills.findIndex(([pid]) => pid === 501) < w.kills.length - 2, "before the retry's teardown");
-});
-
-test("a failure before the gate passed still proves the scratch core in teardown and stops both scratch cores", async () => {
-  const w = world({ upOn: [] }); // no window on Xvfb, none on the fallback either
+test("sway that makes no socket fails the run with its log tail; no app starts and nothing falls back", async () => {
+  const w = world({ swayUp: false });
   const r = await smokeRun(w.deps);
   assert.equal(r.ok, false);
+  assert.match(r.problems.join("\n"), /sway did not start headless.*\nsway: started/);
+  assert.deepEqual(
+    w.calls.filter((c) => c.bg).map((c) => c.cmd),
+    ["sway"],
+  );
+  assert.deepEqual(w.kills, [[500, "SIGTERM"]]);
+});
+
+test("Herdr that does not come up on headless sway fails the run with the app log tail, after one start only", async () => {
+  const w = world({ appUp: false });
+  const r = await smokeRun(w.deps);
+  assert.equal(r.ok, false);
+  assert.match(r.problems.join("\n"), /herdr-app did not answer status within 30 s on headless sway\napp: no surface/);
+  assert.equal(w.calls.filter((c) => c.cmd === "herdr-app" && c.bg).length, 1);
+  assert.ok(!w.calls.some((c) => c.cmd === "vpointer" || c.cmd === "cases"));
+  // a failure before the gate still proves the scratch core in teardown and stops both scratch cores
   const last = w.calls.slice(-3).map((c) => `${c.args.join(" ")}${c.session ? ` @${c.session}` : ""}`);
   assert.deepEqual(last, ["server status --json", "server stop @cao", "server stop"]);
-});
-
-test("an operator change seen after the first attempt stops the run, lists it, and starts no second app", async () => {
-  const changed = { ...OPERATOR, coreId: "c-other" };
-  const w = world({ upOn: [], states: [OPERATOR, changed, changed] });
-  const r = await smokeRun(w.deps);
-  assert.equal(r.ok, false);
-  assert.match(r.problems.join("\n"), /core id changed: c-op to c-other/);
-  assert.equal(w.calls.filter((c) => c.cmd === "herdr-app" && c.bg).length, 1);
-  assert.ok(!w.lines.some((l) => /fell back/.test(l)));
 });
 
 test("a change to the operator's state by the end fails a run whose cases passed, listing the change", async () => {
@@ -166,7 +158,16 @@ test("a change to the operator's state by the end fails a run whose cases passed
   assert.match(r.problems.join("\n"), /operator's state changed.*\n.*mods\/: added stray/);
 });
 
-test("a scratch core with the operator's id stops the run before any mutating call, and nothing stops a core", async () => {
+test("failing cases are the run's problems, with their notes kept in the results", async () => {
+  const w = world();
+  w.deps.runCasesFn = async () => [{ id: "C6", status: "fail", problems: ["Esc closed the edited form"], notes: ["C6: x"] }];
+  const r = await smokeRun(w.deps);
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.problems, ["C6: Esc closed the edited form"]);
+  assert.deepEqual(r.results[0].notes, ["C6: x"]);
+});
+
+test("a scratch core with the operator's id stops the run before any mutating call or pointer, and nothing stops a core", async () => {
   const w = world({ scratchId: "c-op" });
   const r = await smokeRun(w.deps);
   assert.equal(r.ok, false);
@@ -175,25 +176,25 @@ test("a scratch core with the operator's id stops the run before any mutating ca
     w.calls.filter((c) => c.cmd === "hc" && c.args[1] !== "status"),
     [],
   );
-  assert.equal(w.calls.filter((c) => c.cmd === "herdr-app" && c.args[0] === "do").length, 0);
+  assert.ok(!w.calls.some((c) => c.cmd === "vpointer" || c.cmd === "cases"));
   assert.equal(fs.existsSync(r.root), false);
 });
 
-test("no window on Xvfb and no X11 display: the run fails with that reason and never touches Wayland", async () => {
-  const w = world({ upOn: [], x11Display: null });
-  const r = await smokeRun(w.deps);
-  assert.equal(r.ok, false);
-  assert.match(r.problems.join("\n"), /no X11 display/);
-  assert.equal(w.calls.filter((c) => c.cmd === "herdr-app" && c.bg).length, 1);
-});
-
-test("a failed operator read refuses the run before any scratch root or process exists", async () => {
+test("a failed operator read or a helper that is not built refuses the run before any scratch root or process exists", async () => {
   const w = world();
   w.deps.readState = () => {
     throw new Error("operator core: hc could not run");
   };
   await assert.rejects(smokeRun(w.deps), /hc could not run/);
-  assert.equal(w.calls.length, 0);
+  const v = world();
+  let rooted = false;
+  v.deps.makeRootFn = () => ((rooted = true), makeRootFn());
+  v.deps.helperReady = () => {
+    throw new Error("vpointer: build/vpointer/vpointer is missing");
+  };
+  await assert.rejects(smokeRun(v.deps), /vpointer is missing/);
+  assert.equal(w.calls.length + v.calls.length, 0);
+  assert.equal(rooted, false);
 });
 
 test("the cleanup given to the signal handler stops everything once, however often it is called", async () => {
@@ -201,9 +202,9 @@ test("the cleanup given to the signal handler stops everything once, however oft
   let cleanup;
   w.deps.onSignal = (fn) => (cleanup = fn);
   const r = await smokeRun(w.deps);
-  const stops = () => w.calls.filter((c) => c.args[1] === "stop").length;
+  const stops = () => w.calls.filter((c) => c.args?.[1] === "stop").length;
   assert.equal(stops(), 2); // the cao core and the window core
   await cleanup();
-  assert.equal(stops(), 2); // the cao core and the window core
+  assert.equal(stops(), 2);
   assert.equal(fs.existsSync(r.root), false);
 });

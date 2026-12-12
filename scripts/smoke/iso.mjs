@@ -1,11 +1,17 @@
-// The smoke test's isolation (BR1.2, BR1.6): one environment builder and one spawner. Every herdr-app, hc and
-// Xvfb call goes through runIso, which always uses isoEnv: an env built from nothing, all inside a short
-// scratch root, so no call can reach the operator's window, core or Herdr home.
+// The smoke test's isolation (BR1.2, BR1.6, BR2.1): one environment builder and one spawner. Every herdr-app, hc,
+// sway, swaymsg, wtype and vpointer call goes through runIso, which always uses isoEnv: an env built from nothing,
+// all inside a short scratch root, so no call can reach the operator's window, compositor, core or Herdr home.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const PROGRAMS = ["herdr-app", "hc", "Xvfb"];
+// The built pointer helper (scripts/smoke/vpointer.mjs builds it from tools/vpointer/).
+export const VPOINTER = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../build/vpointer/vpointer");
+const PROGRAMS = ["herdr-app", "hc", "sway", "swaymsg", "wtype", "vpointer"];
+// The programs that talk to the compositor: they run only against this run's own sway.
+const WAYLAND_CLIENTS = ["swaymsg", "wtype", "vpointer"];
+const NOT_FOR_SWAY = ["WAYLAND_DISPLAY", "DISPLAY", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE"];
 // Unix socket paths must stay under 107 bytes, so the root is a short mkdtemp under /tmp.
 const SHORT_ROOT = /^\/tmp\/hs-[^/]+$/;
 
@@ -19,10 +25,15 @@ export function makeRoot(prefix = "/tmp/hs-") {
 
 export const socketPath = (root) => path.join(root, "app", "herdr-app.sock");
 
-export function isoEnv(root, display) {
+// An absolute path directly inside <root>/run/ (no "..", no subfolder).
+const inRunDir = (root, p) =>
+  typeof p === "string" && path.isAbsolute(p) && path.normalize(p) === p && path.dirname(p) === path.join(root, "run");
+
+// sockets: {wayland, swaysock}, the run's own compositor sockets once sway made them.
+export function isoEnv(root, { wayland, swaysock } = {}) {
   if (!SHORT_ROOT.test(root) || root.length >= 40) throw new Error(`isoEnv: ${root} is not a short scratch root under /tmp/hs-`);
   const home = path.join(root, "home");
-  return {
+  const env = {
     PATH: ["/usr/bin", "/bin", path.dirname(process.execPath)].join(":"),
     HOME: home,
     XDG_RUNTIME_DIR: path.join(root, "run"),
@@ -31,16 +42,53 @@ export function isoEnv(root, display) {
     XDG_DATA_HOME: path.join(home, ".local", "share"),
     XDG_CACHE_HOME: path.join(home, ".cache"),
     HERDR_APP_HOME: path.join(root, "app"),
-    DISPLAY: display,
   };
+  for (const [key, value] of [
+    ["WAYLAND_DISPLAY", wayland],
+    ["SWAYSOCK", swaysock],
+  ]) {
+    if (value == null) continue;
+    if (!inRunDir(root, value)) throw new Error(`isoEnv: ${key}=${value} is not an absolute path in ${root}/run/`);
+    env[key] = value;
+  }
+  return env;
+}
+
+// sway's own env: the base scratch env and the headless switches; checked before every start.
+export function swayEnv(root) {
+  const env = { ...isoEnv(root), WLR_BACKENDS: "headless", WLR_LIBINPUT_NO_DEVICES: "1" };
+  const leaked = NOT_FOR_SWAY.filter((k) => k in env);
+  if (leaked.length) throw new Error(`swayEnv: sway's env holds ${leaked.join(", ")}`);
+  return env;
+}
+
+// Why the run's sockets may not be used, or null. sway names its IPC socket sway-ipc.<uid>.<pid>.sock, so the pid
+// in the name must be the sway this run started.
+export function waylandProblem(run) {
+  if (!inRunDir(run.root, run.wayland)) return `WAYLAND_DISPLAY ${run.wayland} is not a socket in ${run.root}/run/`;
+  if (!inRunDir(run.root, run.swaysock)) return `SWAYSOCK ${run.swaysock} is not a socket in ${run.root}/run/`;
+  const owner = Number(path.basename(run.swaysock).match(/^sway-ipc\.\d+\.(\d+)\.sock$/)?.[1]);
+  if (!Number.isInteger(run.swayPid) || owner !== run.swayPid || !run.pids.includes(owner))
+    return `SWAYSOCK ${run.swaysock} was not made by the sway this run started (pid ${run.swayPid})`;
+  return null;
 }
 
 // runner: this process, kept so a later run can tell a killed run (every pid dead) from a live one.
-export const newRun = (root, display) => ({ root, display, runner: process.pid, pids: [], port: null, gatePassed: false, operator: null });
+export const newRun = (root) => ({
+  root,
+  runner: process.pid,
+  pids: [],
+  port: null,
+  gatePassed: false,
+  operator: null,
+  wayland: null,
+  swaysock: null,
+  swayPid: null,
+});
 
 export function writeRunJson(run) {
-  const { runner, pids, display, port } = run;
-  fs.writeFileSync(path.join(run.root, "run.json"), JSON.stringify({ runner, pids, display, port }, null, 2));
+  const { runner, pids, port } = run;
+  fs.writeFileSync(path.join(run.root, "run.json"), JSON.stringify({ runner, pids, port }, null, 2));
 }
 
 // A call that changes a core or a window. Reads (hc server status, herdr-app status or shot) and the app's own
@@ -77,22 +125,34 @@ export function passCoreGate(run, { runIsoFn = runIso } = {}) {
   return coreId;
 }
 
+function envFor(run, cmd, session) {
+  if (cmd === "sway") return swayEnv(run.root);
+  if (WAYLAND_CLIENTS.includes(cmd)) {
+    const problem = waylandProblem(run);
+    if (problem) throw new Error(`runIso: refused ${cmd}: ${problem}`);
+  }
+  return { ...isoEnv(run.root, run), ...(session ? { HC_SESSION: session } : {}) };
+}
+
 // The one spawner. bg: start and return the child (its pid is kept for teardown); otherwise wait for it.
-// session: another hc session inside the same scratch runtime dir (the CAO machine's `cao`), picked by HC_SESSION.
-export function runIso(run, cmd, args, { bg = false, timeout = 30_000, logFile, session, impl = { spawn, spawnSync } } = {}) {
+// pipe: a bg child whose stdin and stdout are pipes (the pointer helper). session: another hc session inside the
+// same scratch runtime dir (the CAO machine's `cao`), picked by HC_SESSION.
+export function runIso(run, cmd, args, { bg = false, pipe = false, timeout = 30_000, logFile, session, impl = { spawn, spawnSync } } = {}) {
   if (!PROGRAMS.includes(cmd)) throw new Error(`runIso: ${cmd} is not a smoke-test program`);
   if (session !== undefined && !/^[a-z][a-z0-9-]{0,15}$/.test(session))
     throw new Error(`runIso: bad hc session name ${JSON.stringify(session)}`);
   if (isMutating(cmd, args) && !run.gatePassed)
     throw new Error(`runIso: refused ${cmd} ${args.join(" ")}: the scratch core id is not yet proven different from the operator's`);
-  const env = { ...isoEnv(run.root, run.display), ...(session ? { HC_SESSION: session } : {}) };
+  const env = envFor(run, cmd, session);
+  const file = cmd === "vpointer" ? VPOINTER : cmd;
   if (!bg) {
-    const r = impl.spawnSync(cmd, args, { env, cwd: run.root, encoding: "utf8", timeout });
+    const r = impl.spawnSync(file, args, { env, cwd: run.root, encoding: "utf8", timeout });
     return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "", error: r.error };
   }
   const out = logFile ? fs.openSync(logFile, "a") : "ignore";
   try {
-    const child = impl.spawn(cmd, args, { env, cwd: run.root, stdio: ["ignore", out, out], detached: true });
+    const stdio = pipe ? ["pipe", "pipe", out] : ["ignore", out, out];
+    const child = impl.spawn(file, args, { env, cwd: run.root, stdio, detached: true });
     child.unref();
     run.pids.push(child.pid);
     writeRunJson(run);
