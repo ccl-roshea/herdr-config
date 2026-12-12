@@ -1,0 +1,4 @@
+[
+  { "name": "developer", "provider": "claude_code", "description": "Writes code", "loadable": true, "installed": true },
+  { "name": "reviewer", "provider": "claude_code", "description": "Reviews code", "loadable": true, "installed": true }
+]
