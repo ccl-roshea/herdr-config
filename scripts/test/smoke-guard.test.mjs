@@ -19,6 +19,17 @@ test("every scripts/smoke/*.mjs passes the guard", () => {
   for (const f of files) assert.deepEqual(guardProblems(fs.readFileSync(path.join(smokeDir, f), "utf8"), f), [], f);
 });
 
+test("scripts/window.mjs passes the guard, its one spawner runWindow; the same forbidden names fail there", () => {
+  const file = path.join(smokeDir, "../window.mjs");
+  const allowed = [...SPAWN_ALLOWED, "runWindow"];
+  assert.deepEqual(guardProblems(fs.readFileSync(file, "utf8"), "window.mjs", allowed), []);
+  assert.match(guardProblems(`// Xvfb\nconst a = 1;`, "window.mjs", allowed).join(), /window\.mjs line 1: Xvfb/);
+  assert.match(
+    guardProblems(`import { spawn } from "node:child_process"; export function other() { spawn("hc"); }`, "window.mjs", allowed).join(),
+    /spawn outside runIso, readOperatorCore, readOperatorHome, runWindow/,
+  );
+});
+
 test("a spawn outside runIso fails the guard, for every child_process starter and alias", () => {
   const cases = [
     `import { spawnSync } from "node:child_process"; export function f() { spawnSync("hc", ["run"]); }`,

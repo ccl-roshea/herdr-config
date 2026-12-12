@@ -27,6 +27,20 @@ Job: hold the operator's Herdr configuration, and release it for `cfg` to instal
 - A host gets this through `cfg`: its `herdr` component pins a release tag here.
 - Upgrade: raise that pin in `cfg`, then `cfg sync`.
 
+### Install layout
+
+Each release carries one tarball, `herdr-config-<version>.tar.gz`, with one top folder
+`herdr-config-<version>/`; the paths below are inside it. `cfg` pins the tarball's sha256 and links each file, not
+the folder (Herdr writes its own type files into a mod folder). How to release: `docs/release/README.md`.
+
+| Path in the tarball | Files | Where `cfg` links it | From |
+|---|---|---|---|
+| `dist/mods/cao-window-side/` | `main.js`, `mod.json`, `crown.svg`, `pin-filled.svg`, `pin-tilted.svg` | `~/.config/herdr-app/mods/cao-window-side/` | v0.1.0 |
+| `dist/mods/cao-window-status/` | `main.js`, `mod.json` | `~/.config/herdr-app/mods/cao-window-status/` | v0.1.0 |
+| `dist/mods/cao-window-tabs/` | `main.js`, `mod.json`, `flows.svg`, `workflows.svg` | `~/.config/herdr-app/mods/cao-window-tabs/` | v0.1.0 |
+| `dist/mods/cao-window-panel/` | `main.js`, `mod.json` | `~/.config/herdr-app/mods/cao-window-panel/` | v0.1.0 |
+| `layouts/cao.json` | `cao.json` | `~/.config/herdr-app/layouts/cao.json` | v0.1.0 |
+
 ## Status
 
 - 2026-12-11: empty. The spec is this repository's first issue.

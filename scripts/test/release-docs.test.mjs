@@ -1,0 +1,162 @@
+// The `release docs` check (NFR5.1, NFR6.1, contract C7): the checklist template has boxes and fits one screen,
+// every record is named vX.Y.Z.md, the README install table equals C1's v0.1.0 paths and the built dist/ file
+// list, and the three files keep the word rule. Plus: nothing in the suite or the release starts `npm run window`.
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { buildMods } from "../build.mjs";
+import { CHECKS } from "../checks.mjs";
+import { C1_V0_1_0, installRows, releaseDocsProblems, wordProblems } from "../lib/release/docs.mjs";
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hc-docs-"));
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+// A copy of the repository's sources and docs, built: what `npm test` sees after its build check.
+function builtCopy(name) {
+  const root = path.join(tmp, name);
+  for (const rel of ["lib", "mods", "layouts", "docs", "scripts/bundle.sh", "README.md"])
+    fs.cpSync(path.join(repo, rel), path.join(root, rel), { recursive: true });
+  buildMods(root);
+  return root;
+}
+
+let shared;
+const copy = () => (shared ??= builtCopy("ok"));
+const edit = (root, rel, f) => fs.writeFileSync(path.join(root, rel), f(fs.readFileSync(path.join(root, rel), "utf8")));
+
+test("this repository's checklist template, records, README table and step file pass", () => {
+  assert.deepEqual(releaseDocsProblems(copy()), []);
+});
+
+test("C1's v0.1.0 rows are the four mods and layout cao, linked under ~/.config/herdr-app/", () => {
+  assert.deepEqual(
+    C1_V0_1_0.map((r) => r.src),
+    [
+      "dist/mods/cao-window-side/",
+      "dist/mods/cao-window-status/",
+      "dist/mods/cao-window-tabs/",
+      "dist/mods/cao-window-panel/",
+      "layouts/cao.json",
+    ],
+  );
+  assert.deepEqual(
+    C1_V0_1_0.map((r) => `~/.config/herdr-app/${r.target}`),
+    [
+      "~/.config/herdr-app/mods/cao-window-side/",
+      "~/.config/herdr-app/mods/cao-window-status/",
+      "~/.config/herdr-app/mods/cao-window-tabs/",
+      "~/.config/herdr-app/mods/cao-window-panel/",
+      "~/.config/herdr-app/layouts/cao.json",
+    ],
+  );
+});
+
+test("the README rows are read from the Install layout table, rows of a later version left out", () => {
+  const readme = [
+    "### Install layout",
+    "",
+    "| Path in the tarball | Files | Where `cfg` links it | From |",
+    "|---|---|---|---|",
+    "| `dist/mods/m/` | `main.js`, `mod.json` | `~/.config/herdr-app/mods/m/` | v0.1.0 |",
+    "| `layouts/focus.json` | `focus.json` | `~/.config/herdr-app/layouts/focus.json` | v0.2.0 |",
+  ].join("\n");
+  assert.deepEqual(installRows(readme, "v0.1.0"), [
+    { src: "dist/mods/m/", files: ["main.js", "mod.json"], target: "~/.config/herdr-app/mods/m/" },
+  ]);
+  assert.equal(installRows(readme, "v0.2.0").length, 2);
+  assert.deepEqual(installRows("# no table\n", "v0.1.0"), []);
+});
+
+test("each broken part is a problem of its own", () => {
+  const rows = [
+    ["template without boxes", "docs/release/checklist.md", (t) => t.replaceAll("- [ ]", "-"), /has no boxes/],
+    ["template too long", "docs/release/checklist.md", (t) => t + "\n".repeat(40), /lines: more than one screen \(40\)/],
+    [
+      "a README row missing",
+      "README.md",
+      (t) => t.replace(/^\| `layouts\/cao\.json`.*\n/m, ""),
+      /README install table: no row for layouts\/cao\.json/,
+    ],
+    [
+      "a wrong target",
+      "README.md",
+      (t) => t.replace("mods/cao-window-panel/` | v0", "mods/panel/` | v0"),
+      /dist\/mods\/cao-window-panel\/ links to/,
+    ],
+    [
+      "a file not built",
+      "README.md",
+      (t) =>
+        t.replace(
+          "`main.js`, `mod.json` | `~/.config/herdr-app/mods/cao-window-status/",
+          "`main.js` | `~/.config/herdr-app/mods/cao-window-status/",
+        ),
+      /cao-window-status\/ lists main\.js, the build makes main\.js, mod\.json/,
+    ],
+    [
+      "a bare session in the step file",
+      "docs/release/README.md",
+      (t) => `${t}\nOpen a session.\n`,
+      /docs\/release\/README\.md line \d+: "session" without CAO or CC/,
+    ],
+    [
+      "flows in the checklist",
+      "docs/release/checklist.md",
+      (t) => `${t}\nThe flows list.\n`,
+      /docs\/release\/checklist\.md line \d+: "flows": say Schedules/,
+    ],
+  ];
+  for (const [what, rel, change, want] of rows) {
+    const root = builtCopy(what.replaceAll(" ", "-"));
+    edit(root, rel, change);
+    const got = releaseDocsProblems(root);
+    assert.ok(
+      got.some((p) => want.test(p)),
+      `${what}: ${got.join(" | ")}`,
+    );
+  }
+});
+
+test("a record not named vX.Y.Z.md is a problem; a well-named one is not", () => {
+  const root = copy();
+  const dir = path.join(root, "docs/release/checklists");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "v0.1.0.md"), "x");
+  assert.deepEqual(releaseDocsProblems(root), []);
+  fs.writeFileSync(path.join(dir, "0.1.0.md"), "x");
+  assert.deepEqual(releaseDocsProblems(root), ["docs/release/checklists/0.1.0.md is not named vX.Y.Z.md"]);
+  fs.rmSync(dir, { recursive: true });
+});
+
+test("the word rule: CAO session, CC session and the Session name label pass; code spans and fences are skipped", () => {
+  const ok = "A CAO session, CC sessions, Session name, `session` and `/flows`, workflows.\n```\nsession flows\n```\n";
+  assert.deepEqual(wordProblems(ok, "f.md"), []);
+  assert.deepEqual(wordProblems("one session\nA Flow\n", "f.md"), [
+    'f.md line 1: "session" without CAO or CC (GLOSSARY.md)',
+    'f.md line 2: "Flow": say Schedules for CAO\'s flows',
+  ]);
+});
+
+test("the registry runs release docs after layout and before lint", () => {
+  const names = CHECKS.map((c) => c.name);
+  assert.equal(names.indexOf("release docs"), names.indexOf("layout") + 1);
+  assert.equal(CHECKS.find((c) => c.name === "release docs").needs, undefined);
+});
+
+test("nothing in the suite or the release imports or starts the checklist window", () => {
+  const files = [
+    "scripts/check.mjs",
+    "scripts/checks.mjs",
+    "scripts/release.mjs",
+    ...fs.readdirSync(path.join(repo, "scripts/lib/release")).map((f) => `scripts/lib/release/${f}`),
+  ];
+  for (const f of files) assert.doesNotMatch(fs.readFileSync(path.join(repo, f), "utf8"), /window\.mjs|run window/, f);
+  const pkg = JSON.parse(fs.readFileSync(path.join(repo, "package.json"), "utf8"));
+  assert.equal(pkg.scripts.test, "node scripts/check.mjs");
+  assert.equal(pkg.scripts.release, "node scripts/release.mjs");
+  assert.equal(pkg.scripts.window, "node scripts/window.mjs");
+});

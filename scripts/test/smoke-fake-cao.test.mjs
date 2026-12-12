@@ -1,6 +1,11 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { loadFixtures, startFakeCao } from "../smoke/fake-cao.mjs";
+import { outcomeFrom } from "../../lib/cao.js";
+import { flowCreateBody, flowDetailsView, flowRows, flowSaveOutcome, flowUpdateBody, validateResult } from "../../lib/flows.js";
+import { launchOutcome } from "../../lib/launch.js";
+import { workflowDetails } from "../../lib/workflows.js";
+import { editFromDocument, workflowSaveEffects, workflowSaveResult } from "../../lib/workflows-view.js";
+import { REFUSED_NAMES, loadFixtures, startFakeCao } from "../smoke/fake-cao.mjs";
 
 const fx = loadFixtures();
 let fake;
@@ -51,8 +56,8 @@ test("every C2 route and /health answers JSON from the fixtures", async () => {
     ["POST", "/flows/validate", { name: "n" }],
     ["GET", `/flows/${flow}`],
     ["PUT", `/flows/${flow}`, { schedule: "0 9 * * *" }],
-    ["DELETE", `/flows/${flow}`],
     ["POST", `/flows/${flow}/run`],
+    ["DELETE", `/flows/${flow}`],
     ["GET", "/workflows"],
     ["POST", "/workflows", { name: "n" }],
     ["POST", "/workflows/validate", { source: "x" }],
@@ -155,6 +160,132 @@ test("POST /sessions refuses a bad or taken name with a 400 the form maps to its
   }
   assert.equal((await (await fetch(`${other.url}/sessions`)).json()).length, fx.sessions.length);
   await other.close();
+});
+
+// The fake's answer as the window reads it: curl's body and status line through upstream's outcomeFrom.
+const outcome = async (url, method, body) => {
+  const r = await fetch(url, { method, ...(body ? { body: JSON.stringify(body), headers: { "content-type": "application/json" } } : {}) });
+  return outcomeFrom({ stdout: `${await r.text()}\n${r.status}`, stderr: "", code: 0 });
+};
+
+test("the names the checklist window refuses on purpose: alpha and beta for New CAO session, at Session name", async (t) => {
+  const other = await fresh(t);
+  assert.deepEqual(REFUSED_NAMES, { session: ["alpha", "beta"], schedule: "taken", workflow: "taken" });
+  for (const name of REFUSED_NAMES.session) {
+    const o = await outcome(`${other.url}/sessions?session_name=${name}`, "POST");
+    assert.equal(o.status, 400, name);
+    assert.deepEqual(launchOutcome(o, {}), { type: "field", field: "sessionName", message: `invalid session_name: ${name}` });
+  }
+});
+
+test("a schedule named taken: validate puts the error under Name, and Create's 422 maps to Name", async (t) => {
+  const other = await fresh(t);
+  const checked = await outcome(`${other.url}/flows/validate`, "POST", { name: "taken", schedule: "0 9 * * *" });
+  assert.equal(checked.status, 200);
+  assert.deepEqual(validateResult(checked).checks.byField, { name: ["name taken"] });
+  assert.equal(validateResult(checked).checks.canCreate, false);
+  const saved = await outcome(`${other.url}/flows`, "POST", { name: "taken" });
+  assert.equal(saved.status, 422);
+  assert.deepEqual(flowSaveOutcome(saved, { mode: "create" }), { type: "fields", errors: { name: ["name taken"] }, general: [] });
+  // another name is still accepted
+  assert.equal((await outcome(`${other.url}/flows/validate`, "POST", { name: "fine" })).json.valid, true);
+  assert.equal((await outcome(`${other.url}/flows`, "POST", { name: "fine" })).status, 201);
+});
+
+test("a workflow named taken: Save is refused as a name that exists, shown at Name", async (t) => {
+  const other = await fresh(t);
+  const saved = await outcome(`${other.url}/workflows`, "POST", { name: "taken", source: "x", tier: "yaml" });
+  assert.equal(saved.status, 409);
+  const effects = workflowSaveEffects(workflowSaveResult(saved, "POST"), { name: "taken" });
+  assert.equal(effects.done, false);
+  assert.equal(effects.nameError, "A workflow with that name exists.");
+  assert.equal((await outcome(`${other.url}/workflows`, "POST", { name: "fine", source: "x" })).status, 201);
+});
+
+// The checklist's New and Edit schedule lines: what the panel reads back after each save, through upstream's own code.
+test("a new schedule joins /flows disabled; Edit replaces its fields; enable, disable and DELETE change the list", async (t) => {
+  const other = await fresh(t);
+  const fields = { name: "nightly", schedule: "0 9 * * *", agent_profile: "developer", provider: "claude_code", prompt: "Go." };
+  const created = await outcome(`${other.url}/flows`, "POST", flowCreateBody(fields));
+  assert.equal(created.status, 201);
+  assert.deepEqual(flowSaveOutcome(created, { mode: "create" }), { type: "saved", name: "nightly", armed: false });
+  assert.deepEqual(flowRows((await outcome(`${other.url}/flows`, "GET")).json).at(-1), {
+    name: "nightly",
+    schedule: "0 9 * * *",
+    enabled: false,
+    next_run: "2026-11-19T09:00:00",
+  });
+  const before = (await outcome(`${other.url}/flows/nightly`, "GET")).json;
+  assert.equal(flowDetailsView({ flow: before, nextRuns: [], validateStatus: 200 }).enabledText, "Disabled");
+  // a second POST of that name is CAO's 409, shown at Name
+  const again = await outcome(`${other.url}/flows`, "POST", flowCreateBody(fields));
+  assert.equal(flowSaveOutcome(again, { mode: "create" }).type, "conflict");
+
+  const edited = await outcome(`${other.url}/flows/nightly`, "PUT", flowUpdateBody(before, { ...fields, schedule: "0 * * * *" }));
+  assert.equal(flowSaveOutcome(edited, { mode: "edit" }).type, "saved");
+  const after = (await outcome(`${other.url}/flows/nightly`, "GET")).json;
+  assert.deepEqual(after, { ...before, schedule: "0 * * * *" });
+  assert.equal(flowDetailsView({ flow: after, nextRuns: [], validateStatus: 200 }).schedule.cron, "0 * * * *");
+
+  await outcome(`${other.url}/flows/nightly/enable`, "POST");
+  assert.equal((await outcome(`${other.url}/flows/nightly`, "GET")).json.enabled, true);
+  await outcome(`${other.url}/flows/nightly/disable`, "POST");
+  assert.equal((await outcome(`${other.url}/flows/nightly`, "GET")).json.enabled, false);
+  assert.equal((await outcome(`${other.url}/flows/nightly`, "DELETE")).status, 200);
+  assert.equal((await outcome(`${other.url}/flows/nightly`, "GET")).status, 404);
+  assert.deepEqual(
+    (await outcome(`${other.url}/flows`, "GET")).json.map((f) => f.name),
+    fx.flows.map((f) => f.name),
+  );
+  // Create and enable arms it, as CAO does
+  const armed = await outcome(`${other.url}/flows`, "POST", flowCreateBody({ ...fields, name: "armed" }, { enable: true }));
+  assert.equal((await outcome(`${other.url}/flows/armed`, "GET")).json.enabled, true);
+  assert.equal(flowSaveOutcome(armed, { mode: "create", enable: true }).armed, false);
+  assert.deepEqual(loadFixtures().flows, fx.flows, "the fixtures given in are not changed");
+  assert.equal(fx.flows.length, 1);
+});
+
+// The checklist's New and Edit workflow lines: the list row, the details, Edit's document and a stale hash.
+test("a new workflow joins /workflows; Edit with its hash updates it; a stale hash is refused; DELETE removes it", async (t) => {
+  const other = await fresh(t);
+  const source = "name: wf2\ndescription: first\nsteps:\n  - id: a\n    name: one\n";
+  const created = await outcome(`${other.url}/workflows`, "POST", { name: "wf2", source, tier: "yaml" });
+  assert.equal(created.status, 201);
+  assert.deepEqual(workflowSaveEffects(workflowSaveResult(created, "POST"), { name: "wf2" }), { done: true, selectName: "wf2" });
+  const row = (await outcome(`${other.url}/workflows`, "GET")).json.find((w) => w.name === "wf2");
+  assert.equal(workflowDetails(row).description, "first");
+  assert.equal(workflowDetails(row).stepCount, 1);
+  const doc = editFromDocument((await outcome(`${other.url}/workflows/wf2`, "GET")).json, "wf2");
+  assert.deepEqual({ ok: doc.ok, tier: doc.tier, source: doc.source }, { ok: true, tier: "yaml", source });
+
+  const next = "name: wf2\ndescription: second\nsteps:\n  - id: a\n    name: one\n  - id: b\n    name: two\n";
+  const put = await outcome(`${other.url}/workflows/wf2`, "PUT", { source: next, expected_hash: doc.hash, tier: "yaml" });
+  assert.equal(workflowSaveResult(put, "PUT").type, "saved");
+  const changed = (await outcome(`${other.url}/workflows`, "GET")).json.find((w) => w.name === "wf2");
+  assert.deepEqual([workflowDetails(changed).description, workflowDetails(changed).stepCount], ["second", 2]);
+  assert.equal(editFromDocument((await outcome(`${other.url}/workflows/wf2`, "GET")).json).source, next);
+
+  const stale = await outcome(`${other.url}/workflows/wf2`, "PUT", { source: "x", expected_hash: doc.hash, tier: "yaml" });
+  assert.equal(stale.status, 409);
+  assert.equal(workflowSaveResult(stale, "PUT").type, "stale");
+  const again = await outcome(`${other.url}/workflows`, "POST", { name: "wf2", source, tier: "yaml" });
+  assert.equal(workflowSaveResult(again, "POST").type, "exists");
+
+  assert.equal((await outcome(`${other.url}/workflows/wf2`, "DELETE")).status, 200);
+  assert.equal((await outcome(`${other.url}/workflows/wf2`, "GET")).status, 404);
+  // the fixture workflow can be opened in Edit too; the fixtures given in are not changed
+  const fixture = fx.workflows[0];
+  assert.equal(editFromDocument((await outcome(`${other.url}/workflows/${fixture.name}`, "GET")).json).ok, true);
+  assert.deepEqual(loadFixtures().workflows, fx.workflows);
+});
+
+test("a submitted run joins the runs list with its status", async (t) => {
+  const other = await fresh(t);
+  const r = await outcome(`${other.url}/workflows/runs:submit`, "POST", { name_or_path: "pr-health", inputs: {} });
+  assert.equal(r.status, 202);
+  const runs = (await outcome(`${other.url}/workflows/runs?limit=20`, "GET")).json;
+  assert.deepEqual(runs.at(-1), { run_id: r.json.run_id, workflow: "pr-health", state: "running", started_at: runs.at(-1).started_at });
+  assert.equal(runs.length, fx.runs.length + 1);
 });
 
 test("down() closes the listener: every route then refuses connections", async () => {

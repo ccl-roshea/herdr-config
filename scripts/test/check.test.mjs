@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { onPath, runChecks } from "../check.mjs";
+import { main, onPath, runChecks } from "../check.mjs";
 import { CHECKS } from "../checks.mjs";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "check-test-"));
@@ -82,10 +82,10 @@ test("a check returning an unknown status is a fail", async () => {
   assert.equal(r.exitCode, 1);
 });
 
-test("the registry runs build, ported tests, notice, bundle, layout, lint, unit tests and coverage, mod check, smoke test, in that order", () => {
+test("the registry runs build, ported tests, notice, bundle, layout, release docs, lint, unit tests and coverage, mod check, smoke test, in that order", () => {
   assert.deepEqual(
     CHECKS.map((c) => c.name),
-    ["build", "ported tests", "notice", "bundle", "layout", "lint", "unit tests and coverage", "mod check", "smoke test"],
+    ["build", "ported tests", "notice", "bundle", "layout", "release docs", "lint", "unit tests and coverage", "mod check", "smoke test"],
   );
   assert.deepEqual(CHECKS.find((c) => c.name === "mod check").needs, ["herdr-app"]);
   assert.deepEqual(CHECKS.find((c) => c.name === "smoke test").needs, [
@@ -135,4 +135,40 @@ test("onPath finds an executable on PATH and not a missing or non-executable one
   assert.equal(onPath("plain", env), false);
   assert.equal(onPath("nope", env), false);
   assert.equal(onPath("tool-x", {}), false);
+});
+
+test("--report <file> writes every check's name, status and detail, and the counts, as JSON", async () => {
+  const file = path.join(tmp, "report.json");
+  const checks = [
+    pass("a"),
+    { name: "bad", run: async () => ({ status: "fail", detail: "broken" }) },
+    { name: "mod check", needs: ["herdr-app"], run: async () => ({ status: "pass" }) },
+  ];
+  const { lines, log } = quiet();
+  const code = await main(["--report", file], { checks, log, hasTool: (t) => t !== "herdr-app" });
+  assert.equal(code, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), {
+    checks: [
+      { name: "a", status: "pass", detail: "" },
+      { name: "bad", status: "fail", detail: "broken" },
+      { name: "mod check", status: "skip", detail: "herdr-app not found" },
+    ],
+    passed: 1,
+    failed: 1,
+    skipped: 1,
+  });
+  assert.match(lines.at(-1), /^1 passed, 1 failed, 1 skipped/);
+});
+
+test("without --report nothing is written and the output is unchanged; a bad argument refuses before any check runs", async () => {
+  const before = fs.readdirSync(tmp);
+  const { lines, log } = quiet();
+  assert.equal(await main([], { checks: [pass("a")], log, hasTool: () => true }), 0);
+  assert.deepEqual(fs.readdirSync(tmp), before);
+  assert.equal(lines.length, 2);
+  let ran = false;
+  const spy = { name: "spy", run: async () => ((ran = true), { status: "pass" }) };
+  for (const argv of [["--report"], ["--nope"], ["--report", "a", "b"]])
+    await assert.rejects(main(argv, { checks: [spy], log, hasTool: () => true }), /usage: node scripts\/check\.mjs \[--report <file>\]/);
+  assert.equal(ran, false);
 });

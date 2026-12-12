@@ -10,6 +10,7 @@ import { runHerdrCheck } from "./lib/herdr-check.mjs";
 import { checkLayouts } from "./lib/layout-check.mjs";
 import { loadManifest, portedPaths } from "./lib/manifest.mjs";
 import { checkNotices } from "./lib/notice.mjs";
+import { releaseDocsProblems } from "./lib/release/docs.mjs";
 import { buildVpointer } from "./smoke/vpointer.mjs";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -86,6 +87,10 @@ export const CHECKS = [
   {
     name: "layout",
     run: async () => result(checkLayouts(ROOT, ported())),
+  },
+  {
+    name: "release docs",
+    run: async () => result(releaseDocsProblems(ROOT)),
   },
   {
     name: "lint",

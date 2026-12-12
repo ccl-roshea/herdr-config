@@ -93,7 +93,7 @@ export function writeRunJson(run) {
 
 // A call that changes a core or a window. Reads (hc server status, herdr-app status or shot) and the app's own
 // start are not; every other hc call is.
-const isMutating = (cmd, args) =>
+export const isMutating = (cmd, args) =>
   (cmd === "hc" && !(args[0] === "server" && args[1] === "status")) || (cmd === "herdr-app" && args[0] === "do");
 
 // hc server status --json -> {pid, coreId}.
