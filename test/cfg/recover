@@ -1,0 +1,69 @@
+#!/bin/bash
+# shellcheck disable=SC2016,SC2034,SC2329 # is() evaluates its quoted condition, and the names and functions it reads, later
+# check(): herdr-recover against a stub hc. A live terminal with the
+# claude.session label and no claude in front gets `claude --resume <uuid>`
+# typed into it; one where claude runs, one with no label, one whose label is
+# no session id and one with another program in front get nothing; a second run types nothing; a failing hc is
+# exit 6 with the cause on stderr.
+set -u -o pipefail
+t=${CFG_PAYLOAD:-$(dirname "$(readlink -f "$0")")/..}
+n=0 failed=0
+is() {
+	n=$((n + 1))
+	if eval "$2"; then echo "ok $n - $1"; else
+		failed=1
+		echo "not ok $n - $1: exit $rc, out: $out, err: $err, calls: $(cat "$w/calls" 2>/dev/null)"
+	fi
+}
+w=$(mktemp -d) && trap 'rm -rf "$w"' EXIT
+mkdir "$w/bin"
+cp "$t/tests/hc.stub" "$w/bin/hc" && chmod +x "$w/bin/hc"
+id=0f8fad5b-d9cb-469f-a165-70867728950e
+term() { # address, foreground program, labels as JSON
+	printf '{"address":"%s","foreground":{"name":"%s"},"labels":%s,"state":"live"}\n' "$1" "$2" "$3" >"$w/$1.json"
+}
+fixture() {
+	: >"$w/calls"
+	echo '{"terminals":[{"address":"t1"},{"address":"t2"},{"address":"t3"},{"address":"t4"},{"address":"t5"}]}' >"$w/ls.json"
+	term t1 zsh "{\"where\":\"a / 1\",\"claude.session\":\"$id\"}"
+	term t2 claude '{"claude.session":"11111111-2222-3333-4444-555555555555"}'
+	term t3 zsh '{"where":"c / 1"}'
+	term t4 zsh '{"claude.session":"x; rm -rf ~"}'
+	term t5 vim '{"claude.session":"22222222-2222-3333-4444-555555555555"}'
+}
+rc='' out='' err=''
+run() { # want-exit args...: one stubbed run, stdout in $out, stderr in $err
+	local want=$1
+	shift
+	out=$(env STUB="$w" PATH="$w/bin:$PATH" "$t/root/usr/bin/herdr-recover" "$@" 2>"$w/err")
+	rc=$?
+	err=$(<"$w/err")
+	((rc == want))
+}
+T=$'\t' N=$'\n'
+sends() { grep -c '^send ' "$w/calls"; }
+
+# Value: protects=one command brings each lost conversation back in its own
+# pane and nothing else is typed anywhere; fails_when=the label or the
+# foreground program is read wrong, or a label's text reaches a shell
+# unchecked; why_new=the command is new (ticket 02 of herdr-recover); seam=a stub hc on PATH; no_claim=hc send landing in a real zsh,
+# the alias applying (both by hand, ticket 03).
+fixture
+is "the labelled shell gets claude --resume typed, and only it" \
+	'run 0 && [[ $(grep "^send " "$w/calls") == "send t1 claude --resume $id" ]]'
+is "one line per labelled terminal, none for the unlabelled one" \
+	'[[ $out == "t1${T}recovered${T}$id${N}t2${T}skipped${T}claude is running${N}t4${T}skipped${T}label is not a session id${N}t5${T}skipped${T}vim is in front, not a shell" ]]'
+is "only typing: no prompt, no key, no label change" '! grep -qvE "^(ls|get|send) " "$w/calls"'
+is "a second run types nothing" 'run 0 && (($(sends) == 1)) && [[ $out == "t1${T}skipped"* ]]'
+fixture
+is "hc ls failing is exit 6 with the cause on stderr" \
+	'HC_FAIL=ls run 6 && [[ $err == *"core is not running"* && $err == *"herdr-recover:"* ]] && (($(sends) == 0))'
+fixture
+is "hc send failing is exit 6, named on stderr, not called recovered" \
+	'HC_FAIL=send run 6 && [[ $err == *"herdr-recover: t1:"* && $out == "t1${T}skipped${T}hc send failed"* ]]'
+fixture
+is "hc get failing for one terminal is exit 6, and the others are still handled" \
+	'echo "{\"terminals\":[{\"address\":\"t2\"},{\"address\":\"t1\"}]}" >"$w/ls.json"; HC_FAIL="get t2" run 6 && [[ $err == *"herdr-recover: t2:"* && $out == "t1${T}recovered${T}$id" ]]'
+is "an argument is bad usage, exit 2, and asks hc nothing" ': >"$w/calls"; run 2 now && [[ ! -s $w/calls ]]'
+echo "1..$n"
+exit "$failed"

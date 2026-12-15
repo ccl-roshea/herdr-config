@@ -1,0 +1,150 @@
+{
+  "source": {
+    "repository": "https://github.com/osheari1/cfg",
+    "commit": "f402c08",
+    "path": "components/herdr"
+  },
+  "roots": [
+    "bin/",
+    "claude-marketplace/",
+    "config/",
+    "layouts/focus.json",
+    "mods/changes-key/",
+    "mods/files-key/",
+    "mods/focus-status/",
+    "mods/teardown-key/",
+    "mods/worktree-key/",
+    "test/cfg/"
+  ],
+  "files": [
+    {
+      "local": "bin/handoff",
+      "cfg": "components/herdr/root/usr/bin/handoff",
+      "sha256": "f7271fd51084d6c628f9edf0a16e17acedee2c426d453c465fa6d9bee4f711b9"
+    },
+    {
+      "local": "bin/herdr-recover",
+      "cfg": "components/herdr/root/usr/bin/herdr-recover",
+      "sha256": "65da072634391081f394ebfba82f14c8019e6659f8503bee6454718c1a861530"
+    },
+    {
+      "local": "bin/teardown",
+      "cfg": "components/herdr/root/usr/bin/teardown",
+      "sha256": "dd441dcf7838a7e46172f28100e5563409e3e4c1385abc3ce5b61bccb3bbe77b"
+    },
+    {
+      "local": "claude-marketplace/.claude-plugin/marketplace.json",
+      "cfg": "components/herdr/root/usr/share/cfg-desktop/claude-marketplace/.claude-plugin/marketplace.json",
+      "sha256": "9c4c761f468cce986f9e84fa9884025ec70c8c931bf3951b2dc5896b08a11c29",
+      "changed": "renamed from cfg-desktop to herdr-config, and its description names this repository (FR11.8); the plugin entry is unchanged"
+    },
+    {
+      "local": "claude-marketplace/plugins/herdr-recover/.claude-plugin/plugin.json",
+      "cfg": "components/herdr/root/usr/share/cfg-desktop/claude-marketplace/plugins/herdr-recover/.claude-plugin/plugin.json",
+      "sha256": "12751250481233d62cff0df190c19dc795658716bebe8da8afcc748f1c9e2120"
+    },
+    {
+      "local": "claude-marketplace/plugins/herdr-recover/session-label",
+      "cfg": "components/herdr/root/usr/share/cfg-desktop/claude-marketplace/plugins/herdr-recover/session-label",
+      "sha256": "959a6106d89755eba2f8dacd001996b27c9b51bab44f0b2d30bdf4d8062c9192"
+    },
+    {
+      "local": "config/AGENTS.local.md",
+      "cfg": "components/herdr/home/.config/herdr-app/AGENTS.local.md",
+      "sha256": "4025ba71541662bb3911b964bf0ccf237d13356d98aebfddc5c4da76471fb988",
+      "changed": "says the file is managed by herdr-config and where each part is edited now, drops desktop and 10-theme, and adds a CAO window section; the Focus layout and Worktrees sections are unchanged"
+    },
+    {
+      "local": "config/keys.json",
+      "cfg": "components/herdr/home/.config/herdr-app/keys.json",
+      "sha256": "d35246c47ebde1b5113e559d68526115af08a9a46ccf26652f0dbff419738c3b",
+      "changed": "adds the ctrl-shift-a swap (FR4.3, FR11.5, ADR-003): \"layout:main\" gains \"ctrl-shift-a\": \"layout.switch:cao\" and a new \"layout:cao\" holds \"ctrl-shift-a\": \"layout.switch:main\"; cfg#168 adds the same in cfg, not yet in f402c08"
+    },
+    {
+      "local": "config/programs.json",
+      "cfg": "components/herdr/home/.config/herdr-app/programs.json",
+      "sha256": "ac7f97a8997e7625d18ac399bdd316b48eefd136e2f24270dda93aa9faf5c337"
+    },
+    {
+      "local": "layouts/focus.json",
+      "cfg": "components/herdr/home/.config/herdr-app/layouts/focus.json",
+      "sha256": "aa0ac1a349746a6cd1d869af22fe70e3bcdf02b6be153257d4fa12c094f821ab"
+    },
+    {
+      "local": "mods/changes-key/main.js",
+      "cfg": "components/herdr/home/.config/herdr-app/mods/changes-key/main.js",
+      "sha256": "4d3f253f8ffd20278f91544ec4ed6aa7747917545b3ba9bbb98f31786558a684"
+    },
+    {
+      "local": "mods/changes-key/mod.json",
+      "cfg": "components/herdr/home/.config/herdr-app/mods/changes-key/mod.json",
+      "sha256": "b27cb228ecd6078a272676cfcad2b07fa736ef12fbe3bd6e76760f85ad2d48f9"
+    },
+    {
+      "local": "mods/files-key/main.js",
+      "cfg": "components/herdr/home/.config/herdr-app/mods/files-key/main.js",
+      "sha256": "61fcbfdd4ce4e688e9af22af17829c1c02ef39ed636f96ebf17f0cf4b0bc0e0d"
+    },
+    {
+      "local": "mods/files-key/mod.json",
+      "cfg": "components/herdr/home/.config/herdr-app/mods/files-key/mod.json",
+      "sha256": "a5ca773c3384837799c4e3908e1410ad044b15461937a30a2b041e57afb3ecf6"
+    },
+    {
+      "local": "mods/focus-status/main.js",
+      "cfg": "components/herdr/home/.config/herdr-app/mods/focus-status/main.js",
+      "sha256": "ff0b04bc72aedb8051402078e457705d5b6130797b99ca960441b0810699a270"
+    },
+    {
+      "local": "mods/focus-status/mod.json",
+      "cfg": "components/herdr/home/.config/herdr-app/mods/focus-status/mod.json",
+      "sha256": "a678bd0e0389ed63c7b51938e796bdc567057c70f35af5bd4e9d4b545f17601a"
+    },
+    {
+      "local": "mods/teardown-key/main.js",
+      "cfg": "components/herdr/home/.config/herdr-app/mods/teardown-key/main.js",
+      "sha256": "404fe0d77bc0670d3cd8aadf03fe5576098232712f3c78205c0aad3a00cb20bf"
+    },
+    {
+      "local": "mods/teardown-key/mod.json",
+      "cfg": "components/herdr/home/.config/herdr-app/mods/teardown-key/mod.json",
+      "sha256": "2bc64278c7002d11d61c2d316fc94f0f2bf873e149fc9c67f6582266dce5e5cb"
+    },
+    {
+      "local": "mods/worktree-key/main.js",
+      "cfg": "components/herdr/home/.config/herdr-app/mods/worktree-key/main.js",
+      "sha256": "02ef136eba351e648951ca176129d5085eba1249d07de9a2a042f20e0304888c"
+    },
+    {
+      "local": "mods/worktree-key/mod.json",
+      "cfg": "components/herdr/home/.config/herdr-app/mods/worktree-key/mod.json",
+      "sha256": "ca3bc6d5a1ae8c229e0643975188dbbd9122ca014d60059cc2b5897be7a41d7d"
+    },
+    {
+      "local": "test/cfg/handoff",
+      "cfg": "components/herdr/tests/handoff",
+      "sha256": "504a81ea1441c90367a1a929f1e43e4c350a043c97fd2466e7dd1d0815de6a44"
+    },
+    {
+      "local": "test/cfg/hc.stub",
+      "cfg": "components/herdr/tests/hc.stub",
+      "sha256": "05e370c8172b77704d85eeddd4be5ae31a2b41c621185da757166f44cdafc4b1"
+    },
+    {
+      "local": "test/cfg/record",
+      "cfg": "components/herdr/tests/record",
+      "sha256": "24abf237fda04ba36c8604cfe3f26fe4933749b5fa222590cc97f9b3c1f3a7d9",
+      "changed": "its hook tests are unchanged; its packaging block checks this repository's marketplace (herdr-config) and drops the checks of cfg's plugins.d declaration and manifest.tsv, which stay cfg's (FR11.7)"
+    },
+    {
+      "local": "test/cfg/recover",
+      "cfg": "components/herdr/tests/recover",
+      "sha256": "b88f04afd49791f7d06aeba36f99fdf8a058fe39fa222c0f9bce4c65c39aec03"
+    },
+    {
+      "local": "test/cfg/teardown",
+      "cfg": "components/herdr/tests/teardown",
+      "sha256": "d3f462bbfd42718a6921c4c8cebd8ea8170386e65d1402562470fa2426f547bb"
+    }
+  ]
+}

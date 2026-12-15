@@ -51,5 +51,12 @@ when it is missing, so a raised or lowered pin alone changes nothing yet (oshear
 
 ## From v0.2.0: the Claude plugin version
 
-From `v0.2.0` this repository ships the `herdr-recover` Claude plugin. Before the release, check by hand that the
-plugin's version here and `cfg`'s declaration of it agree; the two change together (FR11.7).
+From `v0.2.0` this repository ships the `herdr-recover` Claude plugin, in the marketplace `herdr-config`. Before the
+release, check by hand that the plugin's version here and `cfg`'s declaration of it agree; the two change together
+(FR11.7):
+
+- [ ] `version` in `claude-marketplace/plugins/herdr-recover/.claude-plugin/plugin.json` (`1.0.0` at `v0.2.0`)
+  equals the version on the `plugin` row of `cfg`'s `components/herdr/root/usr/share/cfg-claude/plugins.d/herdr.tsv`
+  in the `cfg` change that raises the pin, and that row names `herdr-recover@herdr-config`.
+- [ ] The `marketplace` row of that file is renamed to `herdr-config`, at the path where `cfg` links
+  `claude-marketplace/` from the release.

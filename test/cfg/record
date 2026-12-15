@@ -1,0 +1,99 @@
+#!/bin/bash
+# Changed by herdr-config from cfg f402c08: the packaging block checks this repository's marketplace, herdr-config.
+# shellcheck disable=SC2016,SC2034,SC2329 # is() evaluates its quoted condition, and the names and functions it reads, later
+# check(): the herdr-recover Claude plugin against a stub hc. Its hook labels
+# the terminal HC_TERMINAL_ID names with the session id at session start,
+# removes the label when the operator quits the agent, leaves it at any other
+# ending, leaves it alone when its agent is not the one in front of the
+# terminal (a claude -p an agent started), asks hc nothing outside Herdr, and exits 0 with no output whatever
+# hc does. Then the files around it: the herdr-config marketplace lists the
+# plugin. cfg's plugins.d declaration and manifest stay cfg's and are checked
+# there; the version agreement is checked by hand at the release.
+set -u -o pipefail
+t=${CFG_PAYLOAD:-$(dirname "$(readlink -f "$0")")/..}
+n=0 failed=0
+is() {
+	n=$((n + 1))
+	if eval "$2"; then echo "ok $n - $1"; else
+		failed=1
+		echo "not ok $n - $1: exit $rc, out: $out, calls: $(cat "$w/calls" 2>/dev/null)"
+	fi
+}
+w=$(mktemp -d) && trap 'rm -rf "$w"' EXIT
+mkdir "$w/bin" && cp "$t/tests/hc.stub" "$w/bin/hc" && chmod +x "$w/bin/hc"
+# Stands for the agent: a script's process is named after its file, so this is
+# the hook's nearest ancestor named claude. With FRONT set it is the program
+# in front of t9, as hc get reports it.
+cat >"$w/bin/claude" <<'EOS'
+#!/bin/bash
+[[ -z ${FRONT:-} ]] || printf '{"foreground":{"name":"claude","pid":%s}}\n' $$ >"$STUB/t9.json"
+"$@"
+exit
+EOS
+chmod +x "$w/bin/claude"
+m=$t/root/usr/share/cfg-desktop/claude-marketplace
+p=$m/plugins/herdr-recover
+id=0f8fad5b-d9cb-469f-a165-70867728950e
+rc='' out=''
+hook() { # event, session id, reason: one run of the hook, as Claude Code feeds it
+	: >"$w/calls"
+	out=$(printf '{"hook_event_name":"%s","session_id":"%s","reason":"%s","source":"startup"}' "$1" "$2" "${3:-}" |
+		env STUB="$w" PATH="$w/bin:$PATH" FRONT=1 claude ${NESTED:+env FRONT= claude} "$p/session-label" 2>&1)
+	rc=$?
+}
+calls() { grep -v '^get ' "$w/calls"; } # what it did, without what it asked
+export HC_TERMINAL_ID=t9
+
+# Value: protects=the label on a terminal names the conversation on its
+# screen, so Recover brings back that one, and an agent quit on purpose stays
+# quit; fails_when=the hook reads the wrong field, removes the label at a
+# crash's ending, or lets an hc failure or its output into the session;
+# why_new=the hook is new (ticket 03 of herdr-recover); seam=a stub hc on
+# PATH; no_claim=Claude Code's own hook input and its prompt_input_exit
+# reason (by hand, ticket 04's drill).
+hook SessionStart "$id"
+is "session start labels the terminal with the session id" '((rc == 0)) && [[ $(calls) == "label t9 claude.session=$id" ]]'
+hook SessionStart 11111111-2222-3333-4444-555555555555
+is "a new id (after /clear or /resume) replaces the label" '[[ $(calls) == "label t9 claude.session=11111111-2222-3333-4444-555555555555" ]]'
+hook SessionEnd "$id" prompt_input_exit
+is "the operator quitting the agent removes the label" '((rc == 0)) && [[ $(calls) == "label t9 claude.session=" ]]'
+for reason in clear logout other ''; do
+	hook SessionEnd "$id" "$reason"
+	is "session end with reason '$reason' leaves the label" '((rc == 0)) && [[ -z $(calls) ]]'
+done
+HC_FAIL=label hook SessionStart "$id"
+is "a failing hc neither fails the session nor prints into it" '((rc == 0)) && [[ -z $out && -n $(calls) ]]'
+# Value: protects=the label names the conversation on the pane's screen, not
+# one an agent started headless from its Bash tool, which inherits
+# HC_TERMINAL_ID; fails_when=the hook labels for any claude under the
+# terminal, so Recover resumes the headless conversation; why_new=review of
+# ticket 03 found it, the operator chose this rule (2026-11-30); seam=a stub
+# hc and a script named claude; no_claim=the real CLI's process tree.
+NESTED=1 hook SessionStart 99999999-2222-3333-4444-555555555555
+is "a claude started by the agent in front does not touch the label" '((rc == 0)) && [[ -z $out && -z $(calls) ]]'
+NESTED=1 hook SessionEnd "$id" prompt_input_exit
+is "nor does its ending remove the label" '((rc == 0)) && [[ -z $(calls) ]]'
+HC_FAIL='get' hook SessionStart "$id"
+is "when hc cannot say what is in front, nothing is labelled, exit 0" '((rc == 0)) && [[ -z $out && -z $(calls) ]]'
+: >"$w/calls"
+out=$(echo 'not json' | env STUB="$w" PATH="$w/bin:$PATH" "$p/session-label" 2>&1)
+rc=$?
+is "input that is not JSON is ignored, exit 0" '((rc == 0)) && [[ -z $out && -z $(calls) ]]'
+unset HC_TERMINAL_ID
+hook SessionStart "$id"
+is "outside Herdr (no HC_TERMINAL_ID): no hc call, exit 0" '((rc == 0)) && [[ -z $out && -z $(calls) ]]'
+
+# Value: protects=what the operator installs is this repository's marketplace
+# and plugin under their names, each hook command a file the release ships;
+# fails_when=the json drifts from the plugin's files; seam=none. cfg's
+# plugins.d row and manifest stay cfg's (FR11.7: the version is checked by hand).
+j=$m/.claude-plugin/marketplace.json pj=$p/.claude-plugin/plugin.json
+is "the marketplace is named herdr-config" '[[ $(jq -r .name "$j") == herdr-config ]]'
+is "it lists herdr-recover and nothing else, at the plugin's directory" \
+	'[[ $(jq -r ".plugins | map(.name + \" \" + .source) | join(\",\")" "$j") == "herdr-recover ./plugins/herdr-recover" ]]'
+is "the plugin is named herdr-recover" '[[ $(jq -r .name "$pj") == herdr-recover ]]'
+is "it hooks SessionStart and SessionEnd, and nothing else" '[[ $(jq -r ".hooks | keys | join(\",\")" "$pj") == "SessionEnd,SessionStart" ]]'
+is "every hook command is the shipped, executable session-label" \
+	'[[ $(jq -r "[.hooks[][].hooks[].command] | unique | join(\",\")" "$pj") == "\${CLAUDE_PLUGIN_ROOT}/session-label" && -x $p/session-label ]]'
+echo "1..$n"
+exit "$failed"

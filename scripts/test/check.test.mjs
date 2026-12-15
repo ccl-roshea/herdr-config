@@ -82,10 +82,23 @@ test("a check returning an unknown status is a fail", async () => {
   assert.equal(r.exitCode, 1);
 });
 
-test("the registry runs build, ported tests, notice, bundle, layout, release docs, lint, unit tests and coverage, mod check, smoke test, in that order", () => {
+test("the registry runs build, ported tests, notice, moved files, bundle, layout, release docs, lint, unit tests and coverage, cfg command tests, mod check, smoke test, in that order", () => {
   assert.deepEqual(
     CHECKS.map((c) => c.name),
-    ["build", "ported tests", "notice", "bundle", "layout", "release docs", "lint", "unit tests and coverage", "mod check", "smoke test"],
+    [
+      "build",
+      "ported tests",
+      "notice",
+      "moved files",
+      "bundle",
+      "layout",
+      "release docs",
+      "lint",
+      "unit tests and coverage",
+      "cfg command tests",
+      "mod check",
+      "smoke test",
+    ],
   );
   assert.deepEqual(CHECKS.find((c) => c.name === "mod check").needs, ["herdr-app"]);
   assert.deepEqual(CHECKS.find((c) => c.name === "smoke test").needs, [
@@ -123,8 +136,9 @@ test("the smoke test is skipped with a printed line when a tool is missing, or w
   }
 });
 
-test("the registry's notice and layout checks pass on this repository", async () => {
-  for (const name of ["notice", "layout"]) assert.equal((await CHECKS.find((c) => c.name === name).run()).status, "pass", name);
+test("the registry's notice, moved files and layout checks pass on this repository", async () => {
+  for (const name of ["notice", "moved files", "layout"])
+    assert.equal((await CHECKS.find((c) => c.name === name).run()).status, "pass", name);
 });
 
 test("onPath finds an executable on PATH and not a missing or non-executable one", () => {

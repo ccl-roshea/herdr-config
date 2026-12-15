@@ -1,0 +1,15 @@
+#!/bin/bash
+# An hc stub for tests/recover and tests/record (not executable here: check()
+# runs every executable in tests/). It logs each call to $STUB/calls, serves
+# $STUB/ls.json and $STUB/<address>.json, answers nothing to any other call
+# (label), puts claude in front of a terminal it
+# was told to type into, as the real one ends up, and fails the call $HC_FAIL
+# names ("send", or "get t2").
+set -u -o pipefail
+echo "$*" >>"$STUB/calls"
+[[ ${HC_FAIL:-} == "$1" || ${HC_FAIL:-} == "$1 ${2:-}" ]] && echo "hc: core is not running" >&2 && exit 1
+case $1 in
+ls) cat "$STUB/ls.json" ;;
+get) cat "$STUB/$2.json" ;;
+send) jq '.foreground.name = "claude"' "$STUB/$2.json" >"$STUB/p" && mv "$STUB/p" "$STUB/$2.json" ;;
+esac

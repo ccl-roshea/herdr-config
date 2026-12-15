@@ -73,6 +73,34 @@ test("the tarball is herdr-config-<v>.tar.gz: one top folder, the commit's tree 
   assert.equal(b.sha256, a.sha256);
 });
 
+test("v0.2.0: a moved command keeps its executable bit in the tarball (cfg links it into /usr/bin)", () => {
+  const root = path.join(tmp, "exec");
+  const g = (...args) =>
+    assert.equal(
+      run("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args]).status,
+      0,
+    );
+  fs.mkdirSync(path.join(root, "bin"), { recursive: true });
+  fs.mkdirSync(path.join(root, "dist"));
+  g("init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(root, "bin/handoff"), "#!/bin/bash\n", { mode: 0o755 });
+  fs.writeFileSync(path.join(root, "bin/notes"), "x\n", { mode: 0o644 });
+  g("add", ".");
+  g("commit", "-q", "-m", "one");
+  const sha = run("git", ["-C", root, "rev-parse", "HEAD"]).stdout.trim();
+  const out = fs.mkdtempSync(path.join(tmp, "out-"));
+  const { file } = buildTarball({ root, version: "v0.2.0", sha, dir: out, run });
+  const modes = Object.fromEntries(
+    run("tar", ["-tvzf", file])
+      .stdout.trim()
+      .split("\n")
+      .map((l) => [l.split(/\s+/).at(-1), l.split(/\s+/)[0]]),
+  );
+  // git archive applies tar.umask 0002, so 775 and 664: only the executable bits matter to cfg
+  assert.match(modes["herdr-config-v0.2.0/bin/handoff"], /^-rwxr.xr-x$/);
+  assert.match(modes["herdr-config-v0.2.0/bin/notes"], /^-rw-r.-r--$/);
+});
+
 test("the commands: git archive of the sha, tar --append of dist/ with a fixed owner and time, gzip -n; no shell", () => {
   const calls = [];
   const dir = fs.mkdtempSync(path.join(tmp, "stub-"));

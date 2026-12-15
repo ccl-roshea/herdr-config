@@ -40,6 +40,60 @@ the folder (Herdr writes its own type files into a mod folder). How to release: 
 | `dist/mods/cao-window-tabs/` | `main.js`, `mod.json`, `flows.svg`, `workflows.svg` | `~/.config/herdr-app/mods/cao-window-tabs/` | v0.1.0 |
 | `dist/mods/cao-window-panel/` | `main.js`, `mod.json` | `~/.config/herdr-app/mods/cao-window-panel/` | v0.1.0 |
 | `layouts/cao.json` | `cao.json` | `~/.config/herdr-app/layouts/cao.json` | v0.1.0 |
+| `mods/focus-status/` | `main.js`, `mod.json` | `~/.config/herdr-app/mods/focus-status/` | v0.2.0 |
+| `mods/files-key/` | `main.js`, `mod.json` | `~/.config/herdr-app/mods/files-key/` | v0.2.0 |
+| `mods/changes-key/` | `main.js`, `mod.json` | `~/.config/herdr-app/mods/changes-key/` | v0.2.0 |
+| `mods/worktree-key/` | `main.js`, `mod.json` | `~/.config/herdr-app/mods/worktree-key/` | v0.2.0 |
+| `mods/teardown-key/` | `main.js`, `mod.json` | `~/.config/herdr-app/mods/teardown-key/` | v0.2.0 |
+| `layouts/focus.json` | `focus.json` | `~/.config/herdr-app/layouts/focus.json` | v0.2.0 |
+| `config/keys.json` | `keys.json` | `~/.config/herdr-app/keys.json` | v0.2.0 |
+| `config/programs.json` | `programs.json` | `~/.config/herdr-app/programs.json` | v0.2.0 |
+| `config/AGENTS.local.md` | `AGENTS.local.md` | `~/.config/herdr-app/AGENTS.local.md` | v0.2.0 |
+| `bin/handoff` | `handoff` | `/usr/bin/handoff` | v0.2.0 |
+| `bin/teardown` | `teardown` | `/usr/bin/teardown` | v0.2.0 |
+| `bin/herdr-recover` | `herdr-recover` | `/usr/bin/herdr-recover` | v0.2.0 |
+| `claude-marketplace/` | `.claude-plugin/marketplace.json`, `plugins/herdr-recover/.claude-plugin/plugin.json`, `plugins/herdr-recover/session-label` | a path `cfg` chooses; the plugin is installed from the marketplace `herdr-config` | v0.2.0 |
+
+`settings.json` is never in the tarball: it stays in `cfg`, because Herdr writes it.
+
+### The move from `cfg` (v0.2.0)
+
+- Moved from `cfg` (`osheari1/cfg`, `components/herdr`) at commit `f402c08`: the mods `focus-status`, `files-key`,
+  `changes-key`, `worktree-key` and `teardown-key`, the Focus layout, `keys.json`, `programs.json`,
+  `AGENTS.local.md`, the commands `handoff`, `teardown` and `herdr-recover`, the `herdr-recover` Claude plugin, and
+  `cfg`'s tests for them (`test/cfg/`).
+- `moved-files.json` lists every moved file with its path in `cfg` and its sha256 there. `npm test` checks it
+  (`moved files`): an unchanged file must keep that sha256, a changed one names its reason. It also runs the moved
+  tests unchanged (`cfg command tests`: scratch git repositories, stub `herdr-app` and `hc`; skipped with a line when
+  `bash`, `git` or `jq` is missing), and the mod check covers the five moved mods.
+- Changed in the move: `keys.json` adds the `ctrl-shift-a` swap between layouts `cao` and `main`, these two bindings
+  and nothing else (`cfg`'s cfg#168 adds the same ones):
+
+  ```
+  "layout:main": {"ctrl-shift-a": "layout.switch:cao"}
+  "layout:cao": {"ctrl-shift-a": "layout.switch:main"}
+  ```
+
+  The Focus swap on `ctrl-shift-m` is unchanged. `AGENTS.local.md` says where each part is edited now. The
+  marketplace is renamed. `test/cfg/record` checks this repository's marketplace instead of `cfg`'s declaration.
+- Stays in `cfg`: `settings.json`, the theme files, the darkman hook `20-herdr`, and the plugin's declaration
+  (`plugins.d`).
+
+### The Claude plugin: marketplace `herdr-config`
+
+- The `herdr-recover` plugin ships in the marketplace `herdr-config` (`claude-marketplace/`), no longer in
+  `cfg-desktop`. Its version is `1.0.0` (its `plugin.json`); `cfg`'s declaration of it must say `1.0.0` at the
+  `v0.2.0` release.
+- The plugin's version here and `cfg`'s declaration change together: a new version here needs the same version in
+  `cfg`'s declaration, in the release that ships it (checked by hand, `docs/release/README.md`).
+- Once per host, after `cfg sync` installs `v0.2.0`, reinstall the plugin from the new marketplace:
+
+  ```
+  claude plugin uninstall herdr-recover@cfg-desktop
+  claude plugin marketplace remove cfg-desktop
+  claude plugin marketplace add <where cfg links claude-marketplace/>
+  claude plugin install herdr-recover@herdr-config
+  ```
 
 ## Status
 

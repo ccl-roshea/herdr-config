@@ -10,8 +10,10 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 const manifest = JSON.parse(fs.readFileSync(path.join(repo, "upstream-manifest.json"), "utf8"));
 const ported = manifest.files.map((f) => f.local);
 
-test("the lint ignore list holds every ported path, dist/ and node_modules/", () => {
+test("the lint ignore list holds every ported path, every file moved from cfg, dist/ and node_modules/", () => {
   for (const p of ported) assert.ok(IGNORES.includes(p), p);
+  const moved = JSON.parse(fs.readFileSync(path.join(repo, "moved-files.json"), "utf8")).files.map((f) => f.local);
+  for (const p of moved) assert.ok(IGNORES.includes(p), p);
   assert.ok(IGNORES.includes("dist/**"));
   assert.ok(IGNORES.includes("node_modules/**"));
   assert.deepEqual(config[0], { ignores: IGNORES }, "the ignores are a global ignore block");

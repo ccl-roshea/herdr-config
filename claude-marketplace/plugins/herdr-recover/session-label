@@ -1,0 +1,36 @@
+#!/bin/bash
+# session-label: the herdr-recover plugin's hook. It keeps the record Recover
+# reads: the label claude.session=<session id> on the Herdr terminal the agent
+# runs in. Spec: https://github.com/osheari1/cfg/issues/137.
+#
+# Usage: session-label    (Claude Code runs it at SessionStart and SessionEnd,
+#                          the hook's JSON on stdin)
+#
+# SessionStart sets the label, so the id after /clear or /resume replaces the
+# one before. SessionEnd removes it only when the reason is prompt_input_exit
+# (the operator quit the agent); any other ending leaves it, since a crash is
+# one of them. Outside Herdr (no HC_TERMINAL_ID) it does nothing. It acts only
+# for the agent in front of the terminal: a `claude -p` that agent starts
+# inherits HC_TERMINAL_ID, and its session is not the one on the screen.
+#
+# Side effects: one `hc label` call, after one `hc get`. Needs hc, jq and ps; no privilege. It prints
+# nothing: a SessionStart hook's output is added to the conversation.
+#
+# Environment: HC_TERMINAL_ID, the terminal the agent runs in (set by Herdr).
+#
+# Exit: 0 always. A hook must never block or fail a session, so a failing hc
+#       or jq is ignored.
+
+set -u -o pipefail
+[[ -n ${HC_TERMINAL_ID:-} ]] || exit 0
+IFS=$'\t' read -r event id reason < <(jq -r '[.hook_event_name // "-", .session_id // "-", .reason // "-"] | @tsv' 2>/dev/null) || exit 0
+in_front() { # this hook's nearest ancestor named claude is the terminal's foreground program
+	local p=$PPID
+	while ((p > 1)) && [[ $(ps -o comm= -p "$p") != claude ]]; do p=$(($(ps -o ppid= -p "$p"))); done
+	[[ $p == "$(hc get "$HC_TERMINAL_ID" --json | jq -r .foreground.pid)" ]]
+}
+case $event in
+SessionStart) [[ $id == - ]] || ! in_front || hc label "$HC_TERMINAL_ID" "claude.session=$id" ;;
+SessionEnd) [[ $reason != prompt_input_exit ]] || ! in_front || hc label "$HC_TERMINAL_ID" claude.session= ;;
+esac >/dev/null 2>&1
+exit 0

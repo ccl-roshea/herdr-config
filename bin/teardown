@@ -1,0 +1,177 @@
+#!/bin/bash
+# teardown: end a merged worktree: its agents exit, then its Herdr space,
+# checkout and local branch go. The companion of handoff.
+#
+# Usage: teardown [-C <checkout>] [--discard | --force]
+#        teardown -h | --help
+#
+# <checkout> (default: .) is a linked worktree. Every claude in front of a
+# terminal of the space showing it is sent /exit, so its SessionEnd hooks run;
+# then the space is closed, the checkout removed and its branch deleted
+# (git branch -D). The space is the one whose folder is in the checkout; with
+# none, only the checkout and branch go. Merged means its PR (gh) is MERGED
+# at the branch's tip (a squash merge), or the tip is in origin/HEAD.
+# --discard also tears down uncommitted changes (ignored files always go);
+# --force also an unmerged branch: both are lost. The remote branch is left
+# alone.
+#
+# Environment: HC_TERMINAL_ID (set by Herdr) names the terminal it runs in;
+# TEARDOWN_WAIT, the seconds to wait for agents to exit and terminals to end
+# (default 30).
+#
+# Exit: 0 torn down; 2 bad usage; 3 refused, nothing changed (not a worktree,
+# no branch, locked, "not merged" without --force, "uncommitted changes"
+# without --discard, an agent not idle or not reported, a claude of another
+# space inside the checkout, run from a terminal of the space it would
+# close); 4 could not read herdr-app ls or hc, nothing changed; 6 a step
+# failed (stderr says what is left; "left changes" when the agents' exit
+# hooks wrote into the checkout).
+set -u -o pipefail
+
+usage() { sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; }
+die() {
+	local code=$1
+	shift
+	echo "teardown: $*" >&2
+	exit "$code"
+}
+wait_s=${TEARDOWN_WAIT:-30}
+
+dir=. force=0 discard=0
+while [[ $# -gt 0 ]]; do
+	case $1 in
+	-h | --help)
+		usage
+		exit 0
+		;;
+	-C)
+		[[ $# -ge 2 ]] || die 2 "-C needs a folder"
+		dir=$2
+		shift 2
+		;;
+	--force)
+		force=1 discard=1
+		shift
+		;;
+	--discard)
+		discard=1
+		shift
+		;;
+	*) die 2 "bad arguments (teardown --help)" ;;
+	esac
+done
+
+top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || die 3 "$dir is not a git checkout"
+main=$(git -C "$top" worktree list --porcelain | sed -n '1s/^worktree //p')
+[[ $top != "$main" ]] || die 3 "$top is the main checkout, not a worktree"
+branch=$(git -C "$top" branch --show-current)
+[[ -n $branch ]] || die 3 "$top has no branch checked out"
+git -C "$main" worktree list --porcelain | awk -v w="worktree $top" '$0 == w {f = 1} f && /^$/ {exit} f && /^locked/ {l = 1} END {exit !l}' &&
+	die 3 "$top is locked (git worktree unlock)"
+
+# dirty: the checkout has changes git status lists, untracked files among them.
+dirty() { [[ -n $(git -C "$top" status --porcelain) ]]; }
+tip=$(git -C "$top" rev-parse HEAD)
+if ((! force)); then
+	# Offline, or a prompt with no one to answer it: the last fetched origin/HEAD.
+	GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes" timeout 20 git -C "$main" fetch -q origin 2>/dev/null
+	if ! git -C "$main" merge-base --is-ancestor "$tip" refs/remotes/origin/HEAD 2>/dev/null &&
+		[[ $(cd "$top" && gh pr view "$branch" --json state,headRefOid 2>/dev/null | jq -r '.state + " " + .headRefOid' 2>/dev/null) != "MERGED $tip" ]]; then
+		die 3 "$branch is not merged (no merged PR at its tip, not in origin/HEAD); --force tears it down anyway"
+	fi
+fi
+((discard)) || ! dirty || die 3 "$top has uncommitted changes; --discard loses them"
+
+# The spaces on this checkout, and their terminals. No Herdr window: none.
+ls=$(herdr-app ls 2>/dev/null)
+case $? in
+0) ;;
+2) ls='{"spaces":[]}' ;; # no Herdr window
+*) die 4 "cannot read herdr-app ls" ;;
+esac
+mine=$(jq -c --arg top "$top" '[.spaces[] | select(.machine == null and (.folder // "" | . == $top or startswith($top + "/")))]' <<<"$ls") || die 4 "cannot read herdr-app ls"
+spaces=$(jq -r '.[].id' <<<"$mine")
+terms=$(jq -r '.[].tabs[].terminals[].terminal' <<<"$mine")
+if [[ -n ${HC_TERMINAL_ID-} ]] && grep -qxF "$HC_TERMINAL_ID" <<<"$terms"; then
+	die 3 "run from a terminal of the space it would close; run it from another space, or press the key"
+fi
+
+# front <t>: the program in front of terminal <t>, "-" once it is gone. Exit 1:
+# hc could not say.
+front() {
+	local j rc
+	j=$(hc get "$1" --json)
+	rc=$?
+	((rc == 3)) && echo - && return 0 # not_found: the terminal ended
+	((rc == 0)) || return 1
+	jq -r '.foreground.name // "-"' <<<"$j" || return 1
+}
+
+# A claude in another space working inside the checkout would lose its folder
+# and its exit hooks: refuse.
+inside=$(hc ls --json | jq -r --arg top "$top" '.terminals[] | select(.cwd // "" | . == $top or startswith($top + "/")) | .address') ||
+	die 4 "cannot list the terminals (hc ls)"
+for t in $inside; do
+	grep -qxF "$t" <<<"$terms" && continue
+	front=$(front "$t")
+	(($? != 1)) || die 4 "cannot read terminal $t (hc get)"
+	[[ $front != claude ]] ||
+		die 3 "claude in terminal $t (another space) is working in $top; exit it first"
+done
+
+claudes=()
+for t in $terms; do
+	j=$(hc get "$t" --json)
+	case $? in
+	0) ;;
+	3) continue ;; # not_found: it ended
+	*) die 4 "cannot read terminal $t (hc get)" ;;
+	esac
+	IFS=$'\t' read -r front state < <(jq -r '[.foreground.name // "-", .status.state // "-"] | @tsv' <<<"$j")
+	[[ $front == claude ]] || continue
+	# Not idle (working, or blocked on a prompt): the Enter /exit is sent with would answer it.
+	# No status yet could be either: refuse it too.
+	[[ $state == "done" || $state == "idle" ]] || die 3 "the agent in terminal $t is ${state/#-/not reported}; let it finish"
+	claudes+=("$t")
+done
+
+# still_claude <t>...: those with claude in front. One hc cannot read counts.
+still_claude() {
+	local t front
+	for t in "$@"; do
+		front=$(front "$t") || front=claude
+		[[ $front != claude ]] || echo "$t"
+	done
+}
+# still_live: the space's terminals hc still lists live; all, when hc fails.
+still_live() {
+	local live
+	live=$(hc ls --json | jq -r '.terminals[].address') || live=$terms
+	grep -xF -f <(echo "$live") <<<"$terms"
+}
+for t in "${claudes[@]}"; do hc send "$t" /exit >/dev/null || die 6 "cannot type /exit into terminal $t (hc send)"; done
+end=$((SECONDS + wait_s))
+while [[ ${#claudes[@]} -gt 0 && -n $(still_claude "${claudes[@]}") ]]; do
+	((SECONDS < end)) || die 6 "claude did not exit within ${wait_s}s in terminal(s) $(still_claude "${claudes[@]}" | paste -sd' '); nothing else changed"
+	sleep 0.2
+done
+# The agents' exit hooks may write into the checkout: stop before the close.
+((discard)) || ! dirty || die 6 "the agents exited and left changes in $top; the space and checkout are untouched (--discard loses them)"
+# Nor may they have committed: branch -D would drop a commit no merge holds.
+((force)) || [[ $(git -C "$top" rev-parse HEAD) == "$tip" ]] ||
+	die 6 "the agents exited and committed in $top after the merge check; the space and checkout are untouched (--force deletes the commit)"
+
+for s in $spaces; do
+	herdr-app "do" space.close "$(jq -nc --arg id "$s" '{id: $id, confirmed: true}')" >/dev/null || die 6 "herdr-app could not close space $s; the checkout is at $top"
+done
+# git worktree remove must not race the closed terminals' last writes.
+end=$((SECONDS + wait_s))
+while [[ -n $terms && -n $(still_live) ]]; do
+	((SECONDS < end)) || die 6 "the space's terminals have not ended within ${wait_s}s; the checkout is at $top"
+	sleep 0.2
+done
+
+rm=(worktree remove)
+((discard)) && rm+=(--force)
+git -C "$main" "${rm[@]}" "$top" >&2 || die 6 "git worktree remove failed; the checkout is at $top"
+git -C "$main" branch -q -D "$branch" >&2 || die 6 "the checkout is gone; git branch -D $branch failed"

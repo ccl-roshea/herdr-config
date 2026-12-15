@@ -1,0 +1,322 @@
+#!/bin/bash
+# shellcheck disable=SC2016,SC2034,SC2329 # is() evaluates its quoted condition, and the vars and functions it reads, later
+# check(): teardown ends a merged worktree: /exit to each claude in front of
+# its space's terminals, the space closed, the checkout removed and the local
+# branch deleted; and refuses, changing nothing, for the main checkout, an
+# unmerged branch (without --force), uncommitted changes (without --discard),
+# an agent not idle, or a run from inside the space it would close.
+# git is real, on scratch repos; herdr-app, hc and gh are stubs on PATH.
+# no_claim=that a real claude exits on /exit with reason prompt_input_exit, or
+# that a real space.close ends its terminals: the stubs act both out.
+set -u -o pipefail
+t=${CFG_PAYLOAD:-$(dirname "$(readlink -f "$0")")/..}
+h=$t/root/usr/bin/teardown
+n=0 failed=0
+is() {
+	n=$((n + 1))
+	if eval "$2"; then echo "ok $n - $1"; else
+		failed=1
+		echo "not ok $n - $1"
+	fi
+}
+
+d=$(mktemp -d) || exit 1
+trap 'rm -rf "$d"' EXIT
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+export STUB=$d/stub CALLS=$d/stub/calls TEARDOWN_WAIT=1
+unset HC_TERMINAL_ID
+mkdir -p "$d/bin" "$STUB"
+# herdr-app: `ls` serves $STUB/ls.json, else exits 2 as with no window
+# (STUB_LS_RC another code); `do` is logged, and space.close ends every
+# stubbed terminal, as the real close does, and leaves $STUB/closed.
+cat >"$d/bin/herdr-app" <<'STUB'
+#!/bin/bash
+[[ $1 == ls ]] && { cat "$STUB/ls.json" 2>/dev/null || exit "${STUB_LS_RC:-2}"; exit; }
+echo "herdr-app $*" >>"$CALLS"
+shopt -s nullglob
+if [[ $2 == space.close ]]; then touch "$STUB/closed"; for f in "$STUB"/t*.json; do jq '.state = "exited"' "$f" >"$f.n" && mv "$f.n" "$f"; done; fi
+STUB
+# hc: `get` serves $STUB/<t>.json, exits 3 for a gone one, 1 for
+# STUB_GET_FAIL; `ls` $STUB/hcls.json, else the live ones of those
+# (STUB_HCLS_FAIL=always fails it, =after only once a space is closed); `send` is logged and, unless STUB_STUCK,
+# claude leaves the front as /exit makes it, STUB_WRITE is made and
+# STUB_COMMIT gets a commit.
+cat >"$d/bin/hc" <<'STUB'
+#!/bin/bash
+[[ $1 == get && $2 == "${STUB_GET_FAIL-}" ]] && exit 1
+[[ $1 == get ]] && { cat "$STUB/$2.json" 2>/dev/null || exit 3; exit; } # 3: not_found, as hc says of a gone terminal
+[[ $1 == ls && ( ${STUB_HCLS_FAIL-} == always || ( ${STUB_HCLS_FAIL-} == after && -e $STUB/closed ) ) ]] && exit 1
+[[ $1 == ls ]] && { cat "$STUB/hcls.json" 2>/dev/null || cat "$STUB"/t*.json 2>/dev/null | jq -s '{terminals: map(select(.state == "live"))}'; exit; }
+echo "hc $*" >>"$CALLS"
+[[ $1 == send && -n ${STUB_WRITE-} ]] && touch "$STUB_WRITE" # a SessionEnd hook writing into the checkout
+[[ $1 == send && -n ${STUB_COMMIT-} ]] && git -C "$STUB_COMMIT" commit -q --allow-empty -m hook # one committing there
+[[ $1 == send && -n ${STUB_GONE-} ]] && rm "$STUB/$2.json" && exit # the terminal ends with claude
+[[ $1 == send && -z ${STUB_STUCK-} ]] && jq '.foreground.name = "zsh" | .status = null' "$STUB/$2.json" >"$STUB/n" && mv "$STUB/n" "$STUB/$2.json"
+exit 0
+STUB
+# gh: `pr view` serves $STUB/gh.json, or fails as with no PR.
+cat >"$d/bin/gh" <<'STUB'
+#!/bin/bash
+cat "$STUB/gh.json" 2>/dev/null
+STUB
+chmod +x "$d/bin/"*
+export PATH=$d/bin:$PATH
+
+git init -q -b main "$d/seed"
+echo .worktrees/ >"$d/seed/.gitignore"
+git -C "$d/seed" add .gitignore && git -C "$d/seed" commit -q -m one
+git clone -q --bare "$d/seed" "$d/origin.git"
+git clone -q "$d/origin.git" "$d/repo"
+
+# worktree <branch>: a checkout of a new branch with one commit of its own.
+worktree() {
+	git -C "$d/repo" worktree add -q -b "$1" "$d/repo/.worktrees/$1" origin/main
+	git -C "$d/repo/.worktrees/$1" commit -q --allow-empty -m "$1"
+}
+# space <folder> <terminal>=<front>[:<status>]...: one Herdr space on <folder>
+# with those terminals.
+space() {
+	local folder=$1 a
+	shift
+	rm -f "$STUB"/t*.json
+	for a in "$@"; do
+		jq -n --arg a "${a%%=*}" --arg n "${a#*=}" '($n | split(":")) as [$f, $st] | {address: $a, state: "live", foreground: {name: $f}, status: (if $st then {state: $st} else null end)}' >"$STUB/${a%%=*}.json"
+	done
+	jq -n --arg f "$folder" --args '{spaces: [{id: "sp1", folder: $f, machine: null, tabs: [{terminals: [$ARGS.positional[] | {terminal: .}]}]}]}' "${@%%=*}" >"$STUB/ls.json"
+	rm -f "$STUB/closed"
+	: >"$CALLS"
+}
+gone() { [[ ! -e $d/repo/.worktrees/$1 ]] && ! git -C "$d/repo" show-ref -q --verify "refs/heads/$1"; }
+kept() { [[ -e $d/repo/.worktrees/$1 ]] && git -C "$d/repo" show-ref -q --verify "refs/heads/$1"; }
+
+# Value: protects=a merged worktree goes whole: each claude gets /exit before
+# its space closes, then the checkout and its branch go; fails_when=claude:done is
+# killed by the close with no /exit (its SessionEnd hooks never run), a shell
+# is sent /exit, or the checkout or branch is left; seam=the stubs.
+worktree done1
+git -C "$d/repo/.worktrees/done1" push -q origin done1:main
+space "$d/repo/.worktrees/done1" t1=claude:done t2=zsh
+(cd / && "$h" -C "$d/repo/.worktrees/done1" >/dev/null 2>&1)
+rc=$?
+is "a merged worktree exits 0" '[[ $rc == 0 ]]'
+is "claude alone gets /exit, then the space closes" '[[ $(cut -d" " -f1-4 "$CALLS" | paste -sd"|") == "hc send t1 /exit|herdr-app do space.close {\"id\":\"sp1\",\"confirmed\":true}" ]]'
+is "the checkout and its branch are gone" 'gone done1'
+
+# Value: protects=a squash-merged branch, never an ancestor of main, still
+# goes when its PR is MERGED at the branch's tip; fails_when=only ancestry
+# counts, so every squash merge is refused; why_new=cfg squash-merges its PRs;
+# seam=the gh stub.
+worktree sq
+jq -n --arg o "$(git -C "$d/repo" rev-parse sq)" '{state: "MERGED", headRefOid: $o}' >"$STUB/gh.json"
+space "$d/repo/.worktrees/sq" t1=zsh
+"$h" -C "$d/repo/.worktrees/sq" >/dev/null 2>&1
+rc=$?
+is "a squash-merged branch (PR MERGED at its tip) is torn down" '[[ $rc == 0 ]] && gone sq'
+
+# Value: protects=commits pushed after the squash merge are not lost;
+# fails_when=a MERGED PR is enough whatever its head; seam=the gh stub.
+worktree late
+jq -n '{state: "MERGED", headRefOid: "0000"}' >"$STUB/gh.json"
+space "$d/repo/.worktrees/late" t1=claude:done
+err=$("$h" -C "$d/repo/.worktrees/late" 2>&1 >/dev/null)
+rc=$?
+is "a MERGED PR behind the branch tip is refused (3), nothing sent" '[[ $rc == 3 && $err == *"not merged"* && ! -s $CALLS ]] && kept late'
+rm "$STUB/gh.json"
+
+# Value: protects=--force tears down an unmerged branch on purpose;
+# fails_when=--force still refuses; seam=the stubs.
+"$h" -C "$d/repo/.worktrees/late" --force >/dev/null 2>&1
+rc=$?
+is "--force tears down an unmerged branch" '[[ $rc == 0 ]] && gone late'
+
+# Value: protects=uncommitted changes are never lost without --force, and
+# --force removes them; fails_when=the checkout is removed dirty, or --force
+# cannot remove it; seam=the stubs.
+worktree dirty
+git -C "$d/repo/.worktrees/dirty" push -q origin dirty:main
+echo x >"$d/repo/.worktrees/dirty/new"
+space "$d/repo/.worktrees/dirty" t1=claude:done
+err=$("$h" -C "$d/repo/.worktrees/dirty" 2>&1 >/dev/null)
+rc=$?
+is "uncommitted changes are refused (3), nothing sent" '[[ $rc == 3 && $err == *"uncommitted"* && ! -s $CALLS ]] && kept dirty'
+"$h" -C "$d/repo/.worktrees/dirty" --force >/dev/null 2>&1
+rc=$?
+is "--force removes them" '[[ $rc == 0 ]] && gone dirty'
+
+# Value: protects=an agent mid-turn is not cut off; fails_when=/exit is typed
+# into a working agent; seam=the hc stub.
+worktree busy
+git -C "$d/repo/.worktrees/busy" push -q origin busy:main
+space "$d/repo/.worktrees/busy" t1=claude:done t2=claude:working
+"$h" -C "$d/repo/.worktrees/busy" >/dev/null 2>&1
+rc=$?
+is "a working agent is refused (3), nothing sent" '[[ $rc == 3 && ! -s $CALLS ]] && kept busy'
+
+# Value: protects=a claude that does not exit is not killed by the close;
+# fails_when=the space closes after the wait runs out; seam=STUB_STUCK.
+space "$d/repo/.worktrees/busy" t1=claude:done
+STUB_STUCK=1 "$h" -C "$d/repo/.worktrees/busy" >/dev/null 2>&1
+rc=$?
+is "claude that does not exit: exit 6, no close, checkout kept" '[[ $rc == 6 ]] && ! grep -q space.close "$CALLS" && kept busy'
+
+# Value: protects=a run from a shell of the space is refused before its close
+# kills the run halfway; fails_when=HC_TERMINAL_ID is not checked; seam=the stubs.
+space "$d/repo/.worktrees/busy" t1=claude:done t2=zsh
+HC_TERMINAL_ID=t2 "$h" -C "$d/repo/.worktrees/busy" >/dev/null 2>&1
+rc=$?
+is "a run from a terminal of the space is refused (3)" '[[ $rc == 3 && ! -s $CALLS ]] && kept busy'
+
+# Value: protects=a checkout no space shows still goes; fails_when=no space
+# or no Herdr window stops it; seam=ls.json is absent, as with no window.
+rm -f "$STUB/ls.json"
+"$h" -C "$d/repo/.worktrees/busy" >/dev/null 2>&1
+rc=$?
+is "no space: checkout and branch still go" '[[ $rc == 0 ]] && gone busy'
+
+# Value: protects=--discard drops uncommitted changes of a merged branch but
+# never tears down an unmerged one, so the key cannot lose commits made while
+# its dialog is open; fails_when=--discard skips the merged check too;
+# why_new=review: the key's --force rerun skipped the merged check (2026-12-10);
+# seam=the stubs.
+worktree disc
+echo x >"$d/repo/.worktrees/disc/new"
+space "$d/repo/.worktrees/disc" t1=zsh
+err=$("$h" -C "$d/repo/.worktrees/disc" --discard 2>&1 >/dev/null)
+rc=$?
+is "--discard on an unmerged branch is refused (3)" '[[ $rc == 3 && $err == *"not merged"* ]] && kept disc'
+git -C "$d/repo/.worktrees/disc" push -q origin disc:main
+"$h" -C "$d/repo/.worktrees/disc" --discard >/dev/null 2>&1
+rc=$?
+is "--discard on a merged branch drops the changes" '[[ $rc == 0 ]] && gone disc'
+
+# Value: protects=an agent waiting on a permission prompt is not answered by
+# the Enter that /exit is sent with; fails_when=only "working" is refused;
+# why_new=review (2026-12-10); seam=the hc stub.
+worktree perm
+git -C "$d/repo/.worktrees/perm" push -q origin perm:main
+space "$d/repo/.worktrees/perm" t1=claude:blocked
+"$h" -C "$d/repo/.worktrees/perm" >/dev/null 2>&1
+rc=$?
+is "a blocked agent is refused (3), nothing sent" '[[ $rc == 3 && ! -s $CALLS ]] && kept perm'
+
+# Value: protects=a file the agents' exit hooks write into the checkout stops
+# the teardown before the close, not at git worktree remove after it;
+# fails_when=cleanliness is read only before /exit; why_new=review
+# (2026-12-10); seam=STUB_WRITE.
+space "$d/repo/.worktrees/perm" t1=claude:done
+STUB_WRITE=$d/repo/.worktrees/perm/hook.md "$h" -C "$d/repo/.worktrees/perm" >/dev/null 2>&1
+rc=$?
+is "changes made by the exit: exit 6, no close, checkout kept" '[[ $rc == 6 ]] && ! grep -q space.close "$CALLS" && kept perm'
+rm "$d/repo/.worktrees/perm/hook.md"
+
+# Value: protects=a claude in another space working inside the checkout is not
+# left in a deleted folder without its exit hooks; fails_when=only the
+# space's own terminals are looked at; why_new=review (2026-12-10); seam=the
+# hc stub's ls.
+space "$d/repo/.worktrees/perm" t1=zsh
+jq -n '{foreground: {name: "claude"}, status: {state: "done"}, state: "live"}' >"$STUB/t9.json"
+jq -n --arg c "$d/repo/.worktrees/perm/sub" '{terminals: [{address: "t9", cwd: $c}]}' >"$STUB/hcls.json"
+err=$("$h" -C "$d/repo/.worktrees/perm" 2>&1 >/dev/null)
+rc=$?
+is "a claude in another space inside the checkout is refused (3), named" '[[ $rc == 3 && $err == *t9* && ! -s $CALLS ]] && kept perm'
+rm "$STUB/hcls.json"
+
+# Value: protects=a failed read stops it as "could not read" (4) before
+# anything changes, never as a pass; fails_when=an unreadable herdr-app ls or
+# hc get exits 6, or a failed hc get lets the other-space check through;
+# why_new=review round 2 (2026-12-10); seam=the stubs.
+echo garbage >"$STUB/ls.json"
+: >"$CALLS"
+"$h" -C "$d/repo/.worktrees/perm" >/dev/null 2>&1
+rc=$?
+is "an unreadable herdr-app ls exits 4, nothing sent" '[[ $rc == 4 && ! -s $CALLS ]] && kept perm'
+space "$d/repo/.worktrees/perm" t1=zsh
+jq -n --arg c "$d/repo/.worktrees/perm" '{terminals: [{address: "t8", cwd: $c}]}' >"$STUB/hcls.json"
+STUB_GET_FAIL=t8 "$h" -C "$d/repo/.worktrees/perm" >/dev/null 2>&1
+rc=$?
+is "an unreadable terminal in the checkout exits 4, nothing sent" '[[ $rc == 4 && ! -s $CALLS ]] && kept perm'
+rm "$STUB/hcls.json"
+
+# Value: protects=git worktree remove never races a terminal hc cannot
+# report on; fails_when=a failed hc ls counts as "every terminal ended";
+# why_new=review round 2 (2026-12-10); seam=STUB_HCLS_FAIL.
+space "$d/repo/.worktrees/perm" t1=zsh
+STUB_HCLS_FAIL=after "$h" -C "$d/repo/.worktrees/perm" >/dev/null 2>&1
+rc=$?
+is "hc ls failing after the close: exit 6, checkout kept" '[[ $rc == 6 ]] && kept perm'
+
+# Value: protects=a locked worktree is refused before any agent exits;
+# fails_when=the lock is found only by git worktree remove, after the close;
+# why_new=review (2026-12-10); seam=the stubs.
+git -C "$d/repo" worktree lock "$d/repo/.worktrees/perm"
+space "$d/repo/.worktrees/perm" t1=claude:done
+"$h" -C "$d/repo/.worktrees/perm" --force >/dev/null 2>&1
+rc=$?
+is "a locked worktree is refused (3), nothing sent" '[[ $rc == 3 && ! -s $CALLS ]] && kept perm'
+git -C "$d/repo" worktree unlock "$d/repo/.worktrees/perm"
+
+# Value: protects=a failed read never passes as "nothing there"; fails_when=a
+# failing herdr-app ls (not exit 2, no window) counts as no space, or a
+# failing hc ls skips the other-space check; why_new=review round 2
+# (2026-12-10); seam=STUB_LS_RC, STUB_HCLS_FAIL.
+space "$d/repo/.worktrees/perm" t1=zsh
+rm "$STUB/ls.json"
+STUB_LS_RC=1 "$h" -C "$d/repo/.worktrees/perm" >/dev/null 2>&1
+rc=$?
+is "herdr-app ls failing (not no window) exits 4" '[[ $rc == 4 ]] && kept perm'
+space "$d/repo/.worktrees/perm" t1=zsh
+STUB_HCLS_FAIL=always "$h" -C "$d/repo/.worktrees/perm" >/dev/null 2>&1
+rc=$?
+is "hc ls failing before any step exits 4, nothing sent" '[[ $rc == 4 && ! -s $CALLS ]] && kept perm'
+
+# Value: protects=a claude whose status Herdr has not reported is not sent
+# /exit, which could answer a prompt; fails_when=no status counts as idle;
+# why_new=review round 2 (2026-12-10); seam=the hc stub.
+space "$d/repo/.worktrees/perm" t1=claude
+"$h" -C "$d/repo/.worktrees/perm" >/dev/null 2>&1
+rc=$?
+is "a claude with no status is refused (3), nothing sent" '[[ $rc == 3 && ! -s $CALLS ]] && kept perm'
+
+# Value: protects=a terminal that ends with its claude counts as exited;
+# fails_when=hc's not_found (3) counts as claude still in front, so teardown
+# waits out and exits 6; why_new=review round 2 (2026-12-10); seam=STUB_GONE.
+space "$d/repo/.worktrees/perm" t1=claude:done
+STUB_GONE=1 "$h" -C "$d/repo/.worktrees/perm" >/dev/null 2>&1
+rc=$?
+is "a terminal gone with its claude: torn down" '[[ $rc == 0 ]] && gone perm'
+
+# Value: protects=a commit made by the agents' exit hooks is never deleted
+# unmerged; fails_when=the merge is checked only before /exit, so branch -D
+# drops the new commit; why_new=review round 3 (2026-12-10); seam=STUB_COMMIT.
+worktree hook
+git -C "$d/repo/.worktrees/hook" push -q origin hook:main
+space "$d/repo/.worktrees/hook" t1=claude:done
+STUB_COMMIT=$d/repo/.worktrees/hook "$h" -C "$d/repo/.worktrees/hook" >/dev/null 2>&1
+rc=$?
+is "a commit made by the exit: exit 6, no close, branch kept" '[[ $rc == 6 ]] && ! grep -q space.close "$CALLS" && kept hook'
+
+# Value: protects=a space terminal ending during the checks is skipped, not a
+# read failure; fails_when=hc's not_found (3) dies 4 in the space's own loop;
+# why_new=review round 3 (2026-12-10); seam=the hc stub.
+space "$d/repo/.worktrees/hook" t1=zsh t2=zsh
+rm "$STUB/t2.json"
+"$h" -C "$d/repo/.worktrees/hook" --force >/dev/null 2>&1
+rc=$?
+is "a space terminal gone during the checks: torn down" '[[ $rc == 0 ]] && gone hook'
+
+# Value: protects=the main checkout is never torn down; fails_when=it is
+# treated as a worktree; seam=none.
+"$h" -C "$d/repo" --force >/dev/null 2>&1
+rc=$?
+is "the main checkout is refused (3)" '[[ $rc == 3 && -d $d/repo/.git ]]'
+
+# Value: protects=--help and bad usage follow FORMATS.md; fails_when=an
+# unknown flag reaches git; seam=none.
+is "teardown --help exits 0 with its usage" '"$h" --help | grep -q "^Usage: teardown"'
+"$h" --bogus >/dev/null 2>&1
+rc=$?
+is "an unknown flag exits 2" '[[ $rc == 2 ]]'
+
+echo "1..$n"
+exit "$failed"
