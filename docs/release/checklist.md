@@ -11,21 +11,23 @@ holds, and merge the copy before the release (`docs/release/README.md`). An unti
       closes and the new schedule's details show it disabled.
 - [ ] Edit schedule: open a schedule's details, Edit, pick another preset, Save changes. The details show the
       new times.
-- [ ] New workflow: Workflows, `+`, a name and a source, Validate, then Save. The form closes and the workflow
-      is in the list.
-- [ ] Edit workflow: open a workflow, Edit, change its text, Validate, then Save. The form closes and the
-      details show the change.
-- [ ] Refused name, New CAO session: `+`, Session name `alpha` (a CAO session that exists), Launch. The
+- [ ] New workflow: Workflows, `+`, a name, keep the template's steps, Validate, then Save workflow. The form
+      closes and the workflow is in the list.
+- [ ] Edit workflow: open a workflow, Edit, change its text, Validate, then Save changes. The form closes and
+      the details show the change.
+- [ ] Refused name, the `New session` form: `+`, Session name `alpha` (a CAO session that exists), Launch. The
       server's error shows under Session name, and every field keeps its input.
-- [ ] Refused name, schedule and workflow: Name `taken` in New schedule and in New workflow (Save). The error
-      shows under Name, and the form keeps its input.
-- [ ] YOLO (unrestricted tool access): New CAO session, choose YOLO, a Session name, Launch. A confirmation
-      asks you to type the Session name; Launch with YOLO stays dimmed until the typed name matches.
+- [ ] Refused name, schedule: Name `taken` in New schedule. While you type, "name taken" shows under Name and
+      Create schedule stays dimmed; the form keeps its input.
+- [ ] Refused name, workflow: Name `taken` in New workflow, Validate, Save workflow. The error shows under Name,
+      and the form keeps its input.
+- [ ] YOLO (unrestricted tool access): the `New session` form, choose YOLO, a Session name, Launch. A
+      confirmation asks you to type the Session name; Launch with YOLO stays dimmed until the typed name matches.
 - [ ] Workflow Run: open a workflow, Run, Submit: form closes, run appears in the runs list with its status.
 
 Wayland, by hand:
 
 - [ ] Esc on an edited form asks before it discards it; Keep editing keeps every field.
-- [ ] Tab in New CAO session moves from Session name to Working directory.
+- [ ] Tab in the `New session` form moves from Session name to Working directory.
 - [ ] A layout swap closes an open form.
 - [ ] Close on an edited form asks before it discards it.

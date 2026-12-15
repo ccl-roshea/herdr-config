@@ -284,7 +284,16 @@ test("a submitted run joins the runs list with its status", async (t) => {
   const r = await outcome(`${other.url}/workflows/runs:submit`, "POST", { name_or_path: "pr-health", inputs: {} });
   assert.equal(r.status, 202);
   const runs = (await outcome(`${other.url}/workflows/runs?limit=20`, "GET")).json;
-  assert.deepEqual(runs.at(-1), { run_id: r.json.run_id, workflow: "pr-health", state: "running", started_at: runs.at(-1).started_at });
+  assert.deepEqual(runs[0], {
+    run_id: r.json.run_id,
+    workflow_name: "pr-health",
+    state: "running",
+    tier: "yaml",
+    started_at: runs[0].started_at,
+    finished_at: null,
+    current_step_id: null,
+  });
+  assert.match(runs[0].started_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
   assert.equal(runs.length, fx.runs.length + 1);
 });
 
