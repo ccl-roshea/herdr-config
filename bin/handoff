@@ -1,0 +1,71 @@
+#!/bin/bash
+# handoff: make a git worktree for new work and open it as a Herdr space.
+#
+# Usage: handoff [-C <repo>] <branch> [<brief>]
+#        handoff -h | --help
+#
+# The checkout is <repo>/.worktrees/<branch> (slashes as dashes), in the main
+# checkout even when <repo> is one of its worktrees. A branch that exists, here
+# or on origin, is checked out as it is; a new one starts at the freshly
+# fetched default branch (origin/HEAD), tracking nothing. With a brief the
+# space starts `claude` with the brief as its first message; without, a shell.
+# The space opens in the background; its tab is named after the brief's first
+# line (48 characters at most), or the branch without one, so Herdr's go-to list
+# does not show it as "1". Prints the checkout's path.
+#
+# Exit: 0 the space is open; 2 bad usage; 3 refused, nothing created (not a git
+# checkout, .worktrees/ not gitignored, no Herdr window, the folder is taken by
+# something else); 6 a step failed (git, jq, herdr-app).
+set -u -o pipefail
+
+usage() { sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; }
+die() {
+	local code=$1
+	shift
+	echo "handoff: $*" >&2
+	exit "$code"
+}
+
+repo=.
+case ${1-} in
+-h | --help)
+	usage
+	exit 0
+	;;
+-C)
+	[[ $# -ge 2 ]] || die 2 "-C needs a folder"
+	repo=$2
+	shift 2
+	;;
+esac
+[[ $# -ge 1 && $# -le 2 && -n $1 && $1 != -* ]] || die 2 "bad arguments (handoff --help)"
+branch=$1 brief=${2-}
+
+# The first entry of the list is the main checkout, whichever worktree we are in.
+checkout=$(git -C "$repo" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')
+[[ -n $checkout && $(git -C "$checkout" rev-parse --is-bare-repository 2>/dev/null) == false ]] || die 3 "$repo is not a git checkout"
+git -C "$checkout" check-ignore -q .worktrees/x || die 3 "$checkout does not gitignore .worktrees/"
+herdr-app ls >/dev/null 2>&1 || die 3 "no Herdr window is open"
+
+path=$checkout/.worktrees/${branch//\//-}
+if [[ $(git -C "$path" rev-parse --show-toplevel 2>/dev/null) == "$path" && $(git -C "$path" branch --show-current) == "$branch" ]]; then
+	: # already this branch's checkout: only the space is missing
+elif [[ -e $path ]]; then
+	die 3 "$path exists and is not the checkout of $branch"
+elif git -C "$checkout" show-ref -q --verify "refs/heads/$branch"; then
+	git -C "$checkout" worktree add -q "$path" "$branch" >&2 || die 6 "git worktree add failed for the existing branch $branch"
+else
+	git -C "$checkout" fetch -q origin >&2 || die 6 "git fetch origin failed in $checkout"
+	if git -C "$checkout" show-ref -q --verify "refs/remotes/origin/$branch"; then
+		git -C "$checkout" worktree add -q "$path" "$branch" >&2 || die 6 "git worktree add failed for origin's branch $branch"
+	else
+		base=$(git -C "$checkout" symbolic-ref -q --short refs/remotes/origin/HEAD) || die 6 "$checkout has no origin/HEAD (git remote set-head origin -a)"
+		git -C "$checkout" worktree add -q --no-track -b "$branch" "$path" "$base" >&2 || die 6 "git worktree add failed for the new branch $branch"
+	fi
+fi
+
+args=$(jq -nc --arg folder "$path" --arg branch "$branch" --arg brief "$brief" \
+	'{folder: $folder, focus: false} + if $brief == "" then {tab: $branch} else
+		{argv: ["claude"], task: $brief, tab: ($brief | split("\n")[0] | if length > 48 then .[:47] + "…" else . end)} end') || die 6 "jq failed"
+herdr-app "do" space.new "$args" >/dev/null || die 6 "herdr-app could not open the space; the checkout is at $path"
+echo "$path"

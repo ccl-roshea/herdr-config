@@ -1,0 +1,16 @@
+{
+  "name": "herdr-config",
+  "owner": {
+    "name": "ro"
+  },
+  "metadata": {
+    "description": "Claude Code plugins that the operator's Herdr setup needs. Shipped in herdr-config's release (ccl-roshea/herdr-config)."
+  },
+  "plugins": [
+    {
+      "name": "herdr-recover",
+      "description": "Labels a Herdr terminal with the conversation running in it, so herdr-recover can bring it back",
+      "source": "./plugins/herdr-recover"
+    }
+  ]
+}

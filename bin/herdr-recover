@@ -1,0 +1,65 @@
+#!/bin/bash
+# herdr-recover: bring back the Claude conversations a crash or a reboot ended,
+# each in the pane it ran in. Spec:
+# https://github.com/osheari1/cfg/issues/137.
+#
+# Usage: herdr-recover
+#        herdr-recover --help
+#
+# For every live terminal that carries the label claude.session=<uuid> and has
+# a shell (zsh or bash) in front, it types `claude --resume <uuid>` into the shell there.
+# Typed, not run in the shell's place: the claude alias applies and the shell
+# is still there when the agent exits. No prompt is sent to the agent. A second
+# run finds claude in front and types nothing.
+#
+# Output: one line per labelled terminal: address, recovered or skipped, then
+# the session id or the reason (tab-separated).
+#
+# Side effects: text typed into those terminals. Needs hc and jq; no privilege.
+#
+# Exit: 0 done; 2 bad usage; 6 hc failed (its own message is on stderr; the
+#       terminals it did answer for are still handled); 7 hc get printed
+#       something that is not a terminal.
+
+set -u -o pipefail
+usage() { sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; }
+die() {
+	echo "herdr-recover: $2" >&2
+	exit "$1"
+}
+case ${1:-} in -h | --help)
+	usage
+	exit 0
+	;;
+esac
+(($# == 0)) || die 2 "takes no argument: $*"
+
+warn() { # a failed hc call: say so, carry on with the other terminals, exit 6 at the end
+	echo "herdr-recover: $1" >&2
+	rc=6
+}
+terminals=$(hc ls --json | jq -r '.terminals[].address') || die 6 "cannot list the terminals (hc ls)"
+rc=0
+for a in $terminals; do
+	if ! t=$(hc get "$a" --json); then
+		warn "$a: cannot read the terminal (hc get)"
+		continue
+	fi
+	# "-" for a missing value: read would fold an empty leading field away.
+	IFS=$'\t' read -r id front < <(jq -r '[.labels["claude.session"] // "-", .foreground.name // "-"] | @tsv' <<<"$t") ||
+		die 7 "$a: cannot parse what hc get printed"
+	[[ $id == - ]] && continue
+	if [[ $front == claude ]]; then
+		printf '%s\tskipped\tclaude is running\n' "$a"
+	elif [[ ! $id =~ ^[0-9a-f-]{36}$ ]]; then # the label is typed into a shell: only a uuid's characters pass
+		printf '%s\tskipped\tlabel is not a session id\n' "$a"
+	elif [[ $front != zsh && $front != bash ]]; then # the text would go to an editor or a remote host
+		printf '%s\tskipped\t%s is in front, not a shell\n' "$a" "$front"
+	elif hc send "$a" "claude --resume $id" >/dev/null; then
+		printf '%s\trecovered\t%s\n' "$a" "$id"
+	else
+		printf '%s\tskipped\thc send failed\n' "$a"
+		warn "$a: cannot type into the terminal (hc send)"
+	fi
+done
+exit "$rc"

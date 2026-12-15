@@ -9,6 +9,8 @@ import { checkBundle } from "./lib/bundle-check.mjs";
 import { runHerdrCheck } from "./lib/herdr-check.mjs";
 import { checkLayouts } from "./lib/layout-check.mjs";
 import { loadManifest, portedPaths } from "./lib/manifest.mjs";
+import { MOVED_MODS, checkMoved, loadMoved } from "./lib/moved-check.mjs";
+import { runCfgTests } from "./lib/moved-tests.mjs";
 import { checkNotices } from "./lib/notice.mjs";
 import { releaseDocsProblems } from "./lib/release/docs.mjs";
 import { buildVpointer } from "./smoke/vpointer.mjs";
@@ -52,6 +54,12 @@ function node(args, label) {
 
 const bin = (pkg, file) => path.join(ROOT, "node_modules", pkg, file);
 
+// The mod check's folders: the built CAO mods, then the mods moved from cfg, which ship from source.
+export const MOD_CHECK_TARGETS = [
+  ...BUILD_MODS.map((mod) => ({ mod, from: "dist/mods" })),
+  ...MOVED_MODS.map((mod) => ({ mod, from: "mods" })),
+];
+
 export const CHECKS = [
   {
     name: "build",
@@ -73,6 +81,10 @@ export const CHECKS = [
   {
     name: "notice",
     run: async () => result(checkNotices(ROOT, loadManifest(path.join(ROOT, "upstream-manifest.json")))),
+  },
+  {
+    name: "moved files",
+    run: async () => result(checkMoved(ROOT, loadMoved(path.join(ROOT, "moved-files.json")))),
   },
   {
     name: "bundle",
@@ -116,12 +128,17 @@ export const CHECKS = [
       ),
   },
   {
+    name: "cfg command tests",
+    needs: ["bash", "git", "jq"],
+    run: async () => runCfgTests(ROOT),
+  },
+  {
     name: "mod check",
     needs: ["herdr-app"],
     run: async () => {
       const results = [];
-      for (const m of BUILD_MODS) results.push(await runHerdrCheck(ROOT, m));
-      return merge(results, BUILD_MODS.join(", "));
+      for (const { mod, from } of MOD_CHECK_TARGETS) results.push(await runHerdrCheck(ROOT, mod, { from }));
+      return merge(results, MOD_CHECK_TARGETS.map((t) => t.mod).join(", "));
     },
   },
   {

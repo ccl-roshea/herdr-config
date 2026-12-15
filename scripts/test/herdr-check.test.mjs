@@ -4,6 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { BUILD_MODS } from "../build.mjs";
+import { MOD_CHECK_TARGETS } from "../checks.mjs";
 import { herdrCheckCall, runHerdrCheck } from "../lib/herdr-check.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -65,6 +67,35 @@ test("a folder outside dist/mods/ after realpath is refused without running herd
     assert.match(r.detail, /refused|missing/, mod);
   }
   assert.equal(ran.length, 0);
+});
+
+test("a moved mod (from mods/) is checked on a copy in the scratch home, so Herdr's type files never land in the source", async () => {
+  fs.writeFileSync(path.join(root, "mods/m/main.js"), "// mod\n");
+  fs.writeFileSync(path.join(root, "mods/m/mod.json"), "{}\n");
+  let seen;
+  const r = await runHerdrCheck(root, "m", {
+    from: "mods",
+    run: (cmd, args, opts) => {
+      seen = { dir: args[1], home: opts.env.HOME, files: fs.readdirSync(args[1]).sort() };
+      fs.writeFileSync(path.join(args[1], "jsconfig.json"), "{}\n"); // as herdr-app check does
+      return { status: 0 };
+    },
+  });
+  assert.equal(r.status, "pass");
+  assert.ok(seen.dir.startsWith(seen.home), "the copy is inside the scratch home");
+  assert.deepEqual(seen.files, ["main.js", "mod.json"]);
+  assert.deepEqual(fs.readdirSync(path.join(root, "mods/m")).sort(), ["main.js", "mod.json"], "the source is untouched");
+  assert.equal(fs.existsSync(seen.home), false);
+  const missing = await runHerdrCheck(root, "gone", { from: "mods", run: () => assert.fail("must not run") });
+  assert.equal(missing.status, "fail");
+  assert.match(missing.detail, /^gone: mods\/gone is missing/);
+});
+
+test("the mod check covers the four built CAO mods in dist/mods/ and the five moved mods in mods/", () => {
+  assert.deepEqual(MOD_CHECK_TARGETS, [
+    ...BUILD_MODS.map((mod) => ({ mod, from: "dist/mods" })),
+    ...["focus-status", "files-key", "changes-key", "worktree-key", "teardown-key"].map((mod) => ({ mod, from: "mods" })),
+  ]);
 });
 
 test("no script names the operator's Herdr home", () => {

@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildMods } from "../build.mjs";
 import { CHECKS } from "../checks.mjs";
-import { C1_V0_1_0, installRows, releaseDocsProblems, wordProblems } from "../lib/release/docs.mjs";
+import { C1_V0_1_0, C1_V0_2_0, installProblems, installRows, releaseDocsProblems, wordProblems } from "../lib/release/docs.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hc-docs-"));
@@ -18,7 +18,7 @@ after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 // A copy of the repository's sources and docs, built: what `npm test` sees after its build check.
 function builtCopy(name) {
   const root = path.join(tmp, name);
-  for (const rel of ["lib", "mods", "layouts", "docs", "scripts/bundle.sh", "README.md"])
+  for (const rel of ["lib", "mods", "layouts", "config", "bin", "claude-marketplace", "docs", "scripts/bundle.sh", "README.md"])
     fs.cpSync(path.join(repo, rel), path.join(root, rel), { recursive: true });
   buildMods(root);
   return root;
@@ -53,6 +53,41 @@ test("C1's v0.1.0 rows are the four mods and layout cao, linked under ~/.config/
       "~/.config/herdr-app/layouts/cao.json",
     ],
   );
+});
+
+test("C1's v0.2.0 rows are the moved mods, the Focus layout, the config files, the commands and the marketplace", () => {
+  assert.deepEqual(
+    C1_V0_2_0.map((r) => [r.src, r.target]),
+    [
+      ["mods/focus-status/", "mods/focus-status/"],
+      ["mods/files-key/", "mods/files-key/"],
+      ["mods/changes-key/", "mods/changes-key/"],
+      ["mods/worktree-key/", "mods/worktree-key/"],
+      ["mods/teardown-key/", "mods/teardown-key/"],
+      ["layouts/focus.json", "layouts/focus.json"],
+      ["config/keys.json", "keys.json"],
+      ["config/programs.json", "programs.json"],
+      ["config/AGENTS.local.md", "AGENTS.local.md"],
+      ["bin/handoff", "/usr/bin/handoff"],
+      ["bin/teardown", "/usr/bin/teardown"],
+      ["bin/herdr-recover", "/usr/bin/herdr-recover"],
+      ["claude-marketplace/", null],
+    ],
+  );
+  assert.deepEqual(C1_V0_2_0.at(-1).files, [
+    ".claude-plugin/marketplace.json",
+    "plugins/herdr-recover/.claude-plugin/plugin.json",
+    "plugins/herdr-recover/session-label",
+  ]);
+  assert.ok(![...C1_V0_1_0, ...C1_V0_2_0].some((r) => r.src.includes("settings.json")), "settings.json is never shipped");
+});
+
+test("a v0.1.0 build compares only the v0.1.0 rows: the v0.2.0 rows and files never fail it", () => {
+  const root = builtCopy("v010");
+  fs.rmSync(path.join(root, "bin"), { recursive: true });
+  edit(root, "README.md", (t) => t.replace(/^\| `config\/keys\.json`.*\n/m, ""));
+  assert.deepEqual(installProblems(root, fs.readFileSync(path.join(root, "README.md"), "utf8"), "v0.1.0"), []);
+  assert.ok(releaseDocsProblems(root).some((p) => /bin\/handoff is missing/.test(p)));
 });
 
 test("the README rows are read from the Install layout table, rows of a later version left out", () => {
@@ -96,6 +131,34 @@ test("each broken part is a problem of its own", () => {
           "`main.js` | `~/.config/herdr-app/mods/cao-window-status/",
         ),
       /cao-window-status\/ lists main\.js, the build makes main\.js, mod\.json/,
+    ],
+    [
+      "a v0.2.0 row missing",
+      "README.md",
+      (t) => t.replace(/^\| `bin\/teardown`.*\n/m, ""),
+      /README install table: no row for bin\/teardown/,
+    ],
+    [
+      "a command linked elsewhere",
+      "README.md",
+      (t) => t.replace("`/usr/bin/handoff`", "`/usr/local/bin/handoff`"),
+      /bin\/handoff links to/,
+    ],
+    [
+      "a marketplace file not listed",
+      "README.md",
+      (t) => t.replace(", `plugins/herdr-recover/session-label`", ""),
+      /README install table: claude-marketplace\/ lists .* the tree has .*session-label/,
+    ],
+    [
+      "settings.json in the table",
+      "README.md",
+      (t) =>
+        t.replace(
+          /^(\| `config\/keys\.json`.*\n)/m,
+          "$1| `config/settings.json` | `settings.json` | `~/.config/herdr-app/settings.json` | v0.2.0 |\n",
+        ),
+      /README install table: config\/settings\.json is not in C1/,
     ],
     [
       "a bare session in the step file",
