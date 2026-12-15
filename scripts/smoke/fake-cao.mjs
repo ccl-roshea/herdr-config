@@ -46,17 +46,29 @@ export const REFUSED_NAMES = { session: ["alpha", "beta"], schedule: "taken", wo
 const NAME_TAKEN = [{ field: "name", message: "name taken" }];
 const takenFlow = (body) => body?.name === REFUSED_NAMES.schedule;
 
-// POST /workflows/runs:submit: the run joins the runs list, running, as CAO lists a started run.
+// POST /workflows/runs:submit: the run joins the runs list first (CAO lists the newest first), running, in the row
+// shape upstream's lib/workflows-view.test.mjs reads (runsOfWorkflow filters on workflow_name).
 function submitRun(fx, body) {
+  const name = body?.name_or_path;
   const run = {
     run_id: `r-new-${fx.runs.length}`,
-    workflow: body?.name_or_path,
+    workflow_name: name,
     state: "running",
-    started_at: new Date().toISOString().slice(0, 19),
+    tier: byName(fx.workflows, name)?.tier ?? "yaml",
+    started_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+    finished_at: null,
+    current_step_id: null,
   };
-  fx.runs.push(run);
+  fx.runs.unshift(run);
   return [202, { run_id: run.run_id }];
 }
+
+// POST /workflows/validate in upstream's shape ({status, errors, findings}, lib/workflows.test.mjs): a YAML spec with
+// no step fails with the server's own message (lib/workflows-view.test.mjs); anything else passes.
+const validateWorkflow = (body) =>
+  body?.tier !== "python" && !/^\s*- id:/m.test(String(body?.source ?? ""))
+    ? [200, { status: "fail", errors: ["workflow must declare at least one step"], findings: [] }]
+    : [200, { status: "pass", errors: [], findings: [] }];
 
 // Schedules and workflows are kept as CAO keeps them, so the panel reads back what a form saved. The next run is
 // a fixed fixture value: the fake runs no scheduler.
@@ -159,7 +171,7 @@ const ROUTES = [
   ["POST", `/flows/${SEG}/(enable|disable|run)`, (fx, n, action) => flowAction(fx, n, action)],
   ["GET", "/workflows", (fx) => [200, fx.workflows]],
   ["POST", "/workflows", (fx, body) => addWorkflow(fx, body)],
-  ["POST", "/workflows/validate", () => [200, { valid: true, errors: [] }]],
+  ["POST", "/workflows/validate", (fx, body) => validateWorkflow(body)],
   ["GET", "/workflows/runs", (fx) => [200, fx.runs]],
   ["POST", "/workflows/runs:submit", (fx, body) => submitRun(fx, body)],
   ["POST", `/workflows/runs/${SEG}/${SEG}`, (fx, id) => byName(fx.runs, id, "run_id") && [200, { success: true }]],
