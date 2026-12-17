@@ -1,7 +1,8 @@
 // The Agents section of the `tree` layout (block `agents`): the heading "Agents", then agents on this computer grouped
 // under a repository heading and a worktree heading (branch, or short commit when detached), then every other agent as
-// a plain line; each agent line is its name and Herdr's status mark, drawn as a cao-window-side row. A click focuses
-// the agent (or peeks at one without a pane). The rules live in lib/tree.js; this file reads Herdr's live data and draws.
+// a plain line (also when its git lookup failed or never answered); each agent line is its name and Herdr's status
+// mark, drawn as a cao-window-side row. With no agent at all it draws one dim "No agents" line, not clickable (U11).
+// A click on an agent line focuses the agent (or peeks at one without a pane). The rules live in lib/tree.js; this file reads Herdr's live data and draws.
 // Why its own mod: Herdr's sheet-side cannot be grown into the tree, and the CAO mods stay as they are in `cao`.
 // It publishes its lines to shared "tree-side.lines" (a read-only probe for the smoke test), only when they change.
 // The git lookups run async in cx.spawn through exec("git", ...) with three fixed read-only commands (lib/tree.js),
@@ -58,8 +59,15 @@ export default class TreeSide extends View {
       .child(div().flex_1().min_w(0).truncate().child(line.parts.join(" ")));
   }
 
+  // "No agents" (U11): dim, padded as a heading line, no click.
+  emptyView(t, line) {
+    return h_flex().id(`tree-${line.key}`).py(3).px(8).items_center().text_size(12).text_color(t.dim)
+      .child(div().flex_1().min_w(0).truncate().child(line.parts.join(" ")));
+  }
+
   lineView(t, line) {
     if (line.kind === "heading") return this.headingView(t, line);
+    if (line.kind === "empty") return this.emptyView(t, line);
     return h_flex().id(`tree-${line.key}`).py(4).pr(8).pl(8 + line.depth * 14).gap(6).items_center().text_size(12.5).rounded(6)
       .cursor_pointer().hover((st) => st.bg(t.hover))
       .on_click(() => {

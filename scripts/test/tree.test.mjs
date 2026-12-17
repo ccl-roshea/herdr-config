@@ -100,7 +100,6 @@ test("buildTree: one agent line per entry, in input order, with its name, mark a
     ],
     order: ["t6", "t7"],
   });
-  assert.deepEqual(buildTree({ agents: [] }), { lines: [], order: [] });
 });
 
 test("buildTree: 200 agents give 200 lines; bad input is an error outcome, not a throw", () => {
@@ -529,4 +528,131 @@ test("refreshTick: redraw unless the window is known to be hidden", async () => 
   assert.equal(refreshTick({}), true);
   assert.equal(refreshTick(undefined), true);
   assert.equal(refreshTick({ visible: false }), false);
+});
+
+// U11 (AC12.1.1): no agent gives one dim "No agents" line, shaped as a heading line.
+const EMPTY = { key: "empty:agents", kind: "empty", parts: ["No agents"], depth: 0, mark: "none", target: null };
+
+test("buildTree: no agents gives exactly the No agents line and an empty order", () => {
+  assert.deepEqual(buildTree({ agents: [] }), { lines: [EMPTY], order: [] });
+  assert.deepEqual(buildTree({ agents: toAgentEntries([], []), repos: new Map() }), { lines: [EMPTY], order: [] });
+});
+
+test("buildTree: agents that are not a list are still the error outcome, not the No agents line", () => {
+  for (const input of [{}, { agents: null }, { agents: "t1" }, null]) assert.equal(buildTree(input).kind, "error");
+});
+
+test("buildTree: one agent after an empty frame gives its agent line and no empty line", () => {
+  assert.deepEqual(buildTree({ agents: [] }).lines, [EMPTY]);
+  const { lines, order } = buildTree({ agents: [local("t1", "/w/r", { tabName: "one" })] });
+  assert.deepEqual(shape(lines), [["agent", 0, "one", "t1"]]);
+  assert.deepEqual(order, ["t1"]);
+});
+
+test("buildTree: all-pending or all-remote agents are plain lines, never No agents", () => {
+  const pending = [local("t1", "/w/a"), local("t2", "/w/b")];
+  const repos = new Map([
+    ["|/w/a", { state: "pending", token: 1, at: 0 }],
+    ["|/w/b", { state: "pending", token: 1, at: 0 }],
+  ]);
+  const remote = [local("m2/t1", "/w/a", { machine: "m2" }), local("m3/t1", null, { machine: "m3" })];
+  for (const [agents, cache] of [
+    [pending, repos],
+    [remote, new Map()],
+  ]) {
+    const { lines } = buildTree({ agents, repos: cache });
+    assert.equal(lines.filter((l) => l.kind === "empty").length, 0);
+    assert.deepEqual(
+      lines.map((l) => l.target?.address),
+      agents.map((a) => a.address),
+    );
+  }
+});
+
+// U11 (AC12.1.3 part, NFR7.1): a lookup that fails, is refused or never answers never drops its agent. Each failure
+// runs through lookupRepo -> lookupStep done -> buildTree, as tree-side does.
+async function lookedUp(exec, agents, cache = new Map()) {
+  let c = cache;
+  for (const key of dueLookups(agents, c, 0)) {
+    c = lookupStep(c, { type: "start", key, now: 0 });
+    const outcome = await lookupRepo(exec, key.slice(key.indexOf("|") + 1), { timeout: 5000 });
+    c = lookupStep(c, { type: "done", key, token: c.get(key).token, outcome, now: 1 });
+  }
+  return c;
+}
+const eachOnce = (lines, agents) =>
+  assert.deepEqual(
+    lines
+      .filter((l) => l.kind === "agent")
+      .map((l) => l.target.address)
+      .sort(),
+    agents.map((a) => a.address).sort(),
+  );
+
+test("never dropped: a git lookup that exits non-zero leaves the agent a plain line, once", async () => {
+  const agents = [local("t1", "/w/notgit"), local("t2", "/w/notgit")];
+  const cache = await lookedUp(gitStub({}).exec, agents);
+  assert.equal(cache.get("|/w/notgit").state, "failed");
+  const { lines } = buildTree({ agents, repos: cache });
+  assert.deepEqual(shape(lines), [
+    ["agent", 0, "", "t1"],
+    ["agent", 0, "", "t2"],
+  ]);
+  eachOnce(lines, agents);
+});
+
+test("never dropped: a safe.directory refusal leaves the agent a plain line, once", async () => {
+  const refused = { code: 128, stdout: "", stderr: "fatal: detected dubious ownership in repository at '/w/theirs'" };
+  const { exec } = gitStub({ [JSON.stringify(TOP)]: refused });
+  const agents = [local("t1", "/w/theirs")];
+  const cache = await lookedUp(exec, agents);
+  assert.equal(cache.get("|/w/theirs").state, "failed");
+  const { lines } = buildTree({ agents, repos: cache });
+  assert.deepEqual(shape(lines), [["agent", 0, "", "t1"]]);
+});
+
+test("never dropped: an exec that throws leaves the agent a plain line, once", async () => {
+  const { exec } = gitStub({ [JSON.stringify(TOP)]: new Error("spawn git ENOENT") });
+  const agents = [local("t1", "/w/r")];
+  const cache = await lookedUp(exec, agents);
+  assert.match(cache.get("|/w/r").reason, /ENOENT/);
+  eachOnce(buildTree({ agents, repos: cache }).lines, agents);
+});
+
+test("never dropped: a lookup pending forever, and after it expires, still lists the agent once", () => {
+  const agents = [local("t1", "/w/hang")];
+  let cache = lookupStep(new Map(), { type: "start", key: "|/w/hang", now: 0 });
+  eachOnce(buildTree({ agents, repos: cache }).lines, agents);
+  cache = lookupStep(cache, { type: "expire", now: 60_000 });
+  assert.equal(cache.get("|/w/hang").state, "failed");
+  eachOnce(buildTree({ agents, repos: cache }).lines, agents);
+});
+
+test("never dropped: a frame with grouped, failed and pending agents lists every agent exactly once", async () => {
+  const repo = gitStub(Object.fromEntries([REPO_TOP, ans(BRANCH, 0, "main\n")])).exec;
+  const exec = (cmd, args, opts) => (opts.cwd === "/w/r" ? repo(cmd, args, opts) : gitStub({}).exec(cmd, args, opts));
+  const agents = [
+    local("t1", "/w/r", { tabName: "grouped" }),
+    local("t2", "/w/notgit", { tabName: "failed" }),
+    local("t3", "/w/r", { tabName: "grouped2" }),
+    local("t4", "/w/hang", { tabName: "pending" }),
+  ];
+  const cache = lookupStep(await lookedUp(exec, agents.slice(0, 3)), { type: "start", key: "|/w/hang", now: 0 });
+  const { lines, order } = buildTree({ agents, repos: cache });
+  assert.deepEqual(shape(lines), [
+    ["heading", 0, "r", "repo:/w/r/.git"],
+    ["heading", 1, "main", "wt:/w/r"],
+    ["agent", 2, "grouped", "t1"],
+    ["agent", 2, "grouped2", "t3"],
+    ["agent", 0, "failed", "t2"],
+    ["agent", 0, "pending", "t4"],
+  ]);
+  eachOnce(lines, agents);
+  assert.deepEqual(order, ["t1", "t3", "t2", "t4"]);
+});
+
+test("clickAction: the No agents line runs nothing (error outcome)", () => {
+  const [line] = buildTree({ agents: [] }).lines;
+  assert.equal(clickAction(line).kind, "error");
+  assert.equal(clickAction(line).command, undefined);
 });
