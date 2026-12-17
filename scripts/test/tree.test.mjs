@@ -1,6 +1,6 @@
 // lib/tree.js (contract CT2): Herdr's agents() and terminals() to agent entries, entries to the Agents section's lines,
-// a line's name and mark, what a click on a line runs, and the git lookup and its cache (U2). Plain arrays shaped like
-// Herdr 0.1.21's records and a stubbed exec; no Herdr, no git.
+// a line's name and mark, what a click on a line runs, the git lookup and its cache (U2), and the folder tree for agents
+// with no repository facts (U3). Plain arrays shaped like Herdr 0.1.21's records and a stubbed exec; no Herdr, no git.
 // Never starts Herdr or git, or reads the operator's home.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -93,16 +93,19 @@ test("buildTree: one agent line per entry, in input order, with its name, mark a
     [agent("t6", { status: "blocked", tab_name: "fix login" }), agent("t7", { space_name: "notes" })],
     [terminal("t6"), terminal("t7")],
   );
-  assert.deepEqual(buildTree({ agents }), {
-    lines: [
-      { key: "agent:t6", kind: "agent", parts: ["fix login"], depth: 0, mark: "bang", target: { address: "t6", hasPane: true } },
-      { key: "agent:t7", kind: "agent", parts: ["notes"], depth: 0, mark: "ring", target: { address: "t7", hasPane: true } },
+  const { lines, order } = buildTree({ agents });
+  // U3: no lookup yet, so each sits under its folder heading (/home/x > t6, t7)
+  assert.deepEqual(
+    lines.filter((l) => l.kind === "agent"),
+    [
+      { key: "agent:t6", kind: "agent", parts: ["fix login"], depth: 2, mark: "bang", target: { address: "t6", hasPane: true } },
+      { key: "agent:t7", kind: "agent", parts: ["notes"], depth: 2, mark: "ring", target: { address: "t7", hasPane: true } },
     ],
-    order: ["t6", "t7"],
-  });
+  );
+  assert.deepEqual(order, ["t6", "t7"]);
 });
 
-test("buildTree: 200 agents give 200 lines; bad input is an error outcome, not a throw", () => {
+test("buildTree: 200 agents give 200 agent lines; bad input is an error outcome, not a throw", () => {
   const list = Array.from({ length: 200 }, (_, i) => agent(`t${i}`));
   const { lines, order } = buildTree({
     agents: toAgentEntries(
@@ -110,9 +113,9 @@ test("buildTree: 200 agents give 200 lines; bad input is an error outcome, not a
       list.map((a) => terminal(a.address)),
     ),
   });
-  assert.equal(lines.length, 200);
+  assert.equal(lines.filter((l) => l.kind === "agent").length, 200);
   assert.equal(order.length, 200);
-  assert.equal(lines[199].target.address, "t199");
+  assert.equal(lines.at(-1).target.address, "t199");
   assert.equal(buildTree({}).kind, "error");
   assert.equal(buildTree(undefined).kind, "error");
 });
@@ -416,7 +419,7 @@ test("buildTree: an agent in a sub-folder joins its worktree; same-name reposito
   ]);
 });
 
-test("buildTree: pending, failed, folderless and remote agents stay plain depth-0 lines after the headings; order follows lines", () => {
+test("buildTree: pending and failed agents go under their folders, folderless and remote ones stay plain lines; order follows lines", () => {
   const agents = [
     local("t1", "/w/pending", { tabName: "p" }),
     local("m2/t1", "/w/r", { machine: "m2", tabName: "remote" }),
@@ -434,12 +437,15 @@ test("buildTree: pending, failed, folderless and remote agents stay plain depth-
     ["heading", 0, "r", "repo:/w/r/.git"],
     ["heading", 1, "main", "wt:/w/r"],
     ["agent", 2, "in-git", "t2"],
-    ["agent", 0, "p", "t1"],
+    ["heading", 0, "w", "dir:|/w"],
+    ["heading", 1, "pending", "dir:|/w/pending"],
+    ["agent", 2, "p", "t1"],
+    ["heading", 1, "failed", "dir:|/w/failed"],
+    ["agent", 2, "f", "t3"],
     ["agent", 0, "remote", "m2/t1"],
-    ["agent", 0, "f", "t3"],
     ["agent", 0, "nofolder", "t4"],
   ]);
-  assert.deepEqual(order, ["t2", "t1", "m2/t1", "t3", "t4"]);
+  assert.deepEqual(order, ["t2", "t1", "t3", "m2/t1", "t4"]);
 });
 
 test("buildTree: a state change changes only the mark with the same cache; a lookup that never answers still lists every agent", async () => {
@@ -467,6 +473,7 @@ test("buildTree: a state change changes only the mark with the same cache; a loo
   assert.deepEqual(
     buildTree({ agents, repos: cache }).lines.map((l) => [l.kind, l.target?.address]),
     [
+      ["heading", undefined],
       ["agent", "t1"],
       ["agent", "t2"],
     ],
@@ -474,10 +481,14 @@ test("buildTree: a state change changes only the mark with the same cache; a loo
   assert.equal(lookupStep(cache, { type: "expire", now: 21_000 }).get("|/w/hang").state, "failed");
 });
 
-test("buildTree: repos absent or not a Map groups nothing (U1 input still works)", () => {
+test("buildTree: repos absent or not a Map groups by repository nothing, only by folder (U1 input still works)", () => {
   const agents = [local("t1", "/w/r")];
-  assert.deepEqual(shape(buildTree({ agents }).lines), [["agent", 0, "", "t1"]]);
-  assert.deepEqual(shape(buildTree({ agents, repos: {} }).lines), [["agent", 0, "", "t1"]]);
+  const byFolder = [
+    ["heading", 0, "r", "dir:|/w/r"],
+    ["agent", 1, "", "t1"],
+  ];
+  assert.deepEqual(shape(buildTree({ agents }).lines), byFolder);
+  assert.deepEqual(shape(buildTree({ agents, repos: {} }).lines), byFolder);
 });
 
 // The refresh timer's seam (supervisor review of U2): the 30 s re-lookup must run even when no agent pushes.
@@ -545,11 +556,14 @@ test("buildTree: agents that are not a list are still the error outcome, not the
 test("buildTree: one agent after an empty frame gives its agent line and no empty line", () => {
   assert.deepEqual(buildTree({ agents: [] }).lines, [EMPTY]);
   const { lines, order } = buildTree({ agents: [local("t1", "/w/r", { tabName: "one" })] });
-  assert.deepEqual(shape(lines), [["agent", 0, "one", "t1"]]);
+  assert.deepEqual(shape(lines), [
+    ["heading", 0, "r", "dir:|/w/r"],
+    ["agent", 1, "one", "t1"],
+  ]);
   assert.deepEqual(order, ["t1"]);
 });
 
-test("buildTree: all-pending or all-remote agents are plain lines, never No agents", () => {
+test("buildTree: all-pending or all-remote agents are listed, never No agents", () => {
   const pending = [local("t1", "/w/a"), local("t2", "/w/b")];
   const repos = new Map([
     ["|/w/a", { state: "pending", token: 1, at: 0 }],
@@ -563,7 +577,7 @@ test("buildTree: all-pending or all-remote agents are plain lines, never No agen
     const { lines } = buildTree({ agents, repos: cache });
     assert.equal(lines.filter((l) => l.kind === "empty").length, 0);
     assert.deepEqual(
-      lines.map((l) => l.target?.address),
+      lines.filter((l) => l.kind === "agent").map((l) => l.target.address),
       agents.map((a) => a.address),
     );
   }
@@ -589,29 +603,33 @@ const eachOnce = (lines, agents) =>
     agents.map((a) => a.address).sort(),
   );
 
-test("never dropped: a git lookup that exits non-zero leaves the agent a plain line, once", async () => {
+test("never dropped: a git lookup that exits non-zero leaves the agent under its folder, once", async () => {
   const agents = [local("t1", "/w/notgit"), local("t2", "/w/notgit")];
   const cache = await lookedUp(gitStub({}).exec, agents);
   assert.equal(cache.get("|/w/notgit").state, "failed");
   const { lines } = buildTree({ agents, repos: cache });
   assert.deepEqual(shape(lines), [
-    ["agent", 0, "", "t1"],
-    ["agent", 0, "", "t2"],
+    ["heading", 0, "notgit", "dir:|/w/notgit"],
+    ["agent", 1, "", "t1"],
+    ["agent", 1, "", "t2"],
   ]);
   eachOnce(lines, agents);
 });
 
-test("never dropped: a safe.directory refusal leaves the agent a plain line, once", async () => {
+test("never dropped: a safe.directory refusal leaves the agent under its folder, once", async () => {
   const refused = { code: 128, stdout: "", stderr: "fatal: detected dubious ownership in repository at '/w/theirs'" };
   const { exec } = gitStub({ [JSON.stringify(TOP)]: refused });
   const agents = [local("t1", "/w/theirs")];
   const cache = await lookedUp(exec, agents);
   assert.equal(cache.get("|/w/theirs").state, "failed");
   const { lines } = buildTree({ agents, repos: cache });
-  assert.deepEqual(shape(lines), [["agent", 0, "", "t1"]]);
+  assert.deepEqual(shape(lines), [
+    ["heading", 0, "theirs", "dir:|/w/theirs"],
+    ["agent", 1, "", "t1"],
+  ]);
 });
 
-test("never dropped: an exec that throws leaves the agent a plain line, once", async () => {
+test("never dropped: an exec that throws leaves the agent listed, once", async () => {
   const { exec } = gitStub({ [JSON.stringify(TOP)]: new Error("spawn git ENOENT") });
   const agents = [local("t1", "/w/r")];
   const cache = await lookedUp(exec, agents);
@@ -644,8 +662,11 @@ test("never dropped: a frame with grouped, failed and pending agents lists every
     ["heading", 1, "main", "wt:/w/r"],
     ["agent", 2, "grouped", "t1"],
     ["agent", 2, "grouped2", "t3"],
-    ["agent", 0, "failed", "t2"],
-    ["agent", 0, "pending", "t4"],
+    ["heading", 0, "w", "dir:|/w"],
+    ["heading", 1, "notgit", "dir:|/w/notgit"],
+    ["agent", 2, "failed", "t2"],
+    ["heading", 1, "hang", "dir:|/w/hang"],
+    ["agent", 2, "pending", "t4"],
   ]);
   eachOnce(lines, agents);
   assert.deepEqual(order, ["t1", "t3", "t2", "t4"]);
@@ -655,4 +676,194 @@ test("clickAction: the No agents line runs nothing (error outcome)", () => {
   const [line] = buildTree({ agents: [] }).lines;
   assert.equal(clickAction(line).kind, "error");
   assert.equal(clickAction(line).command, undefined);
+});
+
+// U3 (FR3.4, FR3.5): local agents with no repository facts go under folder headings, nested from the deepest folder
+// they share; `~` names the home folder, `/` the file system root. Keys dir:<machine>|<path>, machine empty here.
+const HOME = "/home/x";
+const tree = (agents, over = {}) => shape(buildTree({ agents, home: HOME, ...over }).lines);
+
+test("folders: ~/notes/a and ~/notes/b give notes > a, b with one agent each; ~ is not shown when no agent is there", () => {
+  assert.deepEqual(tree([local("t1", "/home/x/notes/a", { tabName: "fa" }), local("t2", "/home/x/notes/b", { tabName: "fb" })]), [
+    ["heading", 0, "notes", "dir:|/home/x/notes"],
+    ["heading", 1, "a", "dir:|/home/x/notes/a"],
+    ["agent", 2, "fa", "t1"],
+    ["heading", 1, "b", "dir:|/home/x/notes/b"],
+    ["agent", 2, "fb", "t2"],
+  ]);
+});
+
+test("folders: an agent at ~ and one in ~/notes/a: ~ with its own agent first, then notes > a", () => {
+  assert.deepEqual(tree([local("t1", "/home/x/notes/a", { tabName: "deep" }), local("t2", "/home/x", { tabName: "home" })]), [
+    ["heading", 0, "~", "dir:|/home/x"],
+    ["agent", 1, "home", "t2"],
+    ["heading", 1, "notes", "dir:|/home/x/notes"],
+    ["heading", 2, "a", "dir:|/home/x/notes/a"],
+    ["agent", 3, "deep", "t1"],
+  ]);
+});
+
+test("folders: one folder only is the root heading, its agents under it in input order", () => {
+  assert.deepEqual(tree([local("t1", "/srv/app"), local("t2", "/srv/app")]), [
+    ["heading", 0, "app", "dir:|/srv/app"],
+    ["agent", 1, "", "t1"],
+    ["agent", 1, "", "t2"],
+  ]);
+});
+
+test("folders: folders sharing only / give the root /, then each path depth-first in first-seen order", () => {
+  assert.deepEqual(tree([local("t1", "/srv/a"), local("t2", "/home/x/b"), local("t3", "/srv/c")]), [
+    ["heading", 0, "/", "dir:|/"],
+    ["heading", 1, "srv", "dir:|/srv"],
+    ["heading", 2, "a", "dir:|/srv/a"],
+    ["agent", 3, "", "t1"],
+    ["heading", 2, "c", "dir:|/srv/c"],
+    ["agent", 3, "", "t3"],
+    ["heading", 1, "home", "dir:|/home"],
+    ["heading", 2, "~", "dir:|/home/x"],
+    ["heading", 3, "b", "dir:|/home/x/b"],
+    ["agent", 4, "", "t2"],
+  ]);
+});
+
+test("folders: home null, absent, empty or not a string names no folder ~", () => {
+  const agents = [local("t1", "/home/x")];
+  for (const home of [null, undefined, "", 42])
+    assert.deepEqual(tree(agents, { home }), [
+      ["heading", 0, "x", "dir:|/home/x"],
+      ["agent", 1, "", "t1"],
+    ]);
+});
+
+test("folders: folders and home are normalised: trailing /, repeated / and . segments; .. is left as given", () => {
+  const agents = [local("t1", "/home/x//notes/./a/"), local("t2", "/home/x/notes/b/."), local("t3", "/home/x/")];
+  assert.deepEqual(tree(agents, { home: "/home//x/" }), [
+    ["heading", 0, "~", "dir:|/home/x"],
+    ["agent", 1, "", "t3"],
+    ["heading", 1, "notes", "dir:|/home/x/notes"],
+    ["heading", 2, "a", "dir:|/home/x/notes/a"],
+    ["agent", 3, "", "t1"],
+    ["heading", 2, "b", "dir:|/home/x/notes/b"],
+    ["agent", 3, "", "t2"],
+  ]);
+  assert.deepEqual(tree([local("t1", "/w/../r")]), [
+    ["heading", 0, "r", "dir:|/w/../r"],
+    ["agent", 1, "", "t1"],
+  ]);
+});
+
+test("folders: every folder heading is a heading line with no mark or target, keyed dir:|<path>, each folder once", () => {
+  const { lines } = buildTree({ agents: [local("t1", "/w/a"), local("t2", "/w/a"), local("t3", "/w/b")], home: HOME });
+  const headings = lines.filter((l) => l.kind === "heading");
+  assert.deepEqual(headings, [
+    { key: "dir:|/w", kind: "heading", parts: ["w"], depth: 0, mark: "none", target: null },
+    { key: "dir:|/w/a", kind: "heading", parts: ["a"], depth: 1, mark: "none", target: null },
+    { key: "dir:|/w/b", kind: "heading", parts: ["b"], depth: 1, mark: "none", target: null },
+  ]);
+});
+
+test("folders: sections in order repositories, folders, plain lines; remote and folderless agents stay plain", () => {
+  const agents = [
+    local("m2/t1", "/home/x/notes", { machine: "m2", tabName: "remote" }),
+    local("t2", "/home/x/notes", { tabName: "notes" }),
+    local("t3", null, { tabName: "nofolder" }),
+    local("t4", "/w/r", { tabName: "git" }),
+  ];
+  const repos = new Map([["|/w/r", facts("/w/r/.git", "/w/r", "main")]]);
+  assert.deepEqual(tree(agents, { repos }), [
+    ["heading", 0, "r", "repo:/w/r/.git"],
+    ["heading", 1, "main", "wt:/w/r"],
+    ["agent", 2, "git", "t4"],
+    ["heading", 0, "notes", "dir:|/home/x/notes"],
+    ["agent", 1, "notes", "t2"],
+    ["agent", 0, "remote", "m2/t1"],
+    ["agent", 0, "nofolder", "t3"],
+  ]);
+});
+
+test("folders: order lists the selectable agents in line order, folder agents depth-first", () => {
+  const agents = [local("t1", "/w/b"), local("t2", null), local("t3", "/w/a/deep"), local("t4", "/w/b"), local("t5", "/w")];
+  const { lines, order } = buildTree({ agents, home: HOME });
+  assert.deepEqual(
+    order,
+    lines.filter((l) => l.kind === "agent").map((l) => l.target.address),
+  );
+  assert.deepEqual(order, ["t5", "t1", "t4", "t3", "t2"]);
+});
+
+// U3 (FR3.9, FR12.3, NFR7): these fall out of U2's lookup and the folder rule above; no rule of their own.
+test("submodule: an agent whose common dir is /r/.git/modules/lib groups under its own repository lib", () => {
+  const repos = new Map([
+    ["|/r", facts("/r/.git", "/r", "main")],
+    ["|/r/lib", facts("/r/.git/modules/lib", "/r/lib", null, "a1b2c3d")],
+  ]);
+  assert.deepEqual(tree([local("t1", "/r"), local("t2", "/r/lib")], { repos }), [
+    ["heading", 0, "r", "repo:/r/.git"],
+    ["heading", 1, "main", "wt:/r"],
+    ["agent", 2, "", "t1"],
+    ["heading", 0, "lib", "repo:/r/.git/modules/lib"],
+    ["heading", 1, "a1b2c3d", "wt:/r/lib"],
+    ["agent", 2, "", "t2"],
+  ]);
+});
+
+test("bare repository: rev-parse --show-toplevel fails there, so its agent goes under its folder r.git", async () => {
+  const bare = { code: 128, stdout: "", stderr: "fatal: this operation must be run in a work tree" };
+  const { exec } = gitStub({ [JSON.stringify(TOP)]: bare });
+  const agents = [local("t1", "/srv/r.git")];
+  const cache = await lookedUp(exec, agents);
+  assert.equal(cache.get("|/srv/r.git").state, "failed");
+  assert.deepEqual(tree(agents, { repos: cache }), [
+    ["heading", 0, "r.git", "dir:|/srv/r.git"],
+    ["agent", 1, "", "t1"],
+  ]);
+});
+
+test("failed and pending lookups with no earlier facts go under their folders, beside a folder never looked up", () => {
+  const agents = [local("t1", "/w/failed"), local("t2", "/w/pending"), local("t3", "/w/new")];
+  const repos = new Map([
+    ["|/w/failed", { state: "failed", token: 1, at: 0, reason: "git rev-parse exited 128" }],
+    ["|/w/pending", { state: "pending", token: 1, at: 0 }],
+  ]);
+  assert.deepEqual(tree(agents, { repos }), [
+    ["heading", 0, "w", "dir:|/w"],
+    ["heading", 1, "failed", "dir:|/w/failed"],
+    ["agent", 2, "", "t1"],
+    ["heading", 1, "pending", "dir:|/w/pending"],
+    ["agent", 2, "", "t2"],
+    ["heading", 1, "new", "dir:|/w/new"],
+    ["agent", 2, "", "t3"],
+  ]);
+});
+
+test("startup: with every lookup pending each local agent sits under its own folder's heading", () => {
+  const agents = [local("t1", "/home/x/a"), local("t2", "/home/x"), local("t3", "/srv/b"), local("t4", null)];
+  let cache = new Map();
+  for (const key of dueLookups(agents, cache, 0)) cache = lookupStep(cache, { type: "start", key, now: 0 });
+  assert.equal(pendingCount(cache), 3);
+  const { lines } = buildTree({ agents, repos: cache, home: HOME });
+  for (const a of agents.filter((x) => x.folder !== null)) {
+    const i = lines.findIndex((l) => l.target?.address === a.address);
+    const above = lines.slice(0, i).findLast((l) => l.depth === lines[i].depth - 1);
+    assert.equal(above.key, `dir:|${a.folder}`, a.address);
+  }
+  assert.deepEqual([lines.at(-1).depth, lines.at(-1).target.address], [0, "t4"], "the folderless agent stays a plain line");
+});
+
+test("startup: the same agent moves from its folder (empty cache) to its repository (facts), nothing else changes", () => {
+  const agents = [local("t1", "/w/r", { tabName: "one" })];
+  const before = buildTree({ agents, repos: new Map(), home: HOME });
+  const after = buildTree({ agents, repos: new Map([["|/w/r", facts("/w/r/.git", "/w/r", "main")]]), home: HOME });
+  assert.deepEqual(shape(before.lines), [
+    ["heading", 0, "r", "dir:|/w/r"],
+    ["agent", 1, "one", "t1"],
+  ]);
+  assert.deepEqual(shape(after.lines), [
+    ["heading", 0, "r", "repo:/w/r/.git"],
+    ["heading", 1, "main", "wt:/w/r"],
+    ["agent", 2, "one", "t1"],
+  ]);
+  const agentLine = (lines) => lines.find((l) => l.kind === "agent");
+  assert.deepEqual({ ...agentLine(before.lines), depth: 2 }, agentLine(after.lines));
+  assert.deepEqual(before.order, after.order);
 });
