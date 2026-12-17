@@ -475,3 +475,18 @@ test("buildTree: repos absent or not a Map groups nothing (U1 input still works)
   assert.deepEqual(shape(buildTree({ agents }).lines), [["agent", 0, "", "t1"]]);
   assert.deepEqual(shape(buildTree({ agents, repos: {} }).lines), [["agent", 0, "", "t1"]]);
 });
+
+// The refresh timer's seam (supervisor review of U2): the 30 s re-lookup must run even when no agent pushes.
+test("REFRESH_MS: the redraw timer fires at most every 30 s", async () => {
+  const { REFRESH_MS } = await import("../../lib/tree.js");
+  assert.equal(Number.isInteger(REFRESH_MS) && REFRESH_MS > 0 && REFRESH_MS <= 30000, true);
+});
+
+test("refreshTick: redraw unless the window is known to be hidden", async () => {
+  const { refreshTick } = await import("../../lib/tree.js");
+  assert.equal(refreshTick({ visible: true }), true);
+  assert.equal(refreshTick({ visible: undefined }), true);
+  assert.equal(refreshTick({}), true);
+  assert.equal(refreshTick(undefined), true);
+  assert.equal(refreshTick({ visible: false }), false);
+});

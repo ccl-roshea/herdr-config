@@ -6,20 +6,26 @@
 // It publishes its lines to shared "tree-side.lines" (a read-only probe for the smoke test), only when they change.
 // The git lookups run async in cx.spawn through exec("git", ...) with three fixed read-only commands (lib/tree.js),
 // at most 4 at once, cached per machine|folder; render never awaits one and starts none while checking().
+// A Herdr timer redraws every REFRESH_MS (30 s) while the window is not known to be hidden, so the re-lookup runs even
+// when no agent pushes; it is never started while checking().
 // It never runs hc or fetch, writes a file, or writes a caowin.* key. Its props (machine, caoPort) are for U5.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, run, theme, setShared, exec, checking } from "herdr";
+import { agents, terminals, run, theme, setShared, exec, checking, window } from "herdr";
 import { shapeMark } from "./ui.js";
-import { buildTree, clickAction, dueLookups, lookupRepo, lookupStep, repoKey, toAgentEntries } from "./tree.js";
+import { REFRESH_MS, buildTree, clickAction, dueLookups, lookupRepo, lookupStep, refreshTick, repoKey, toAgentEntries } from "./tree.js";
 
 const LINES_KEY = "tree-side.lines";
 const GIT_TIMEOUT_MS = 5000;
 
 export default class TreeSide extends View {
-  init() {
+  init(_props, cx) {
     this.published = null;
     this.repos = new Map();   // the lookup cache, changed only through lookupStep
+    if (checking()) return;
+    cx.timer.every(REFRESH_MS, (cx) => {
+      if (refreshTick({ visible: window()?.visible })) cx.notify();
+    });
   }
 
   // shared() re-renders every mod, so the lines are written only when they differ from the last ones written.
