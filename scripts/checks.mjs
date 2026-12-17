@@ -25,13 +25,18 @@ const merge = (results, ok) =>
     ok,
   );
 
-// New, non-ported code: every .js/.mjs under scripts/ not in the manifest. withTests=false leaves out scripts/test/.
+// New, non-ported code: every .js/.mjs under scripts/ and every lib/*.js not in the manifest. withTests=false leaves
+// out scripts/test/.
 export function newCodeFiles(root, portedList, { withTests = true } = {}) {
-  return fs
+  const scripts = fs
     .readdirSync(path.join(root, "scripts"), { recursive: true })
     .map((f) => `scripts/${f.split(path.sep).join("/")}`)
-    .filter((f) => /\.m?js$/.test(f) && !portedList.includes(f) && (withTests || !f.startsWith("scripts/test/")))
-    .sort();
+    .filter((f) => /\.m?js$/.test(f) && (withTests || !f.startsWith("scripts/test/")));
+  const lib = fs
+    .readdirSync(path.join(root, "lib"))
+    .filter((f) => f.endsWith(".js"))
+    .map((f) => `lib/${f}`);
+  return [...scripts, ...lib].filter((f) => !portedList.includes(f)).sort();
 }
 
 // The new-code test files, listed one by one: Node 24 takes a directory argument to `node --test` as a file.

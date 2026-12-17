@@ -4,7 +4,17 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadFixtures } from "../smoke/fake-cao.mjs";
-import { machineAddArgs, prepareHome, scratchLayout, setupCao, standInArgs, writeSwayConfig } from "../smoke/home.mjs";
+import {
+  NORMAL_STAND_INS,
+  machineAddArgs,
+  normalStandInArgs,
+  prepareHome,
+  scratchLayout,
+  setupCao,
+  standInArgs,
+  startNormalAgents,
+  writeSwayConfig,
+} from "../smoke/home.mjs";
 import { makeRoot, newRun } from "../smoke/iso.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -51,6 +61,53 @@ test("prepareHome copies the built mods and writes the scratch layout, never tou
   const written = JSON.parse(fs.readFileSync(path.join(app, "layouts/cao.json"), "utf8"));
   assert.deepEqual(written, scratchLayout(JSON.parse(layoutBefore), 45123));
   assert.equal(fs.readFileSync(path.join(repo, "layouts/cao.json"), "utf8"), layoutBefore);
+});
+
+test("prepareHome also writes layout tree with caoPort pointed at the fake server, and an empty .zshrc in the scratch home", () => {
+  const root = scratch();
+  const treeBefore = fs.readFileSync(path.join(repo, "layouts/tree.json"), "utf8");
+  prepareHome(root, 45123, { repo });
+  const written = JSON.parse(fs.readFileSync(path.join(root, "app/layouts/tree.json"), "utf8"));
+  assert.deepEqual(written, scratchLayout(JSON.parse(treeBefore), 45123));
+  assert.ok(ports(written).length >= 4, "tree-side and the three CAO blocks");
+  assert.ok(ports(written).every((p) => p === 45123));
+  assert.equal(fs.readFileSync(path.join(root, "home/.zshrc"), "utf8"), "", "zsh's new-user menu never stops a stand-in");
+  assert.equal(fs.readFileSync(path.join(repo, "layouts/tree.json"), "utf8"), treeBefore);
+});
+
+test("a normal stand-in agent is a new Herdr space running sh that reports its state by OSC 7501, then sleeps", () => {
+  const args = normalStandInArgs("tree-a", "working");
+  assert.deepEqual(args.slice(0, 2), ["do", "space.new"]);
+  const spec = JSON.parse(args[2]);
+  assert.deepEqual(Object.keys(spec).sort(), ["argv", "focus", "name"]);
+  assert.equal(spec.name, "tree-a");
+  assert.equal(spec.focus, false);
+  assert.deepEqual(spec.argv.slice(0, 2), ["sh", "-c"]);
+  assert.match(spec.argv[2], /printf '\\033\]7501;state=%s:app=stand-in\\007' "\$1"/);
+  assert.match(spec.argv[2], /sleep 3600$/);
+  assert.deepEqual(spec.argv.slice(3), ["stand-in", "working"]);
+  assert.throws(() => normalStandInArgs("a b", "idle"), /name/);
+  assert.throws(() => normalStandInArgs("tree-a", "idle;rm"), /state/);
+  assert.equal(NORMAL_STAND_INS.length, 2);
+});
+
+test("startNormalAgents starts each stand-in in its own space and returns their terminal addresses; a failure stops it", () => {
+  const run = { ...newRun(scratch()), gatePassed: true };
+  const calls = [];
+  const ok = (r, cmd, args) => {
+    calls.push([cmd, ...args]);
+    return { status: 0, stdout: JSON.stringify({ space: "s", tab: "b", terminal: `t${calls.length}` }) };
+  };
+  assert.deepEqual(startNormalAgents(run, { runIsoFn: ok }), ["t1", "t2"]);
+  assert.deepEqual(
+    calls,
+    NORMAL_STAND_INS.map(([name, state]) => ["herdr-app", ...normalStandInArgs(name, state)]),
+  );
+  assert.throws(
+    () => startNormalAgents(run, { runIsoFn: () => ({ status: 1, stdout: '{"error":"no core"}', stderr: "" }) }),
+    /stand-in tree-a.*no core/,
+  );
+  assert.throws(() => startNormalAgents(run, { runIsoFn: () => ({ status: 0, stdout: "{}" }) }), /no terminal/);
 });
 
 test("prepareHome fails with a clear reason when the mods are not built", () => {

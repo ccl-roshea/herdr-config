@@ -2,7 +2,18 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { AT, CASES, downProblems, findWindow, readShared, runCases, sessionsProblems, statusProblems } from "../smoke/cases.mjs";
+import {
+  AT,
+  CASES,
+  downProblems,
+  findWindow,
+  readShared,
+  runCases,
+  sessionsProblems,
+  statusProblems,
+  treeProblems,
+} from "../smoke/cases.mjs";
+import { normalStandInArgs } from "../smoke/home.mjs";
 import { makeRoot, newRun } from "../smoke/iso.mjs";
 
 const made = [];
@@ -43,11 +54,33 @@ test("readShared reads the scratch shared.json and tolerates a missing or half-w
   assert.deepEqual(readShared(root), { layout: "cao" });
 });
 
-test("the cases run C1, C2, C5 to C9 on cao with the server up, then C3 (down), then C4", () => {
+test("the cases run C1, C2, C5 to C9 on cao with the server up, then T1 (tree, server still up), then C3 (down), then C4", () => {
   assert.deepEqual(
     CASES.map((c) => c.id),
-    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "C3", "C4"],
+    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "C3", "C4"],
   );
+});
+
+const agentLine = (address) => ({
+  key: `agent:${address}`,
+  kind: "agent",
+  parts: ["x"],
+  depth: 0,
+  mark: "ring",
+  target: { address, hasPane: true },
+});
+
+test("T1's check: one tree-side agent line per started agent, and no tree.error", () => {
+  const shared = { "tree-side.lines": [agentLine("t3"), agentLine("t4")] };
+  assert.deepEqual(treeProblems(shared, ["t3", "t4"], null), []);
+  assert.deepEqual(treeProblems({ "tree-side.lines": [agentLine("t3")] }, ["t3", "t4"], null), [
+    "tree-side.lines has no agent line for t4",
+  ]);
+  assert.deepEqual(treeProblems({}, ["t3"], null), ["tree-side.lines has no agent line for t3"]);
+  assert.deepEqual(treeProblems(shared, ["t3", "t4"], "bad block"), ["layouts/tree.error: bad block"]);
+  assert.deepEqual(treeProblems({ "tree-side.lines": [{ ...agentLine("t3"), kind: "heading" }] }, ["t3"], null), [
+    "tree-side.lines has no agent line for t3",
+  ]);
 });
 
 const tree = (app) => ({
@@ -87,6 +120,10 @@ function world(opts = {}) {
     colors: { "cao-alpha": "a", "cao-beta": "b" },
   };
   const fake = { downed: false, requests: [], launched: [], down: async () => (fake.downed = true) };
+  // the stand-ins space.new started; tree-side lists them while layout tree is shown (opts.treeDrops: all but the last)
+  const started = [];
+  const treeLines = () =>
+    (opts.treeDrops ? started.slice(0, -1) : started).map((a) => ({ kind: "agent", target: { address: a, hasPane: true } }));
   const write = () =>
     fs.writeFileSync(
       path.join(root, "app/shared.json"),
@@ -94,8 +131,13 @@ function world(opts = {}) {
         "caowin.colors": ui.colors,
         "caowin.cao": { auth: false, unreachable: fake.downed },
         "caowin.dialog": ui.until ? { name: "d", until: ui.until } : null,
+        ...(ui.layout === "tree" ? { "tree-side.lines": treeLines() } : {}),
       }),
     );
+  if (opts.treeError) {
+    fs.mkdirSync(path.join(root, "app/layouts"), { recursive: true });
+    fs.writeFileSync(path.join(root, "app/layouts/tree.error"), "block agents: unknown mod");
+  }
   const overlays = () => [...(ui.welcome ? ["frame-welcome"] : []), ...(ui.form || ui.help ? ["cao-window-panel"] : [])];
   const leaseLive = () => ui.until > clock;
   const closeProperly = () => ((ui.form = null), (ui.help = false), (ui.until = 0));
@@ -155,7 +197,10 @@ function world(opts = {}) {
   const runIsoFn = (r, cmd, args) => {
     calls.push([cmd, ...args]);
     let out = { status: 0, stdout: "{}" };
-    if (cmd === "herdr-app" && args[0] === "do") {
+    if (cmd === "herdr-app" && args[0] === "do" && args[1] === "space.new") {
+      started.push(`t${10 + started.length}`);
+      out = { status: 0, stdout: JSON.stringify({ space: "s", tab: "b", terminal: started.at(-1) }) };
+    } else if (cmd === "herdr-app" && args[0] === "do") {
       ui.layout = args.at(-1);
       if (!opts.swapKeeps) Object.assign(ui, { form: null, help: false }); // a layout switch closes windows; the lease stays
     }
@@ -201,7 +246,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   const results = await runCases(w.run, w.options);
   assert.deepEqual(
     results.map((r) => [r.id, r.status, r.problems.join("; ")]),
-    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "C3", "C4"].map((id) => [id, "ok", ""]),
+    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "C3", "C4"].map((id) => [id, "ok", ""]),
   );
   assert.deepEqual(w.moves[0], AT.welcomeClose);
   const firstDo = w.calls.findIndex((c) => c[1] === "do");
@@ -223,9 +268,18 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   assert.ok(wtypes.length >= 6);
   for (const c of wtypes) assert.deepEqual(c.slice(1, 3), ["-s", "400"], c.join(" "));
   assert.deepEqual(
-    w.calls.filter((c) => c[1] === "do").map((c) => c.at(-1)),
-    ["cao", "main", "cao", "main"],
+    w.calls.filter((c) => c[1] === "do" && c[2] === "layout.switch").map((c) => c.at(-1)),
+    ["cao", "main", "cao", "tree", "cao", "main"],
   );
+  // T1 started the two normal stand-ins before it showed tree, and screenshot tree before it switched back
+  assert.deepEqual(
+    w.calls.filter((c) => c[2] === "space.new"),
+    [
+      ["herdr-app", ...normalStandInArgs("tree-a", "working")],
+      ["herdr-app", ...normalStandInArgs("tree-b", "idle")],
+    ],
+  );
+  assert.ok(fs.existsSync(path.join(w.options.shotDir, "T1-tree.png")));
   const r = byId(results);
   assert.deepEqual(r.C8.notes, ["C8: a swap to main with an edited form open closed the form (its typed text is lost)"]);
   assert.deepEqual(r.C9.notes, ["C9: Esc closed the bar help"]);
@@ -305,7 +359,23 @@ test("a case whose state never comes is a FAIL with its reason after the poll ti
   assert.equal(c2.status, "fail");
   assert.match(c2.problems.join(), /cao-beta/);
   assert.ok(w.lines.includes("FAIL C2 CAO sessions appear"));
-  assert.equal(results.length, 9);
+  assert.equal(results.length, 10);
+});
+
+test("a tree that lists fewer agents than were started fails T1, naming the missing one; C3 and C4 still run", async () => {
+  const w = world({ treeDrops: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.equal(r.T1.status, "fail");
+  assert.deepEqual(r.T1.problems, ["tree-side.lines has no agent line for t11"]);
+  assert.equal(r.C3.status, "ok");
+  assert.equal(r.C4.status, "ok");
+  assert.ok(w.lines.includes("FAIL T1 tree shows every agent"));
+});
+
+test("a tree.error from Herdr fails T1 with its text", async () => {
+  const w = world({ treeError: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.ok(r.T1.problems.includes("layouts/tree.error: block agents: unknown mod"), r.T1.problems.join("; "));
 });
 
 test("a herdr-app status that fails is a case failure, not a crash", async () => {

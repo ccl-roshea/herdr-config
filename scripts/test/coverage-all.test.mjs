@@ -18,6 +18,14 @@ test("every new-code module loads without running a command-line entry point", a
   for (const f of files) await import(pathToFileURL(path.join(repo, f)).href);
 });
 
+test("a non-ported lib/*.js is new code (lint and coverage reach it); ported lib files and lib tests are not", () => {
+  const files = newCodeFiles(repo, ported);
+  assert.ok(files.includes("lib/tree.js"), files.join(", "));
+  assert.ok(!files.includes("lib/logic.js"), "ported");
+  assert.ok(!files.some((f) => f.startsWith("lib/") && !f.endsWith(".js")), "only lib/*.js");
+  assert.ok(newCodeFiles(repo, ported, { withTests: false }).includes("lib/tree.js"), "measured by the coverage run");
+});
+
 test("the coverage check uses only flags every supported Node accepts", () => {
   const src = CHECKS.find((c) => c.name === "unit tests and coverage").run.toString();
   assert.doesNotMatch(src, /--test-coverage-include-all/);

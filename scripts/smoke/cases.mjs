@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { runIso } from "./iso.mjs";
-import { standInArgs } from "./home.mjs";
+import { standInArgs, startNormalAgents } from "./home.mjs";
 
 const POLL_MS = 15_000;
 const DOWN_POLL_MS = 75_000; // the side mod probes /health once a minute (mods/cao-window-side HEALTH_MS = 60 s), plus a margin
@@ -44,6 +44,23 @@ export function sessionsProblems(shared, names) {
   const out = names.filter((n) => !(n in colors)).map((n) => `caowin.colors has no ${n}`);
   if (shared["caowin.cao"]?.unreachable === true) out.push("caowin.cao.unreachable is true");
   return out;
+}
+
+// T1: tree-side lists one agent line per started agent; errorText is layouts/tree.error's text, or null.
+export function treeProblems(shared, addresses, errorText) {
+  if (errorText !== null) return [`layouts/tree.error: ${errorText}`];
+  const lines = Array.isArray(shared["tree-side.lines"]) ? shared["tree-side.lines"] : [];
+  const shown = new Set(lines.filter((l) => l?.kind === "agent").map((l) => l.target?.address));
+  return addresses.filter((a) => !shown.has(a)).map((a) => `tree-side.lines has no agent line for ${a}`);
+}
+
+// Herdr writes why a layout file was refused to <name>.error beside it.
+function readTreeError(root) {
+  try {
+    return fs.readFileSync(path.join(root, "app", "layouts", "tree.error"), "utf8").trim();
+  } catch {
+    return null;
+  }
 }
 
 export const downProblems = (shared) => (shared["caowin.cao"]?.unreachable === true ? [] : ["caowin.cao.unreachable is not true"]);
@@ -279,6 +296,20 @@ async function c9(ctx, notes) {
   return [];
 }
 
+// T1: two normal stand-in agents in scratch spaces, layout tree shown, then back to cao so C3 starts where it did.
+async function t1(ctx) {
+  const agents = startNormalAgents(ctx.run, { runIsoFn: ctx.runIsoFn });
+  layoutSwitch(ctx, "tree");
+  const problems = await poll(
+    () => [...statusCheck("tree")(ctx), ...treeProblems(readShared(ctx.run.root), agents, readTreeError(ctx.run.root))],
+    ctx.sleep,
+  );
+  const tree = shot(ctx, "T1-tree");
+  layoutSwitch(ctx, "cao");
+  await ctx.sleep(SETTLE_MS);
+  return [...problems, ...(tree.problem ? [tree.problem] : []), ...statusCheck("cao")(ctx)];
+}
+
 const poller = (check) => (ctx) => poll(() => check(ctx), ctx.sleep);
 
 export const CASES = [
@@ -293,6 +324,7 @@ export const CASES = [
   { id: "C7", title: "Launch reaches the server and the list", run: c7 },
   { id: "C8", title: "a swap with a form open", run: c8 },
   { id: "C9", title: "the bar help opens", run: c9 },
+  { id: "T1", title: "tree shows every agent", run: t1 },
   {
     id: "C3",
     title: "server down shown",
