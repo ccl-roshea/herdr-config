@@ -6,7 +6,7 @@
 // It publishes its lines to shared "tree-side.lines" (a read-only probe for the smoke test), only when they change.
 // The git lookups run async in cx.spawn through exec("git", ...) with three fixed read-only commands (lib/tree.js),
 // at most 4 at once, cached per machine|folder; render never awaits one and starts none while checking().
-// A Herdr timer redraws every REFRESH_MS (30 s) while the window is not known to be hidden, so the re-lookup runs even
+// A Herdr timer redraws every REFRESH_MS (15 s) while the window is not known to be hidden, so the re-lookup runs even
 // when no agent pushes; it is never started while checking().
 // It never runs hc or fetch, writes a file, or writes a caowin.* key. Its props (machine, caoPort) are for U5.
 import { View, div } from "gpui-kit";
