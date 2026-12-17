@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { runIso } from "./iso.mjs";
-import { standInArgs, startNormalAgents } from "./home.mjs";
+import { makeScratchRepo, standInArgs, startNormalAgents } from "./home.mjs";
 
 const POLL_MS = 15_000;
 const DOWN_POLL_MS = 75_000; // the side mod probes /health once a minute (mods/cao-window-side HEALTH_MS = 60 s), plus a margin
@@ -52,6 +52,25 @@ export function treeProblems(shared, addresses, errorText) {
   const lines = Array.isArray(shared["tree-side.lines"]) ? shared["tree-side.lines"] : [];
   const shown = new Set(lines.filter((l) => l?.kind === "agent").map((l) => l.target?.address));
   return addresses.filter((a) => !shown.has(a)).map((a) => `tree-side.lines has no agent line for ${a}`);
+}
+
+// T2: in tree-side's lines, a depth-0 heading `repo` whose block holds a depth-1 heading per worktree, each with
+// exactly one depth-2 agent line under it.
+export function repoProblems(lines, { repo, worktrees }) {
+  const list = Array.isArray(lines) ? lines : [];
+  const at = list.findIndex((l) => l?.kind === "heading" && l.depth === 0 && l.parts?.[0] === repo);
+  if (at === -1) return [`tree-side.lines has no repository heading ${repo}`];
+  const until = (from, rows, depth) => {
+    const i = rows.findIndex((l, k) => k > from && l?.depth <= depth);
+    return i === -1 ? rows.length : i;
+  };
+  const block = list.slice(at, until(at, list, 0));
+  return worktrees.flatMap((wt) => {
+    const i = block.findIndex((l) => l?.kind === "heading" && l.depth === 1 && l.parts?.[0] === wt);
+    if (i === -1) return [`repository ${repo} has no worktree heading ${wt}`];
+    const n = block.slice(i + 1, until(i, block, 1)).filter((l) => l?.kind === "agent" && l.depth === 2).length;
+    return n === 1 ? [] : [`worktree ${wt} has ${n} agent lines, wanted 1`];
+  });
 }
 
 // Herdr writes why a layout file was refused to <name>.error beside it.
@@ -310,6 +329,27 @@ async function t1(ctx) {
   return [...problems, ...(tree.problem ? [tree.problem] : []), ...statusCheck("cao")(ctx)];
 }
 
+// T2: a scratch repository with one linked worktree, one stand-in in each, tree shown until tree-side groups them under
+// r > main and r > feat-x (the git lookups are async), then back to cao.
+async function t2(ctx) {
+  const { main, worktree } = makeScratchRepo(ctx.run.root, { runGit: ctx.runGit });
+  const list = [
+    ["r-main", "idle", main],
+    ["r-feat", "working", worktree],
+  ];
+  startNormalAgents(ctx.run, { runIsoFn: ctx.runIsoFn, list });
+  layoutSwitch(ctx, "tree");
+  const want = { repo: "r", worktrees: ["main", "feat-x"] };
+  const problems = await poll(
+    () => [...statusCheck("tree")(ctx), ...repoProblems(readShared(ctx.run.root)["tree-side.lines"], want)],
+    ctx.sleep,
+  );
+  const tree = shot(ctx, "T2-tree");
+  layoutSwitch(ctx, "cao");
+  await ctx.sleep(SETTLE_MS);
+  return [...problems, ...(tree.problem ? [tree.problem] : []), ...statusCheck("cao")(ctx)];
+}
+
 const poller = (check) => (ctx) => poll(() => check(ctx), ctx.sleep);
 
 export const CASES = [
@@ -325,6 +365,7 @@ export const CASES = [
   { id: "C8", title: "a swap with a form open", run: c8 },
   { id: "C9", title: "the bar help opens", run: c9 },
   { id: "T1", title: "tree shows every agent", run: t1 },
+  { id: "T2", title: "tree groups by repository and worktree", run: t2 },
   {
     id: "C3",
     title: "server down shown",
@@ -359,10 +400,10 @@ function windowRect(ctx) {
 
 export async function runCases(
   run,
-  { runIsoFn = runIso, fake, names, profile, pointer, shotDir, log = console.log, sleep = realSleep, now = Date.now },
+  { runIsoFn = runIso, runGit, fake, names, profile, pointer, shotDir, log = console.log, sleep = realSleep, now = Date.now },
 ) {
   fs.mkdirSync(shotDir, { recursive: true });
-  const ctx = { run, runIsoFn, fake, names, profile, pointer, shotDir, log, sleep, now };
+  const ctx = { run, runIsoFn, runGit, fake, names, profile, pointer, shotDir, log, sleep, now };
   Object.assign(ctx, windowRect(ctx));
   await dismissWelcome(ctx);
   const results = [];

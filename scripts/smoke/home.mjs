@@ -1,12 +1,16 @@
 // The scratch Herdr home (BR3.1, BR3.2): the built mods and layouts `cao` and `tree` with only caoPort pointed at the
 // fake server, the headless sway config, then, in the scratch core, the CAO machine and labelled stand-in terminals for
-// the fixture CAO sessions, and (for case T1) normal stand-in agents in scratch spaces.
+// the fixture CAO sessions, normal stand-in agents in scratch spaces (cases T1, T2), and (for T2) a scratch git
+// repository with one linked worktree under the run's root.
 // hc flags from `hc machine add --help` (--via, --name, --session) and `hc run --help` (--bg, --no-parent, --on,
 // --label); the labels are the ones the mods read (cao.session, cao.terminal_id).
+// git runs with argument arrays in the scratch env only (no system or operator config), never through runIso: it never
+// talks to the compositor or a core.
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { runIso } from "./iso.mjs";
+import { isoEnv, runIso } from "./iso.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const MACHINE = "cao-local";
@@ -73,10 +77,39 @@ export const NORMAL_STAND_INS = [
 const STATES = new Set(["working", "blocked", "idle", "done"]);
 const REPORT = "printf '\\033]7501;state=%s:app=stand-in\\007' \"$1\"; exec sleep 3600";
 
-export function normalStandInArgs(name, state) {
+// folder (optional, absolute): the space starts there (space.new's folder).
+export function normalStandInArgs(name, state, folder) {
   if (!NAME.test(name)) throw new Error(`normal stand-in: bad space name ${name}`);
   if (!STATES.has(state)) throw new Error(`normal stand-in: bad state ${state}`);
-  return ["do", "space.new", JSON.stringify({ name, argv: ["sh", "-c", REPORT, "stand-in", state], focus: false })];
+  if (folder !== undefined && !(typeof folder === "string" && path.isAbsolute(folder)))
+    throw new Error(`normal stand-in: folder ${folder} is not an absolute path`);
+  const spec = { name, ...(folder ? { folder } : {}), argv: ["sh", "-c", REPORT, "stand-in", state], focus: false };
+  return ["do", "space.new", JSON.stringify(spec)];
+}
+
+// T2's scratch repository: <root>/repos/r on main with one empty commit, and worktree <root>/repos/r-feat-x on feat-x.
+const GIT_ID = { name: "smoke test", email: "smoke@test.invalid" };
+// The smoke modules' one git spawner (allowed for this file by scripts/test/smoke-guard.test.mjs).
+const runScratchGit = (args, opts) => spawnSync("git", args, { ...opts, encoding: "utf8", timeout: 30_000 });
+
+export function makeScratchRepo(root, { runGit = runScratchGit } = {}) {
+  const env = {
+    ...isoEnv(root), // refuses a root that is not a short scratch root, before any git runs
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: GIT_ID.name,
+    GIT_AUTHOR_EMAIL: GIT_ID.email,
+    GIT_COMMITTER_NAME: GIT_ID.name,
+    GIT_COMMITTER_EMAIL: GIT_ID.email,
+  };
+  const main = path.join(root, "repos", "r");
+  const worktree = path.join(root, "repos", "r-feat-x");
+  for (const [args, cwd] of [
+    [["init", "-b", "main", main], root],
+    [["commit", "--allow-empty", "-m", "init"], main],
+    [["worktree", "add", "-b", "feat-x", worktree], main],
+  ])
+    must(runGit(args, { cwd, env }), `git ${args[0]}`);
+  return { main, worktree };
 }
 
 const must = (r, what) => {
@@ -90,10 +123,11 @@ export function setupCao(run, sessions, { runIsoFn = runIso } = {}) {
     must(runIsoFn(run, "hc", standInArgs(t.session_name, t.id)), `stand-in ${t.session_name}/${t.id}`);
 }
 
-// Starts NORMAL_STAND_INS in the scratch window; returns their terminal addresses (`herdr-app do` prints what it made).
-export function startNormalAgents(run, { runIsoFn = runIso } = {}) {
-  return NORMAL_STAND_INS.map(([name, state]) => {
-    const r = runIsoFn(run, "herdr-app", normalStandInArgs(name, state));
+// Starts the stand-ins in list ([name, state, folder?]; NORMAL_STAND_INS by default) in the scratch window; returns
+// their terminal addresses (`herdr-app do` prints what it made).
+export function startNormalAgents(run, { runIsoFn = runIso, list = NORMAL_STAND_INS } = {}) {
+  return list.map(([name, state, folder]) => {
+    const r = runIsoFn(run, "herdr-app", normalStandInArgs(name, state, folder));
     must(r, `stand-in ${name}`);
     let made;
     try {

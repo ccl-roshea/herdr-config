@@ -13,10 +13,20 @@ test("the allowed spawners are runIso and the two operator reads, nothing else",
   assert.deepEqual(SPAWN_ALLOWED, ["runIso", "readOperatorCore", "readOperatorHome"]);
 });
 
-test("every scripts/smoke/*.mjs passes the guard", () => {
+// home.mjs alone also has runScratchGit: git for case T2's scratch repository, kept out of runIso (it talks to no
+// compositor or core), in the scratch env.
+const EXTRA = { "home.mjs": ["runScratchGit"] };
+
+test("every scripts/smoke/*.mjs passes the guard (home.mjs with its one git spawner runScratchGit)", () => {
   const files = fs.readdirSync(smokeDir).filter((f) => f.endsWith(".mjs"));
   assert.ok(files.includes("iso.mjs"), files.join(", "));
-  for (const f of files) assert.deepEqual(guardProblems(fs.readFileSync(path.join(smokeDir, f), "utf8"), f), [], f);
+  for (const f of files)
+    assert.deepEqual(guardProblems(fs.readFileSync(path.join(smokeDir, f), "utf8"), f, [...SPAWN_ALLOWED, ...(EXTRA[f] ?? [])]), [], f);
+  assert.match(
+    guardProblems(fs.readFileSync(path.join(smokeDir, "home.mjs"), "utf8"), "home.mjs").join(),
+    /line \d+: spawnSync outside runIso/,
+    "without its extra spawner home.mjs fails: the git spawn is the only one",
+  );
 });
 
 test("scripts/window.mjs passes the guard, its one spawner runWindow; the same forbidden names fail there", () => {
