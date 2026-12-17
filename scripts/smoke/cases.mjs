@@ -28,6 +28,12 @@ export const AT = {
   close: [1437, 897],
   discard: [1432, 897],
   keep: [1344, 897],
+  // layout tree (U4): the y where tree-side's list starts (below its 30 px "Agents" header, above the list's 6 px
+  // padding), measured from T1-tree.png (2026-12-17: block border y 415-416, "Agents" glyphs 427-437 centred in a
+  // 417-447 header, first heading row 453-475); x inside the Agents block; the block's visible bottom (above the footer).
+  treeListTop: 447,
+  treeRowX: 60,
+  treeListBottom: 960,
 };
 // The status bar's "?" ends the bar at the window's bottom-right corner.
 const barHelp = (rect) => [rect.width - 19, rect.height - 14];
@@ -99,6 +105,46 @@ export function folderProblems(lines, { parent, children }) {
   for (const l of block.filter((x) => x?.depth === d + 1 && !(x.kind === "heading" && children.includes(x.parts?.[0]))))
     out.push(`folder ${parent} has an extra line ${l.kind === "agent" ? l.target?.address : l.parts?.[0]} at depth ${d + 1}`);
   return out;
+}
+
+// T4: where tree-side draws the row of key, from its fixed heights (heading and empty 22, agent 26) and the list's
+// padding 6: top + 6 + the rows above + half its own. A key not shown, or a row below maxY (scrolled out), is an error.
+const TREE_LIST_PAD = 6;
+const rowHeight = (l) => (l?.kind === "agent" ? 26 : 22);
+export function treeRowPoint(lines, key, { top, x, maxY }) {
+  const list = Array.isArray(lines) ? lines : [];
+  const i = list.findIndex((l) => l?.key === key);
+  if (i === -1) return { kind: "error", reason: `tree-side.lines has no line ${key}` };
+  const y = top + TREE_LIST_PAD + list.slice(0, i).reduce((s, l) => s + rowHeight(l), 0) + rowHeight(list[i]) / 2;
+  if (y > maxY) return { kind: "error", reason: `row ${key} at y ${y} is below ${maxY}, the Agents list's visible bottom` };
+  return { kind: "point", point: [x, y] };
+}
+
+// T4: agent first above agent second in tree-side.lines, and before it in tree-side.order (what Herdr's keys follow).
+export function orderProblems(lines, order, { first, second }) {
+  const list = Array.isArray(lines) ? lines : [];
+  const at = (a) => list.findIndex((l) => l?.kind === "agent" && l.target?.address === a);
+  const out = [first, second].filter((a) => at(a) === -1).map((a) => `tree-side.lines has no agent line for ${a}`);
+  if (!out.length && at(first) > at(second)) out.push(`tree-side.lines has ${first} after ${second}`);
+  if (!Array.isArray(order)) return [...out, "tree-side.order is not a list"];
+  const missing = [first, second].filter((a) => !order.includes(a)).map((a) => `tree-side.order has no ${a}`);
+  if (!missing.length && order.indexOf(first) > order.indexOf(second)) missing.push(`tree-side.order has ${first} after ${second}`);
+  return [...out, ...missing];
+}
+
+// T4: heading key marked folded (nothing deeper right under it) or open (a deeper line right under it).
+export function foldProblems(lines, key, folded) {
+  const list = Array.isArray(lines) ? lines : [];
+  const i = list.findIndex((l) => l?.kind === "heading" && l.key === key);
+  if (i === -1) return [`tree-side.lines has no heading ${key}`];
+  const h = list[i];
+  if ((h.folded === true) !== folded)
+    return [`heading ${key} is ${h.folded === true ? "folded" : "open"}, wanted ${folded ? "folded" : "open"}`];
+  const next = list[i + 1];
+  const under = next !== undefined && next.depth > h.depth;
+  if (folded && under) return [`folded heading ${key} still shows ${next.kind === "agent" ? next.target?.address : next.parts?.[0]}`];
+  if (!folded && !under) return [`open heading ${key} shows nothing under it`];
+  return [];
 }
 
 // Herdr writes why a layout file was refused to <name>.error beside it.
@@ -401,6 +447,69 @@ async function t3(ctx) {
   return [...problems, ...(tree.problem ? [tree.problem] : []), ...statusCheck("cao")(ctx)];
 }
 
+// T4: scratch folder keys under the run's root, k-idle started before k-blocked; tree shown until k-blocked sorts above
+// k-idle in the lines and in the order sent to Herdr; then a click on the keys heading (at its computed row) folds it,
+// with both agents still in the order (Q88 A), and a second click unfolds it. Every outcome leaves keys open, if a
+// click can, and switches back to cao.
+const treeProbe = (ctx) => {
+  const s = readShared(ctx.run.root);
+  return { lines: s["tree-side.lines"], order: s["tree-side.order"] };
+};
+const treeGeometry = () => ({ top: AT.treeListTop, x: AT.treeRowX, maxY: AT.treeListBottom });
+
+async function clickFold(ctx, key, folded) {
+  const row = treeRowPoint(treeProbe(ctx).lines, key, treeGeometry());
+  if (row.kind === "error") return [row.reason];
+  await click(ctx, row.point);
+  const problems = await poll(() => foldProblems(treeProbe(ctx).lines, key, folded), ctx.sleep);
+  return problems.length ? [...problems, `clicked (${row.point[0]}, ${row.point[1]})`] : [];
+}
+
+async function t4Steps(ctx, key, want) {
+  const order = await poll(() => {
+    const p = treeProbe(ctx);
+    return [...statusCheck("tree")(ctx), ...orderProblems(p.lines, p.order, want)];
+  }, ctx.sleep);
+  if (order.length) return order;
+  const fold = await clickFold(ctx, key, true);
+  if (fold.length) return fold;
+  const kept = [want.first, want.second].filter((a) => !(treeProbe(ctx).order ?? []).includes(a));
+  const shut = shot(ctx, "T4-folded");
+  const unfold = await clickFold(ctx, key, false);
+  return [
+    ...kept.map((a) => `tree-side.order lost ${a} while keys was folded (Q88 A)`),
+    ...unfold,
+    ...(shut.problem ? [shut.problem] : []),
+  ];
+}
+
+async function t4(ctx) {
+  const made = makeScratchFolders(ctx.run.root, ["keys"]);
+  if (made.kind !== "folders") return [made.reason];
+  const [dir] = made.paths;
+  const list = [
+    ["k-idle", "idle", dir],
+    ["k-blocked", "blocked", dir],
+  ];
+  const [idle, blocked] = startNormalAgents(ctx.run, { runIsoFn: ctx.runIsoFn, list });
+  const key = `dir:|${dir}`;
+  layoutSwitch(ctx, "tree");
+  let problems;
+  try {
+    problems = await t4Steps(ctx, key, { first: blocked, second: idle });
+  } catch (e) {
+    problems = [e.message];
+  }
+  try {
+    if (foldProblems(treeProbe(ctx).lines, key, true).length === 0) await clickFold(ctx, key, false);
+  } catch (e) {
+    problems.push(`keys left folded: ${e.message}`);
+  }
+  layoutSwitch(ctx, "cao");
+  await ctx.sleep(SETTLE_MS);
+  return [...problems, ...statusCheck("cao")(ctx)];
+}
+
 const poller = (check) => (ctx) => poll(() => check(ctx), ctx.sleep);
 
 export const CASES = [
@@ -418,6 +527,7 @@ export const CASES = [
   { id: "T1", title: "tree shows every agent", run: t1 },
   { id: "T2", title: "tree groups by repository and worktree", run: t2 },
   { id: "T3", title: "tree groups folders not in git", run: t3 },
+  { id: "T4", title: "tree keeps its order and folds", run: t4 },
   {
     id: "C3",
     title: "server down shown",

@@ -8,12 +8,15 @@ import {
   downProblems,
   findWindow,
   folderProblems,
+  foldProblems,
+  orderProblems,
   readShared,
   repoProblems,
   runCases,
   sessionsProblems,
   statusProblems,
   treeProblems,
+  treeRowPoint,
 } from "../smoke/cases.mjs";
 import { normalStandInArgs } from "../smoke/home.mjs";
 import { makeRoot, newRun } from "../smoke/iso.mjs";
@@ -56,11 +59,72 @@ test("readShared reads the scratch shared.json and tolerates a missing or half-w
   assert.deepEqual(readShared(root), { layout: "cao" });
 });
 
-test("the cases run C1, C2, C5 to C9 on cao with the server up, then T1 to T3 (tree, server still up), then C3 (down), then C4", () => {
+test("the cases run C1, C2, C5 to C9 on cao with the server up, then T1 to T4 (tree, server still up), then C3 (down), then C4", () => {
   assert.deepEqual(
     CASES.map((c) => c.id),
-    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "C3", "C4"],
+    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "T4", "C3", "C4"],
   );
+});
+
+// U4 (NFR4.2): where a tree row is, from the fixed row heights (heading 22, agent 26) and the list's padding 6.
+const GEO = { top: 450, x: 60, maxY: 960 };
+
+test("treeRowPoint: top + 6 + the heights of the lines above + half the row's own height, at x", () => {
+  const lines = [{ ...hd("r", 0), key: "repo:r" }, ag("t1", 1), { ...hd("keys", 0), key: "dir:|/k" }, ag("t2", 1)];
+  assert.deepEqual(treeRowPoint(lines, "repo:r", GEO), { kind: "point", point: [60, 450 + 6 + 11] });
+  assert.deepEqual(treeRowPoint(lines, "dir:|/k", GEO), { kind: "point", point: [60, 450 + 6 + 22 + 26 + 11] });
+  assert.deepEqual(treeRowPoint(lines, "agent:t2", GEO), { kind: "point", point: [60, 450 + 6 + 22 + 26 + 22 + 13] });
+});
+
+test("treeRowPoint: a key not in the lines, or a row below the list's visible bottom, is an error outcome naming it", () => {
+  const lines = Array.from({ length: 40 }, (_, i) => ({ ...hd(`h${i}`, 0), key: `k${i}` }));
+  assert.equal(treeRowPoint(lines, "k39", GEO).kind, "error");
+  assert.match(treeRowPoint(lines, "k39", GEO).reason, /k39.*below 960/);
+  assert.match(treeRowPoint(lines, "nope", GEO).reason, /no line nope/);
+  assert.equal(treeRowPoint(undefined, "k1", GEO).kind, "error");
+});
+
+// T4: k-blocked (t17) above k-idle (t16) in the lines and in the order sent to Herdr.
+const keysLines = () => [{ ...hd("keys", 1), key: "dir:|/r/keys" }, ag("t17", 2), ag("t16", 2)];
+const ORDER = { first: "t17", second: "t16" };
+
+test("T4's order check: first above second in tree-side.lines and in tree-side.order", () => {
+  const KEYS = keysLines();
+  assert.deepEqual(orderProblems(KEYS, ["t9", "t17", "t16"], ORDER), []);
+});
+
+test("T4's order check: wrong order, a missing line, or a missing or bad tree-side.order fails, naming it", () => {
+  const KEYS = keysLines();
+  assert.deepEqual(orderProblems([KEYS[0], KEYS[2], KEYS[1]], ["t16", "t17"], ORDER), [
+    "tree-side.lines has t17 after t16",
+    "tree-side.order has t17 after t16",
+  ]);
+  assert.deepEqual(orderProblems([KEYS[0], KEYS[1]], ["t17"], ORDER), [
+    "tree-side.lines has no agent line for t16",
+    "tree-side.order has no t16",
+  ]);
+  assert.deepEqual(orderProblems(undefined, undefined, ORDER), [
+    "tree-side.lines has no agent line for t17",
+    "tree-side.lines has no agent line for t16",
+    "tree-side.order is not a list",
+  ]);
+});
+
+test("T4's fold check: the heading folded with nothing under it, or open with its lines under it", () => {
+  const KEYS = keysLines();
+  const shut = [{ ...KEYS[0], folded: true }, hd("notes", 1)];
+  const open = [{ ...KEYS[0], folded: false }, ...KEYS.slice(1)];
+  assert.deepEqual(foldProblems(shut, "dir:|/r/keys", true), []);
+  assert.deepEqual(foldProblems(open, "dir:|/r/keys", false), []);
+  assert.deepEqual(foldProblems(open, "dir:|/r/keys", true), ["heading dir:|/r/keys is open, wanted folded"]);
+  assert.deepEqual(foldProblems(shut, "dir:|/r/keys", false), ["heading dir:|/r/keys is folded, wanted open"]);
+  assert.deepEqual(foldProblems([{ ...KEYS[0], folded: true }, ag("t17", 2)], "dir:|/r/keys", true), [
+    "folded heading dir:|/r/keys still shows t17",
+  ]);
+  assert.deepEqual(foldProblems([{ ...KEYS[0], folded: false }], "dir:|/r/keys", false), [
+    "open heading dir:|/r/keys shows nothing under it",
+  ]);
+  assert.deepEqual(foldProblems(undefined, "dir:|/r/keys", true), ["tree-side.lines has no heading dir:|/r/keys"]);
 });
 
 // T3's lines: notes at any depth, with exactly headings a and b one level down, one agent line under each.
@@ -191,6 +255,7 @@ function world(opts = {}) {
     until: 0,
     focus: null,
     colors: { "cao-alpha": "a", "cao-beta": "b" },
+    keysFolded: false,
   };
   const fake = { downed: false, requests: [], launched: [], down: async () => (fake.downed = true) };
   // the stand-ins space.new started; tree-side lists them while layout tree is shown (opts.treeDrops: all but the last).
@@ -198,7 +263,7 @@ function world(opts = {}) {
   const started = [];
   const gitCalls = [];
   const WT = { r: "main", "r-feat-x": "feat-x" };
-  const treeLines = () => {
+  const treeLines = (all = false) => {
     const shown = opts.treeDrops ? started.slice(0, -1) : started;
     const line = (a, depth) => ({ kind: "agent", depth, target: { address: a.address, hasPane: true } });
     const inRepo = opts.noRepo ? [] : shown.filter((a) => a.folder?.includes("/repos/"));
@@ -209,18 +274,37 @@ function world(opts = {}) {
         ]
       : [];
     // T3's stand-ins in <root>/folders/notes/<name>: root > folders > notes > <name> (opts.noFolders: stay plain)
-    const inFolders = opts.noFolders ? [] : shown.filter((a) => a.folder?.includes("/folders/"));
-    const folders = inFolders.length
+    const inNotes = opts.noFolders ? [] : shown.filter((a) => a.folder?.includes("/folders/notes/"));
+    // T4's stand-ins in <root>/folders/keys: root > folders > keys, blocked first (opts.unsorted: as started), hidden
+    // while keys is folded (they stay in the order: Q88 A)
+    const inKeys = shown.filter((a) => a.folder?.endsWith("/folders/keys"));
+    const sortedKeys = opts.unsorted
+      ? inKeys
+      : [...inKeys].sort((a, b) => (a.state === "blocked" ? 0 : 1) - (b.state === "blocked" ? 0 : 1));
+    const keys = inKeys.length
       ? [
-          { kind: "heading", depth: 0, parts: [path.basename(root)] },
-          { kind: "heading", depth: 1, parts: ["folders"] },
-          { kind: "heading", depth: 2, parts: ["notes"] },
-          ...inFolders.flatMap((a) => [{ kind: "heading", depth: 3, parts: [path.basename(a.folder)] }, line(a, 4)]),
+          { key: KEYS_KEY(), kind: "heading", depth: 2, parts: ["keys"], folded: (all ? false : ui.keysFolded) === true },
+          ...(ui.keysFolded && !all ? [] : sortedKeys.map((a) => line(a, 3))),
         ]
       : [];
-    const plain = shown.filter((a) => !inRepo.includes(a) && !inFolders.includes(a));
+    const folders =
+      inNotes.length || inKeys.length
+        ? [
+            { kind: "heading", depth: 0, parts: [path.basename(root)] },
+            { kind: "heading", depth: 1, parts: ["folders"] },
+            ...keys,
+            ...(inNotes.length ? [{ kind: "heading", depth: 2, parts: ["notes"] }] : []),
+            ...inNotes.flatMap((a) => [{ kind: "heading", depth: 3, parts: [path.basename(a.folder)] }, line(a, 4)]),
+          ]
+        : [];
+    const plain = shown.filter((a) => !inRepo.includes(a) && !inNotes.includes(a) && !inKeys.includes(a));
     return [...grouped, ...folders, ...plain.map((a) => line(a, 0))];
   };
+  const KEYS_KEY = () => `dir:|${path.join(run.root, "folders", "keys")}`;
+  const treeOrder = () =>
+    treeLines(true)
+      .filter((l) => l.kind === "agent")
+      .map((l) => l.target.address);
   const write = () =>
     fs.writeFileSync(
       path.join(root, "app/shared.json"),
@@ -228,7 +312,7 @@ function world(opts = {}) {
         "caowin.colors": ui.colors,
         "caowin.cao": { auth: false, unreachable: fake.downed },
         "caowin.dialog": ui.until ? { name: "d", until: ui.until } : null,
-        ...(ui.layout === "tree" ? { "tree-side.lines": treeLines() } : {}),
+        ...(ui.layout === "tree" ? { "tree-side.lines": treeLines(), "tree-side.order": treeOrder() } : {}),
       }),
     );
   if (opts.treeError) {
@@ -248,6 +332,12 @@ function world(opts = {}) {
   const press = (at) => {
     if (opts.clickNothing) return;
     if (ui.welcome) return void (inBox(at, 1094, 1114, 217, 237) && !opts.welcomeSticks && (ui.welcome = false));
+    // a click on the keys heading's computed row folds or unfolds it (opts.foldIgnored: nothing happens)
+    if (ui.layout === "tree" && !ui.form && !ui.help) {
+      const row = treeRowPoint(treeLines(), KEYS_KEY(), { top: AT.treeListTop, x: AT.treeRowX, maxY: AT.treeListBottom });
+      if (row.kind === "point" && inBox(at, row.point[0] - 2, row.point[0] + 2, row.point[1] - 2, row.point[1] + 2))
+        return void (opts.foldIgnored || (ui.keysFolded = !ui.keysFolded));
+    }
     if (inBox(at, 234, 254, 53, 73) && !ui.form && !ui.help) return open("form");
     if (inBox(at, 1571, 1591, 976, 996) && !ui.form && !ui.help) return open("help");
     const f = ui.form;
@@ -295,7 +385,8 @@ function world(opts = {}) {
     calls.push([cmd, ...args]);
     let out = { status: 0, stdout: "{}" };
     if (cmd === "herdr-app" && args[0] === "do" && args[1] === "space.new") {
-      started.push({ address: `t${10 + started.length}`, folder: JSON.parse(args[2]).folder });
+      const spec = JSON.parse(args[2]);
+      started.push({ address: `t${10 + started.length}`, folder: spec.folder, state: spec.argv.at(-1) });
       out = { status: 0, stdout: JSON.stringify({ space: "s", tab: "b", terminal: started.at(-1).address }) };
     } else if (cmd === "herdr-app" && args[0] === "do") {
       ui.layout = args.at(-1);
@@ -344,7 +435,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   const results = await runCases(w.run, w.options);
   assert.deepEqual(
     results.map((r) => [r.id, r.status, r.problems.join("; ")]),
-    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "C3", "C4"].map((id) => [id, "ok", ""]),
+    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "T4", "C3", "C4"].map((id) => [id, "ok", ""]),
   );
   assert.deepEqual(w.moves[0], AT.welcomeClose);
   const firstDo = w.calls.findIndex((c) => c[1] === "do");
@@ -367,7 +458,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   for (const c of wtypes) assert.deepEqual(c.slice(1, 3), ["-s", "400"], c.join(" "));
   assert.deepEqual(
     w.calls.filter((c) => c[1] === "do" && c[2] === "layout.switch").map((c) => c.at(-1)),
-    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
+    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
   );
   // T1 started the two normal stand-ins before it showed tree, and screenshot tree before it switched back; T2 made
   // the scratch repository, then started one stand-in in its main checkout and one in its worktree; T3 made the
@@ -383,9 +474,17 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
       ["herdr-app", ...normalStandInArgs("r-feat", "working", path.join(repo, "r-feat-x"))],
       ["herdr-app", ...normalStandInArgs("f-a", "idle", path.join(notes, "a"))],
       ["herdr-app", ...normalStandInArgs("f-b", "working", path.join(notes, "b"))],
+      ["herdr-app", ...normalStandInArgs("k-idle", "idle", path.join(w.run.root, "folders", "keys"))],
+      ["herdr-app", ...normalStandInArgs("k-blocked", "blocked", path.join(w.run.root, "folders", "keys"))],
     ],
   );
   assert.ok(fs.statSync(path.join(notes, "b")).isDirectory());
+  // T4 clicked the keys heading twice at its computed row (fold, unfold) and left it open; screenshot while folded
+  const keysRow = w.moves.filter((m) => m[0] === AT.treeRowX);
+  assert.equal(keysRow.length, 2);
+  assert.deepEqual(keysRow[0], keysRow[1]);
+  assert.equal(w.ui.keysFolded, false);
+  assert.ok(fs.existsSync(path.join(w.options.shotDir, "T4-folded.png")));
   assert.ok(fs.existsSync(path.join(w.options.shotDir, "T3-tree.png")));
   assert.deepEqual(
     w.gitCalls.map((c) => c[0][0]),
@@ -472,7 +571,7 @@ test("a case whose state never comes is a FAIL with its reason after the poll ti
   assert.equal(c2.status, "fail");
   assert.match(c2.problems.join(), /cao-beta/);
   assert.ok(w.lines.includes("FAIL C2 CAO sessions appear"));
-  assert.equal(results.length, 12);
+  assert.equal(results.length, 13);
 });
 
 test("a tree that never groups the repository fails T2 with what is missing; C3 and C4 still run", async () => {
@@ -494,7 +593,7 @@ test("a tree that never groups the scratch folders fails T3 with what is missing
   assert.ok(w.lines.includes("FAIL T3 tree groups folders not in git"));
   assert.deepEqual(
     w.calls.filter((c) => c[1] === "do" && c[2] === "layout.switch").map((c) => c.at(-1)),
-    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
+    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
     "T3 switches back to cao after it fails",
   );
 });
@@ -522,4 +621,41 @@ test("a herdr-app status that fails is a case failure, not a crash", async () =>
   const results = await runCases(w.run, w.options);
   assert.equal(results[0].status, "fail");
   assert.match(results[0].problems.join(), /no window/);
+});
+
+test("a tree that keeps first-seen order fails T4 on the order, before any click; C3 and C4 still run", async () => {
+  const w = world({ unsorted: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.equal(r.T4.status, "fail");
+  assert.deepEqual(r.T4.problems, ["tree-side.lines has t17 after t16", "tree-side.order has t17 after t16"]);
+  assert.equal(w.moves.filter((m) => m[0] === AT.treeRowX).length, 0, "no fold click");
+  assert.equal(r.C3.status, "ok");
+  assert.equal(r.C4.status, "ok");
+});
+
+test("a click that folds nothing fails T4 naming the point clicked, and T4 still switches back to cao", async () => {
+  const w = world({ foldIgnored: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.equal(r.T4.status, "fail");
+  assert.match(r.T4.problems.join("; "), /heading dir:\|.*\/folders\/keys is open, wanted folded/);
+  assert.match(r.T4.problems.join("; "), new RegExp(`clicked \\(${AT.treeRowX}, \\d+\\)`));
+  assert.deepEqual(
+    w.calls.filter((c) => c[1] === "do" && c[2] === "layout.switch").map((c) => c.at(-1)),
+    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
+  );
+  assert.equal(r.C4.status, "ok");
+});
+
+test("Q88 A in T4: while keys is folded its agents stay in tree-side.order", async () => {
+  const w = world();
+  const seen = [];
+  const click = w.options.pointer.click;
+  w.options.pointer.click = async () => {
+    await click();
+    if (w.ui.keysFolded) seen.push(readShared(w.run.root)["tree-side.order"]);
+  };
+  const r = byId(await runCases(w.run, w.options));
+  assert.equal(r.T4.status, "ok", r.T4.problems.join("; "));
+  assert.equal(seen.length, 1);
+  assert.ok(seen[0].includes("t16") && seen[0].includes("t17"));
 });

@@ -6,16 +6,21 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildTree,
+  capFolds,
   clickAction,
   dueLookups,
   lineName,
   lookupRepo,
   lookupStep,
   markOf,
+  orderChanged,
   pendingCount,
+  publishOrder,
+  readFolds,
   repoKey,
   repoLabels,
   toAgentEntries,
+  toggleFold,
 } from "../../lib/tree.js";
 
 const agent = (address, over = {}) => ({
@@ -88,7 +93,7 @@ test("markOf: Herdr's four states give its four shapes (lib/logic.js); an unknow
   assert.equal(markOf(undefined), "none");
 });
 
-test("buildTree: one agent line per entry, in input order, with its name, mark and target; order lists the addresses", () => {
+test("buildTree: one agent line per entry, most urgent first, with its name, mark and target; order lists the addresses", () => {
   const agents = toAgentEntries(
     [agent("t6", { status: "blocked", tab_name: "fix login" }), agent("t7", { space_name: "notes" })],
     [terminal("t6"), terminal("t7")],
@@ -115,7 +120,7 @@ test("buildTree: 200 agents give 200 agent lines; bad input is an error outcome,
   });
   assert.equal(lines.filter((l) => l.kind === "agent").length, 200);
   assert.equal(order.length, 200);
-  assert.equal(lines.at(-1).target.address, "t199");
+  assert.equal(lines.at(-1).target.address, "t99", "same state and name: by address, code point order");
   assert.equal(buildTree({}).kind, "error");
   assert.equal(buildTree(undefined).kind, "error");
 });
@@ -380,7 +385,7 @@ const facts = (commonDir, topLevel, branch, shortCommit = null) => ({
   at: 0,
   facts: { kind: "facts", commonDir, topLevel, branch, shortCommit },
 });
-const heading = (key, label, depth) => ({ key, kind: "heading", parts: [label], depth, mark: "none", target: null });
+const heading = (key, label, depth) => ({ key, kind: "heading", parts: [label], depth, mark: "none", target: null, folded: false });
 const shape = (lines) => lines.map((l) => [l.kind, l.depth, l.parts.join(" "), l.kind === "agent" ? l.target.address : l.key]);
 
 test("buildTree: agents in a repository's main checkout and a linked worktree: one repository heading, two worktree headings", () => {
@@ -390,15 +395,15 @@ test("buildTree: agents in a repository's main checkout and a linked worktree: o
     ["|/w/r-feat", facts("/w/r/.git", "/w/r-feat", null, "a1b2c3d")],
   ]);
   const { lines, order } = buildTree({ agents, repos });
-  assert.deepEqual(lines.slice(0, 2), [heading("repo:/w/r/.git", "r", 0), heading("wt:/w/r", "main", 1)]);
+  assert.deepEqual(lines.slice(0, 2), [heading("repo:/w/r/.git", "r", 0), heading("wt:/w/r-feat", "a1b2c3d", 1)]);
   assert.deepEqual(shape(lines), [
     ["heading", 0, "r", "repo:/w/r/.git"],
-    ["heading", 1, "main", "wt:/w/r"],
-    ["agent", 2, "main-agent", "t1"],
     ["heading", 1, "a1b2c3d", "wt:/w/r-feat"],
     ["agent", 2, "feat-agent", "t2"],
+    ["heading", 1, "main", "wt:/w/r"],
+    ["agent", 2, "main-agent", "t1"],
   ]);
-  assert.deepEqual(order, ["t1", "t2"]);
+  assert.deepEqual(order, ["t2", "t1"]);
 });
 
 test("buildTree: an agent in a sub-folder joins its worktree; same-name repositories get their labels", () => {
@@ -438,14 +443,14 @@ test("buildTree: pending and failed agents go under their folders, folderless an
     ["heading", 1, "main", "wt:/w/r"],
     ["agent", 2, "in-git", "t2"],
     ["heading", 0, "w", "dir:|/w"],
-    ["heading", 1, "pending", "dir:|/w/pending"],
-    ["agent", 2, "p", "t1"],
     ["heading", 1, "failed", "dir:|/w/failed"],
     ["agent", 2, "f", "t3"],
-    ["agent", 0, "remote", "m2/t1"],
+    ["heading", 1, "pending", "dir:|/w/pending"],
+    ["agent", 2, "p", "t1"],
     ["agent", 0, "nofolder", "t4"],
+    ["agent", 0, "remote", "m2/t1"],
   ]);
-  assert.deepEqual(order, ["t2", "t1", "t3", "m2/t1", "t4"]);
+  assert.deepEqual(order, ["t2", "t3", "t1", "t4", "m2/t1"]);
 });
 
 test("buildTree: a state change changes only the mark with the same cache; a lookup that never answers still lists every agent", async () => {
@@ -663,13 +668,13 @@ test("never dropped: a frame with grouped, failed and pending agents lists every
     ["agent", 2, "grouped", "t1"],
     ["agent", 2, "grouped2", "t3"],
     ["heading", 0, "w", "dir:|/w"],
-    ["heading", 1, "notgit", "dir:|/w/notgit"],
-    ["agent", 2, "failed", "t2"],
     ["heading", 1, "hang", "dir:|/w/hang"],
     ["agent", 2, "pending", "t4"],
+    ["heading", 1, "notgit", "dir:|/w/notgit"],
+    ["agent", 2, "failed", "t2"],
   ]);
   eachOnce(lines, agents);
-  assert.deepEqual(order, ["t1", "t3", "t2", "t4"]);
+  assert.deepEqual(order, ["t1", "t3", "t4", "t2"]);
 });
 
 test("clickAction: the No agents line runs nothing (error outcome)", () => {
@@ -711,18 +716,18 @@ test("folders: one folder only is the root heading, its agents under it in input
   ]);
 });
 
-test("folders: folders sharing only / give the root /, then each path depth-first in first-seen order", () => {
-  assert.deepEqual(tree([local("t1", "/srv/a"), local("t2", "/home/x/b"), local("t3", "/srv/c")]), [
+test("folders: folders sharing only / give the root /, then each path depth-first, sub-folders by name", () => {
+  assert.deepEqual(tree([local("t1", "/srv/c"), local("t2", "/home/x/b"), local("t3", "/srv/a")]), [
     ["heading", 0, "/", "dir:|/"],
-    ["heading", 1, "srv", "dir:|/srv"],
-    ["heading", 2, "a", "dir:|/srv/a"],
-    ["agent", 3, "", "t1"],
-    ["heading", 2, "c", "dir:|/srv/c"],
-    ["agent", 3, "", "t3"],
     ["heading", 1, "home", "dir:|/home"],
     ["heading", 2, "~", "dir:|/home/x"],
     ["heading", 3, "b", "dir:|/home/x/b"],
     ["agent", 4, "", "t2"],
+    ["heading", 1, "srv", "dir:|/srv"],
+    ["heading", 2, "a", "dir:|/srv/a"],
+    ["agent", 3, "", "t3"],
+    ["heading", 2, "c", "dir:|/srv/c"],
+    ["agent", 3, "", "t1"],
   ]);
 });
 
@@ -756,9 +761,9 @@ test("folders: every folder heading is a heading line with no mark or target, ke
   const { lines } = buildTree({ agents: [local("t1", "/w/a"), local("t2", "/w/a"), local("t3", "/w/b")], home: HOME });
   const headings = lines.filter((l) => l.kind === "heading");
   assert.deepEqual(headings, [
-    { key: "dir:|/w", kind: "heading", parts: ["w"], depth: 0, mark: "none", target: null },
-    { key: "dir:|/w/a", kind: "heading", parts: ["a"], depth: 1, mark: "none", target: null },
-    { key: "dir:|/w/b", kind: "heading", parts: ["b"], depth: 1, mark: "none", target: null },
+    { key: "dir:|/w", kind: "heading", parts: ["w"], depth: 0, mark: "none", target: null, folded: false },
+    { key: "dir:|/w/a", kind: "heading", parts: ["a"], depth: 1, mark: "none", target: null, folded: false },
+    { key: "dir:|/w/b", kind: "heading", parts: ["b"], depth: 1, mark: "none", target: null, folded: false },
   ]);
 });
 
@@ -776,8 +781,8 @@ test("folders: sections in order repositories, folders, plain lines; remote and 
     ["agent", 2, "git", "t4"],
     ["heading", 0, "notes", "dir:|/home/x/notes"],
     ["agent", 1, "notes", "t2"],
-    ["agent", 0, "remote", "m2/t1"],
     ["agent", 0, "nofolder", "t3"],
+    ["agent", 0, "remote", "m2/t1"],
   ]);
 });
 
@@ -788,7 +793,7 @@ test("folders: order lists the selectable agents in line order, folder agents de
     order,
     lines.filter((l) => l.kind === "agent").map((l) => l.target.address),
   );
-  assert.deepEqual(order, ["t5", "t1", "t4", "t3", "t2"]);
+  assert.deepEqual(order, ["t5", "t3", "t1", "t4", "t2"]);
 });
 
 // U3 (FR3.9, FR12.3, NFR7): these fall out of U2's lookup and the folder rule above; no rule of their own.
@@ -798,12 +803,12 @@ test("submodule: an agent whose common dir is /r/.git/modules/lib groups under i
     ["|/r/lib", facts("/r/.git/modules/lib", "/r/lib", null, "a1b2c3d")],
   ]);
   assert.deepEqual(tree([local("t1", "/r"), local("t2", "/r/lib")], { repos }), [
-    ["heading", 0, "r", "repo:/r/.git"],
-    ["heading", 1, "main", "wt:/r"],
-    ["agent", 2, "", "t1"],
     ["heading", 0, "lib", "repo:/r/.git/modules/lib"],
     ["heading", 1, "a1b2c3d", "wt:/r/lib"],
     ["agent", 2, "", "t2"],
+    ["heading", 0, "r", "repo:/r/.git"],
+    ["heading", 1, "main", "wt:/r"],
+    ["agent", 2, "", "t1"],
   ]);
 });
 
@@ -829,10 +834,10 @@ test("failed and pending lookups with no earlier facts go under their folders, b
     ["heading", 0, "w", "dir:|/w"],
     ["heading", 1, "failed", "dir:|/w/failed"],
     ["agent", 2, "", "t1"],
-    ["heading", 1, "pending", "dir:|/w/pending"],
-    ["agent", 2, "", "t2"],
     ["heading", 1, "new", "dir:|/w/new"],
     ["agent", 2, "", "t3"],
+    ["heading", 1, "pending", "dir:|/w/pending"],
+    ["agent", 2, "", "t2"],
   ]);
 });
 
@@ -866,4 +871,242 @@ test("startup: the same agent moves from its folder (empty cache) to its reposit
   const agentLine = (lines) => lines.find((l) => l.kind === "agent");
   assert.deepEqual({ ...agentLine(before.lines), depth: 2 }, agentLine(after.lines));
   assert.deepEqual(before.order, after.order);
+});
+
+// U4 (FR7.1): headings alphabetical at each level (case-insensitive, then code point, then key); agents most urgent
+// first (blocked, done, working, idle, any other state), then by name, then by address. Sections stay as U3 set them.
+test("sort: repositories by label, case-insensitive, whatever order their agents came in", () => {
+  const agents = [local("t1", "/w/zed"), local("t2", "/w/Beta"), local("t3", "/w/alpha")];
+  const repos = new Map(agents.map((a) => [`|${a.folder}`, facts(`${a.folder}/.git`, a.folder, "main")]));
+  assert.deepEqual(
+    tree(agents, { repos }).filter((l) => l[1] === 0),
+    [
+      ["heading", 0, "alpha", "repo:/w/alpha/.git"],
+      ["heading", 0, "Beta", "repo:/w/Beta/.git"],
+      ["heading", 0, "zed", "repo:/w/zed/.git"],
+    ],
+  );
+});
+
+test("sort: worktrees by label; equal labels (two detached on one commit) by their key", () => {
+  const agents = [local("t1", "/w/r-z"), local("t2", "/w/r"), local("t3", "/w/r-b"), local("t4", "/w/r-a")];
+  const repos = new Map([
+    ["|/w/r-z", facts("/w/r/.git", "/w/r-z", "zz")],
+    ["|/w/r", facts("/w/r/.git", "/w/r", "main")],
+    ["|/w/r-b", facts("/w/r/.git", "/w/r-b", null, "a1b2c3d")],
+    ["|/w/r-a", facts("/w/r/.git", "/w/r-a", null, "a1b2c3d")],
+  ]);
+  assert.deepEqual(
+    tree(agents, { repos }).filter((l) => l[1] === 1),
+    [
+      ["heading", 1, "a1b2c3d", "wt:/w/r-a"],
+      ["heading", 1, "a1b2c3d", "wt:/w/r-b"],
+      ["heading", 1, "main", "wt:/w/r"],
+      ["heading", 1, "zz", "wt:/w/r-z"],
+    ],
+  );
+});
+
+test("sort: folder sub-folders by name, case-insensitive then code point; a folder's own agents stay before them", () => {
+  const agents = [local("t1", "/w/b"), local("t2", "/w/B"), local("t3", "/w/a"), local("t4", "/w")];
+  assert.deepEqual(tree(agents), [
+    ["heading", 0, "w", "dir:|/w"],
+    ["agent", 1, "", "t4"],
+    ["heading", 1, "a", "dir:|/w/a"],
+    ["agent", 2, "", "t3"],
+    ["heading", 1, "B", "dir:|/w/B"],
+    ["agent", 2, "", "t2"],
+    ["heading", 1, "b", "dir:|/w/b"],
+    ["agent", 2, "", "t1"],
+  ]);
+});
+
+const URGENCY = [
+  local("t1", "/w", { state: "idle", tabName: "a" }),
+  local("t2", "/w", { state: "later-state", tabName: "a" }),
+  local("t3", "/w", { state: "working", tabName: "a" }),
+  local("t4", "/w", { state: "done", tabName: "a" }),
+  local("t5", "/w", { state: "blocked", tabName: "a" }),
+];
+
+test("sort: agents blocked, done, working, idle, then any other state, under a folder heading", () => {
+  assert.deepEqual(buildTree({ agents: URGENCY }).order, ["t5", "t4", "t3", "t1", "t2"]);
+});
+
+test("sort: same state by name (case-insensitive, then code point), then by address; under a worktree and as plain lines", () => {
+  const same = [
+    local("t9", "/w/r", { tabName: "b" }),
+    local("t2", "/w/r", { tabName: "B" }),
+    local("t8", "/w/r", { tabName: "a" }),
+    local("t1", "/w/r", { tabName: "b" }),
+  ];
+  const repos = new Map([["|/w/r", facts("/w/r/.git", "/w/r", "main")]]);
+  assert.deepEqual(buildTree({ agents: same, repos }).order, ["t8", "t2", "t1", "t9"]);
+  const plain = same.map((a) => ({ ...a, folder: null }));
+  assert.deepEqual(buildTree({ agents: plain }).order, ["t8", "t2", "t1", "t9"]);
+  assert.deepEqual(buildTree({ agents: URGENCY.map((a) => ({ ...a, folder: null })) }).order, ["t5", "t4", "t3", "t1", "t2"]);
+});
+
+test("sort: all lookups pending still lists every agent once, sorted, and order follows the sorted lines", () => {
+  const agents = [
+    local("t1", "/w/b", { state: "idle" }),
+    local("t2", "/w/a", { state: "idle" }),
+    local("t3", "/w/b", { state: "blocked" }),
+    local("t4", null, { state: "idle" }),
+  ];
+  const repos = new Map(["|/w/a", "|/w/b"].map((k) => [k, { state: "pending", token: 1, at: 0 }]));
+  const { lines, order } = buildTree({ agents, repos });
+  assert.deepEqual(shape(lines), [
+    ["heading", 0, "w", "dir:|/w"],
+    ["heading", 1, "a", "dir:|/w/a"],
+    ["agent", 2, "", "t2"],
+    ["heading", 1, "b", "dir:|/w/b"],
+    ["agent", 2, "", "t3"],
+    ["agent", 2, "", "t1"],
+    ["agent", 0, "", "t4"],
+  ]);
+  assert.deepEqual(order, ["t2", "t3", "t1", "t4"]);
+  eachOnce(lines, agents);
+});
+
+// U4 (FR7.2, FR7.3, CT6): folds stored as {<headingKey>: true}, the order sent to Herdr, a heading click.
+test("readFolds: a stored JSON object keeps its folded keys; bad JSON, a non-object or nothing is no folds", () => {
+  assert.deepEqual(readFolds('{"dir:|/w":true,"repo:/r/.git":true}'), { "dir:|/w": true, "repo:/r/.git": true });
+  assert.deepEqual(readFolds('{"dir:|/w":true,"x":false,"y":"yes"}'), { "dir:|/w": true }, "only true values are folds");
+  for (const text of ["{", "[1,2]", '"text"', "null", "42", null, undefined, ""]) assert.deepEqual(readFolds(text), {}, String(text));
+});
+
+test("toggleFold: adds a key not folded, removes a folded one, and never changes the object given", () => {
+  const none = {};
+  const one = toggleFold(none, "dir:|/w");
+  assert.deepEqual(one, { "dir:|/w": true });
+  assert.deepEqual(none, {});
+  const two = toggleFold(one, "wt:/r");
+  assert.deepEqual(Object.keys(two), ["dir:|/w", "wt:/r"]);
+  assert.deepEqual(toggleFold(two, "dir:|/w"), { "wt:/r": true });
+  assert.deepEqual(two, { "dir:|/w": true, "wt:/r": true });
+  assert.deepEqual(toggleFold(null, "k"), { k: true }, "no folds is an empty object");
+});
+
+test("capFolds: keeps the last 500 keys in insertion order (500 by default); fewer are kept as they are", () => {
+  const many = Object.fromEntries(Array.from({ length: 503 }, (_, i) => [`k${i}`, true]));
+  const capped = capFolds(many);
+  assert.equal(Object.keys(capped).length, 500);
+  assert.equal(Object.keys(capped)[0], "k3");
+  assert.equal(Object.keys(capped).at(-1), "k502");
+  assert.equal(Object.keys(many).length, 503, "the object given is left alone");
+  assert.deepEqual(capFolds({ a: true, b: true, c: true }, 2), { b: true, c: true });
+  assert.deepEqual(capFolds({ a: true }, 2), { a: true });
+  assert.deepEqual(capFolds(undefined), {});
+});
+
+test("orderChanged: true for a first order, a different length or a different address at any place", () => {
+  assert.equal(orderChanged(null, []), true);
+  assert.equal(orderChanged(["t1", "t2"], ["t1", "t2"]), false);
+  assert.equal(orderChanged(["t1", "t2"], ["t2", "t1"]), true);
+  assert.equal(orderChanged(["t1"], ["t1", "t2"]), true);
+  assert.equal(orderChanged([], []), false);
+});
+
+test("publishOrder: Herdr's setAgentOrder first, then the tree-side.order probe, with the same order", () => {
+  const calls = [];
+  const out = publishOrder(["t2", "t1"], {
+    setAgentOrder: (o) => calls.push(["setAgentOrder", o]),
+    setShared: (k, v) => calls.push(["setShared", k, v]),
+  });
+  assert.deepEqual(calls, [
+    ["setAgentOrder", ["t2", "t1"]],
+    ["setShared", "tree-side.order", ["t2", "t1"]],
+  ]);
+  assert.deepEqual(out, { kind: "published", order: ["t2", "t1"] });
+});
+
+test("publishOrder: without setAgentOrder nothing is written (the probe never goes alone); a bad order is an error", () => {
+  const calls = [];
+  const setShared = (k, v) => calls.push([k, v]);
+  assert.equal(publishOrder(["t1"], { setShared }).kind, "error");
+  assert.equal(publishOrder(["t1"], {}).kind, "error");
+  assert.equal(publishOrder("t1", { setAgentOrder: () => calls.push("x"), setShared }).kind, "error");
+  assert.deepEqual(calls, []);
+});
+
+test("clickAction: a heading line folds or unfolds its key; an agent line still runs its command", () => {
+  const { lines } = buildTree({ agents: [local("t1", "/w/r")] });
+  assert.deepEqual(clickAction(lines[0]), { command: null, fold: "dir:|/w/r" });
+  assert.deepEqual(clickAction(lines[1]), { command: "agent.focus", args: { terminal: "t1" } });
+  assert.equal(clickAction({ kind: "heading", key: "" }).kind, "error", "a heading with no key");
+});
+
+// U4 (FR7.2): a folded heading hides every line below it until the next line at its depth or less.
+const FOLD_AGENTS = [
+  local("t1", "/w/r", { tabName: "in-git" }),
+  local("t2", "/w/a", { tabName: "a1" }),
+  local("t3", "/w/a/deep", { tabName: "a2" }),
+  local("t4", "/w/b", { tabName: "b1" }),
+  local("t5", null, { tabName: "plain" }),
+];
+const FOLD_REPOS = new Map([["|/w/r", facts("/w/r/.git", "/w/r", "main")]]);
+const folded = (folds) => buildTree({ agents: FOLD_AGENTS, repos: FOLD_REPOS, folds });
+
+test("folds: a folded heading is marked folded and hides the lines under it; the next line at its depth stays", () => {
+  const { lines } = folded({ "dir:|/w/a": true });
+  assert.deepEqual(
+    lines.map((l) => [l.kind, l.depth, l.parts[0], l.folded]),
+    [
+      ["heading", 0, "r", false],
+      ["heading", 1, "main", false],
+      ["agent", 2, "in-git", undefined],
+      ["heading", 0, "w", false],
+      ["heading", 1, "a", true],
+      ["heading", 1, "b", false],
+      ["agent", 2, "b1", undefined],
+      ["agent", 0, "plain", undefined],
+    ],
+  );
+});
+
+test("folds: a folded top heading hides its whole block, nested folds included; unfolded siblings keep their children", () => {
+  const { lines } = folded({ "dir:|/w": true, "dir:|/w/a": true, "repo:/w/r/.git": true });
+  assert.deepEqual(shape(lines), [
+    ["heading", 0, "r", "repo:/w/r/.git"],
+    ["heading", 0, "w", "dir:|/w"],
+    ["agent", 0, "plain", "t5"],
+  ]);
+  assert.deepEqual(shape(folded({ "wt:/w/r": true }).lines).slice(0, 3), [
+    ["heading", 0, "r", "repo:/w/r/.git"],
+    ["heading", 1, "main", "wt:/w/r"],
+    ["heading", 0, "w", "dir:|/w"],
+  ]);
+});
+
+test("folds: nothing stored, not an object, or keys no heading has: every heading unfolded, every line shown", () => {
+  const all = shape(folded(undefined).lines);
+  assert.equal(all.length, 11);
+  for (const f of [{}, null, "x", ["dir:|/w"], { "dir:|/gone": true }, { "dir:|/w": false }]) {
+    const { lines } = folded(f);
+    assert.deepEqual(shape(lines), all, JSON.stringify(f));
+    assert.ok(lines.filter((l) => l.kind === "heading").every((l) => l.folded === false));
+  }
+});
+
+// Q88 = A (operator): a fold only hides lines; agent keys still reach every agent.
+test("folds (Q88 A): agents under a folded heading stay in order, in the sorted line order", () => {
+  const open = folded({});
+  const shut = folded({ "dir:|/w": true, "repo:/w/r/.git": true });
+  assert.deepEqual(open.order, ["t1", "t2", "t3", "t4", "t5"]);
+  assert.deepEqual(shut.order, open.order);
+  assert.ok(!shut.lines.some((l) => l.target?.address === "t2"), "the line is hidden");
+});
+
+test("folds: the No agents line has no fold; the input folds object is left alone", () => {
+  const f = { "dir:|/w": true };
+  assert.deepEqual(buildTree({ agents: [], folds: f }), { lines: [EMPTY], order: [] });
+  folded(f);
+  assert.deepEqual(f, { "dir:|/w": true });
+});
+
+test("clickAction: the No agents line is still an error outcome, never a fold", () => {
+  const [line] = buildTree({ agents: [] }).lines;
+  assert.equal(clickAction(line).kind, "error");
+  assert.equal(clickAction(line).fold, undefined);
 });
