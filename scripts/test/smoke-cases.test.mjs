@@ -112,6 +112,24 @@ test("T1's check: one tree-side agent line per started agent, and no tree.error"
   ]);
 });
 
+// U11 (NFR4.2): "No agents" while agents exist is a failure; with no agent it is the expected line.
+const emptyLine = { key: "empty:agents", kind: "empty", parts: ["No agents"], depth: 0, mark: "none", target: null };
+
+test("T1's check: a No agents line while agents were started fails, naming the line", () => {
+  assert.deepEqual(treeProblems({ "tree-side.lines": [emptyLine, agentLine("t3")] }, ["t3"], null), [
+    "tree-side.lines shows No agents while 1 agent exists",
+  ]);
+  assert.deepEqual(treeProblems({ "tree-side.lines": [emptyLine] }, ["t3", "t4"], null), [
+    "tree-side.lines has no agent line for t3",
+    "tree-side.lines has no agent line for t4",
+    "tree-side.lines shows No agents while 2 agents exist",
+  ]);
+});
+
+test("T1's check: a No agents line with no agent started is no problem", () => {
+  assert.deepEqual(treeProblems({ "tree-side.lines": [emptyLine] }, [], null), []);
+});
+
 const tree = (app) => ({
   type: "root",
   rect: { x: 0, y: 0, width: 1600, height: 1000 },

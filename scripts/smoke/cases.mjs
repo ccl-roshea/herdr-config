@@ -46,12 +46,17 @@ export function sessionsProblems(shared, names) {
   return out;
 }
 
-// T1: tree-side lists one agent line per started agent; errorText is layouts/tree.error's text, or null.
+// T1: tree-side lists one agent line per started agent, and no "No agents" line while one exists (U11); errorText is
+// layouts/tree.error's text, or null.
 export function treeProblems(shared, addresses, errorText) {
   if (errorText !== null) return [`layouts/tree.error: ${errorText}`];
   const lines = Array.isArray(shared["tree-side.lines"]) ? shared["tree-side.lines"] : [];
   const shown = new Set(lines.filter((l) => l?.kind === "agent").map((l) => l.target?.address));
-  return addresses.filter((a) => !shown.has(a)).map((a) => `tree-side.lines has no agent line for ${a}`);
+  const out = addresses.filter((a) => !shown.has(a)).map((a) => `tree-side.lines has no agent line for ${a}`);
+  const n = addresses.length;
+  if (n > 0 && lines.some((l) => l?.kind === "empty"))
+    out.push(`tree-side.lines shows No agents while ${n} agent${n === 1 ? "" : "s"} exist${n === 1 ? "s" : ""}`);
+  return out;
 }
 
 // T2: in tree-side's lines, a depth-0 heading `repo` whose block holds a depth-1 heading per worktree, each with
