@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildMods } from "../build.mjs";
 import { CHECKS } from "../checks.mjs";
-import { C1_V0_1_0, C1_V0_2_0, installProblems, installRows, releaseDocsProblems, wordProblems } from "../lib/release/docs.mjs";
+import { C1_V0_1_0, C1_V0_2_0, C1_V0_3_0, installProblems, installRows, releaseDocsProblems, wordProblems } from "../lib/release/docs.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hc-docs-"));
@@ -80,6 +80,29 @@ test("C1's v0.2.0 rows are the moved mods, the Focus layout, the config files, t
     "plugins/herdr-recover/session-label",
   ]);
   assert.ok(![...C1_V0_1_0, ...C1_V0_2_0].some((r) => r.src.includes("settings.json")), "settings.json is never shipped");
+});
+
+test("C1's v0.3.0 rows are the built tree mod and layout tree (contract CT1, additive)", () => {
+  assert.deepEqual(
+    C1_V0_3_0.map((r) => [r.src, r.files, r.target]),
+    [
+      ["dist/mods/tree-side/", ["main.js", "mod.json"], "mods/tree-side/"],
+      ["layouts/tree.json", ["tree.json"], "layouts/tree.json"],
+    ],
+  );
+});
+
+test("a README without the v0.3.0 rows fails the docs check, naming each missing path", () => {
+  const root = builtCopy("no-v030");
+  edit(root, "README.md", (t) => t.replace(/^\| `dist\/mods\/tree-side\/`.*\n/m, "").replace(/^\| `layouts\/tree\.json`.*\n/m, ""));
+  const got = releaseDocsProblems(root);
+  assert.ok(got.includes("README install table: no row for dist/mods/tree-side/"), got.join(" | "));
+  assert.ok(got.includes("README install table: no row for layouts/tree.json"), got.join(" | "));
+  assert.deepEqual(
+    installProblems(root, fs.readFileSync(path.join(root, "README.md"), "utf8"), "v0.2.0"),
+    [],
+    "a v0.2.0 build never sees them",
+  );
 });
 
 test("a v0.1.0 build compares only the v0.1.0 rows: the v0.2.0 rows and files never fail it", () => {

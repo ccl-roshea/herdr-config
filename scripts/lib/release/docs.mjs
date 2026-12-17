@@ -1,6 +1,6 @@
 // The `release docs` check (NFR5.1, NFR6.1, contract C7), in `npm test` after the build: the checklist template
 // has boxes and fits one screen; every record in docs/release/checklists/ is named vX.Y.Z.md; the README's
-// "Install layout" rows up to v0.2.0 equal C1's paths and targets and the files the build made or the tree has; the checklist,
+// "Install layout" rows up to v0.3.0 equal C1's paths and targets and the files the build made or the tree has; the checklist,
 // the release step file and the README keep the word rule (GLOSSARY.md).
 import fs from "node:fs";
 import path from "node:path";
@@ -36,7 +36,13 @@ export const C1_V0_2_0 = [
     target: null,
   },
 ];
-const C1 = [...C1_V0_1_0.map((c) => ({ ...c, from: "v0.1.0" })), ...C1_V0_2_0.map((c) => ({ ...c, from: "v0.2.0" }))];
+// C1 paths_added_v0_3_0 (stage 2, contract CT1): the tree layout and its built Agents mod.
+export const C1_V0_3_0 = [mod("tree-side", ["main.js", "mod.json"]), file("layouts/tree.json", "layouts/tree.json")];
+const C1 = [
+  ...C1_V0_1_0.map((c) => ({ ...c, from: "v0.1.0" })),
+  ...C1_V0_2_0.map((c) => ({ ...c, from: "v0.2.0" })),
+  ...C1_V0_3_0.map((c) => ({ ...c, from: "v0.3.0" })),
+];
 // shortcut: the home part of a README target is checked by its ends only (see above); a mistyped middle passes.
 function targetOk(readmeTarget, target) {
   if (target === null) return readmeTarget !== "";
@@ -86,7 +92,7 @@ function built(root, src) {
 }
 
 // The README's rows and the files against C1's paths up to `version` (a v0.1.0 build never sees the v0.2.0 rows).
-export function installProblems(root, readme, version = "v0.2.0") {
+export function installProblems(root, readme, version = "v0.3.0") {
   const rows = installRows(readme, version);
   const paths = C1.filter((c) => atOrBelow(c.from, version));
   const problems = rows.filter((r) => !paths.some((c) => c.src === r.src)).map((r) => `README install table: ${r.src} is not in C1`);

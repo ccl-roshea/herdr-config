@@ -26,6 +26,15 @@ Job: hold the operator's Herdr configuration, and release it for `cfg` to instal
 
 - A host gets this through `cfg`: its `herdr` component pins a release tag here.
 - Upgrade: raise that pin in `cfg`, then `cfg sync`.
+- Minimum Herdr: 0.1.21 (from v0.3.0). Layout `tree` is a copy of Herdr 0.1.21's `main`; on an older Herdr it may not load.
+
+### Layouts
+
+| Layout | What it is | From |
+|---|---|---|
+| `cao` | the CAO window: CAO sessions, their agents, Schedules and Workflows | v0.1.0 |
+| `focus` | one space at a time, with a status line | v0.2.0 |
+| `tree` | Herdr's `main` with the CAO sessions list, an Agents list (`tree-side`) and the CAO status bar | v0.3.0 |
 
 ### Install layout
 
@@ -53,6 +62,8 @@ the folder (Herdr writes its own type files into a mod folder). How to release: 
 | `bin/teardown` | `teardown` | `/usr/bin/teardown` | v0.2.0 |
 | `bin/herdr-recover` | `herdr-recover` | `/usr/bin/herdr-recover` | v0.2.0 |
 | `claude-marketplace/` | `.claude-plugin/marketplace.json`, `plugins/herdr-recover/.claude-plugin/plugin.json`, `plugins/herdr-recover/session-label` | a path `cfg` chooses; the plugin is installed from the marketplace `herdr-config` | v0.2.0 |
+| `dist/mods/tree-side/` | `main.js`, `mod.json` | `~/.config/herdr-app/mods/tree-side/` | v0.3.0 |
+| `layouts/tree.json` | `tree.json` | `~/.config/herdr-app/layouts/tree.json` | v0.3.0 |
 
 `settings.json` is never in the tarball: it stays in `cfg`, because Herdr writes it.
 

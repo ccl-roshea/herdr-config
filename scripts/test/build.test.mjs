@@ -24,8 +24,18 @@ const copyRepo = (name) => {
   return root;
 };
 
-test("the build list is the side mod, then the status mod, then the tabs mod, then the panel mod", () => {
-  assert.deepEqual(BUILD_MODS, ["cao-window-side", "cao-window-status", "cao-window-tabs", "cao-window-panel"]);
+test("the build list is the side mod, then the status mod, then the tabs mod, then the panel mod, then the tree mod", () => {
+  assert.deepEqual(BUILD_MODS, ["cao-window-side", "cao-window-status", "cao-window-tabs", "cao-window-panel", "tree-side"]);
+});
+
+test("the tree mod bundles the library (lib/tree.js with it), then its main.js", () => {
+  const list = bundleFileList(repo, "tree-side").map((f) => path.relative(repo, f));
+  assert.equal(list.at(-1), "mods/tree-side/main.js");
+  assert.ok(list.includes("lib/tree.js"));
+  assert.ok(
+    list.slice(0, -1).every((f) => f.startsWith("lib/")),
+    "the library comes first",
+  );
 });
 
 test("the panel mod bundles the library, then dialog.js, sidebar.js, templates.js, then main.js", () => {
@@ -57,7 +67,7 @@ test("the file list is lib/*.js, then the mod's other .js, then main.js, each gr
   );
 });
 
-test("the build writes the side mod (main.js, mod.json, three drawings), the status mod (main.js, mod.json), the tabs mod (main.js, mod.json, two drawings) and the panel mod (main.js, mod.json), and nothing else anywhere", () => {
+test("the build writes the side mod (main.js, mod.json, three drawings), the status mod (main.js, mod.json), the tabs mod (main.js, mod.json, two drawings), the panel mod and the tree mod (main.js, mod.json each), and nothing else anywhere", () => {
   const root = copyRepo("one");
   const before = listTree(root);
   buildMods(root);
@@ -76,6 +86,8 @@ test("the build writes the side mod (main.js, mod.json, three drawings), the sta
     "dist/mods/cao-window-tabs/main.js",
     "dist/mods/cao-window-tabs/mod.json",
     "dist/mods/cao-window-tabs/workflows.svg",
+    "dist/mods/tree-side/main.js",
+    "dist/mods/tree-side/mod.json",
   ]);
   for (const mod of BUILD_MODS) {
     const main = fs.readFileSync(path.join(root, "dist/mods", mod, "main.js"), "utf8");

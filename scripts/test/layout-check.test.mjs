@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkCaoLayout, checkLayouts, checkOtherLayout } from "../lib/layout-check.mjs";
+import { checkCaoLayout, checkLayouts, checkOtherLayout, checkTreeLayout } from "../lib/layout-check.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "layout-check-test-"));
@@ -183,6 +183,111 @@ test("the real layouts/cao.json holds the hidden cao-window-panel block right af
     max: 900,
     content: { mod: "cao-window-panel", props: C5_PROPS },
   });
+});
+
+// Layout `tree` (functional-spec.md, layout-check rules 1-6): Herdr 0.1.21's `main` plus the CAO blocks and tree-side.
+const readRepo = (rel) => JSON.parse(fs.readFileSync(path.join(repo, rel), "utf8"));
+const FIXTURE = "test/fixtures/main-0.1.21.json";
+const nodeOf = (node, id) => (node.id === id ? node : (node.children ?? []).map((c) => nodeOf(c, id)).find(Boolean));
+// A deep copy of the real tree.json with one change made by `change(copy)`.
+const treeWith = (change) => {
+  const copy = readRepo("layouts/tree.json");
+  change(copy);
+  return copy;
+};
+const checkTree = (tree, modExists = all) => checkTreeLayout(tree, readRepo(FIXTURE), modExists);
+
+test("the real layouts/tree.json passes the tree rules against the 0.1.21 fixture", () => {
+  assert.deepEqual(checkTree(readRepo("layouts/tree.json")), []);
+});
+
+test("tree.json: a fixture node that drifted fails rule 1, naming where", () => {
+  const problems = checkTree(treeWith((t) => (nodeOf(t, "sidebar-top").size = { px: 50 })));
+  assert.equal(problems.length, 1, problems.join("\n"));
+  assert.match(problems[0], /differs from test\/fixtures\/main-0\.1\.21\.json at .*sidebar-top/);
+  assert.equal(checkTree(treeWith((t) => delete t.options.helpers)).length, 1, "a root option dropped");
+  assert.equal(checkTree(treeWith((t) => nodeOf(t, "work").children.push({ id: "extra", type: "row", children: [] }))).length, 1);
+});
+
+test("tree.json: an agents block that does not run tree-side, or whose mod has no folder, fails rule 2", () => {
+  const problems = checkTree(treeWith((t) => (nodeOf(t, "agents").content = { mod: "sheet-side", props: { part: "agents" } })));
+  assert.ok(
+    problems.some((p) => /agents: runs sheet-side, want tree-side/.test(p)),
+    problems.join("\n"),
+  );
+  assert.deepEqual(
+    checkTree(readRepo("layouts/tree.json"), (m) => m !== "tree-side"),
+    ["agents: mod tree-side has no folder in mods/ or dist/mods/"],
+  );
+});
+
+test("tree.json: a CAO block off cao-local fails rule 3", () => {
+  const problems = checkTree(treeWith((t) => (nodeOf(t, "cao-sessions").content.props.machine = "cao")));
+  assert.ok(
+    problems.some((p) => /cao-sessions: machine is "cao", want "cao-local"/.test(p)),
+    problems.join("\n"),
+  );
+});
+
+test("tree.json: CAO props that differ fail rule 3, except section and host", () => {
+  assert.deepEqual(checkTree(treeWith((t) => (nodeOf(t, "status").content.props.quietMinutes = 5))), [
+    "status: prop quietMinutes differs from cao-sessions",
+  ]);
+  assert.deepEqual(checkTree(treeWith((t) => (nodeOf(t, "cao-window-panel").content.props.host = "dialog"))), []);
+  assert.deepEqual(checkTree(treeWith((t) => (nodeOf(t, "cao-sessions").content.mod = "cao-window-toast"))), [
+    "cao-sessions: cao-window-toast is not shipped",
+  ]);
+});
+
+test("tree.json: a cao-window-panel block that is shown, or missing, fails rule 4", () => {
+  assert.deepEqual(checkTree(treeWith((t) => (nodeOf(t, "cao-window-panel").hidden = false))), [
+    'no hidden block "cao-window-panel" running cao-window-panel',
+  ]);
+  const gone = checkTree(
+    treeWith((t) => {
+      const sheet = nodeOf(t, "sheet");
+      sheet.children = sheet.children.filter((c) => c.id !== "cao-window-panel");
+    }),
+  );
+  assert.ok(gone.includes('no hidden block "cao-window-panel" running cao-window-panel'), gone.join("\n"));
+});
+
+test("tree.json holds the CAO blocks where the spec puts them, with cao.json's props", () => {
+  const tree = readRepo("layouts/tree.json");
+  const caoProps = nodeOf(readRepo("layouts/cao.json"), "cao-sessions").content.props;
+  assert.deepEqual(
+    nodeOf(tree, "sidebar-lists").children.map((c) => c.id),
+    ["spaces", "cao-sessions", "agents"],
+  );
+  assert.deepEqual(nodeOf(tree, "cao-sessions").content, { mod: "cao-window-side", props: caoProps });
+  assert.deepEqual(nodeOf(tree, "agents").content, { mod: "tree-side", props: { machine: "cao-local", caoPort: 9889 } });
+  assert.deepEqual(nodeOf(tree, "agents").size, { weight: 3 });
+  assert.deepEqual(nodeOf(tree, "cao-sessions").size, { weight: 1 });
+  assert.deepEqual(
+    nodeOf(tree, "work").children.map((c) => c.id),
+    ["tabs", "work-body", "status"],
+  );
+  assert.deepEqual(nodeOf(tree, "status").size, { px: 28 });
+  assert.deepEqual(
+    nodeOf(tree, "sheet").children.map((c) => c.id),
+    ["main", "panel", "cao-window-panel"],
+  );
+  assert.equal(tree.title, undefined);
+});
+
+test("checkLayouts checks layouts/tree.json with the tree rules, not the only-cao.json rule", () => {
+  const root = path.join(tmp, "tree-repo");
+  fs.mkdirSync(path.join(root, "layouts"), { recursive: true });
+  for (const m of ["cao-window-side", "cao-window-status", "cao-window-panel", "tree-side"])
+    fs.mkdirSync(path.join(root, "dist/mods", m), { recursive: true });
+  fs.cpSync(path.join(repo, FIXTURE), path.join(root, FIXTURE));
+  fs.writeFileSync(path.join(root, "layouts/cao.json"), JSON.stringify(layout(brand, side())));
+  fs.cpSync(path.join(repo, "layouts/tree.json"), path.join(root, "layouts/tree.json"));
+  assert.deepEqual(checkLayouts(root, []), []);
+  fs.writeFileSync(path.join(root, "layouts/tree.json"), JSON.stringify(treeWith((t) => (nodeOf(t, "agents").content.mod = "sheet-side"))));
+  assert.deepEqual(checkLayouts(root, []), ["layouts/tree.json: agents: runs sheet-side, want tree-side"]);
+  fs.rmSync(path.join(root, FIXTURE));
+  assert.match(checkLayouts(root, []).join("\n"), /test\/fixtures\/main-0\.1\.21\.json: missing/);
 });
 
 test("the real layouts/cao.json passes", () => {

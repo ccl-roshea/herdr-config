@@ -1,5 +1,6 @@
-// The scratch Herdr home (BR3.1, BR3.2): the built mods and layout `cao` with only caoPort pointed at the fake
-// server, the headless sway config, then, in the scratch core, the CAO machine and labelled stand-in terminals for the fixture CAO sessions.
+// The scratch Herdr home (BR3.1, BR3.2): the built mods and layouts `cao` and `tree` with only caoPort pointed at the
+// fake server, the headless sway config, then, in the scratch core, the CAO machine and labelled stand-in terminals for
+// the fixture CAO sessions, and (for case T1) normal stand-in agents in scratch spaces.
 // hc flags from `hc machine add --help` (--via, --name, --session) and `hc run --help` (--bg, --no-parent, --on,
 // --label); the labels are the ones the mods read (cao.session, cao.terminal_id).
 import fs from "node:fs";
@@ -23,9 +24,13 @@ export function prepareHome(root, port, { repo = REPO } = {}) {
   if (!fs.existsSync(mods)) throw new Error(`scratch home: ${mods} is missing (run the build first)`);
   const app = path.join(root, "app");
   fs.cpSync(mods, path.join(app, "mods"), { recursive: true });
-  const layout = JSON.parse(fs.readFileSync(path.join(repo, "layouts", "cao.json"), "utf8"));
   fs.mkdirSync(path.join(app, "layouts"), { recursive: true });
-  fs.writeFileSync(path.join(app, "layouts", "cao.json"), `${JSON.stringify(scratchLayout(layout, port), null, 2)}\n`);
+  for (const name of ["cao.json", "tree.json"]) {
+    const layout = JSON.parse(fs.readFileSync(path.join(repo, "layouts", name), "utf8"));
+    fs.writeFileSync(path.join(app, "layouts", name), `${JSON.stringify(scratchLayout(layout, port), null, 2)}\n`);
+  }
+  // Herdr runs an agent's argv in the interactive shell; zsh with no .zshrc would stop at its new-user menu.
+  fs.writeFileSync(path.join(root, "home", ".zshrc"), "");
 }
 
 // The headless compositor's own config (BR2.5): read by `sway -c`, never the operator's (HOME is scratch).
@@ -59,6 +64,21 @@ export function standInArgs(session, terminalId) {
   ];
 }
 
+// Normal (non-CAO) stand-in agents for case T1: each a new Herdr space whose program reports one state by OSC 7501
+// (`ESC ] 7501 ; state=<word>:app=<name> BEL`, Herdr's agent report) and then sleeps. [space name, state].
+export const NORMAL_STAND_INS = [
+  ["tree-a", "working"],
+  ["tree-b", "idle"],
+];
+const STATES = new Set(["working", "blocked", "idle", "done"]);
+const REPORT = "printf '\\033]7501;state=%s:app=stand-in\\007' \"$1\"; exec sleep 3600";
+
+export function normalStandInArgs(name, state) {
+  if (!NAME.test(name)) throw new Error(`normal stand-in: bad space name ${name}`);
+  if (!STATES.has(state)) throw new Error(`normal stand-in: bad state ${state}`);
+  return ["do", "space.new", JSON.stringify({ name, argv: ["sh", "-c", REPORT, "stand-in", state], focus: false })];
+}
+
 const must = (r, what) => {
   if (r.error || r.status !== 0)
     throw new Error(`${what} failed (${r.error?.message ?? `exit ${r.status}`}): ${(r.stderr || r.stdout || "").trim()}`);
@@ -68,4 +88,21 @@ export function setupCao(run, sessions, { runIsoFn = runIso } = {}) {
   must(runIsoFn(run, "hc", machineAddArgs()), `hc ${machineAddArgs().join(" ")}`);
   for (const t of sessions.flatMap((s) => s.terminals))
     must(runIsoFn(run, "hc", standInArgs(t.session_name, t.id)), `stand-in ${t.session_name}/${t.id}`);
+}
+
+// Starts NORMAL_STAND_INS in the scratch window; returns their terminal addresses (`herdr-app do` prints what it made).
+export function startNormalAgents(run, { runIsoFn = runIso } = {}) {
+  return NORMAL_STAND_INS.map(([name, state]) => {
+    const r = runIsoFn(run, "herdr-app", normalStandInArgs(name, state));
+    must(r, `stand-in ${name}`);
+    let made;
+    try {
+      made = JSON.parse(r.stdout);
+    } catch {
+      made = null;
+    }
+    if (typeof made?.terminal !== "string")
+      throw new Error(`stand-in ${name}: herdr-app printed no terminal: ${String(r.stdout).slice(0, 200)}`);
+    return made.terminal;
+  });
 }
