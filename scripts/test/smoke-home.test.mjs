@@ -7,6 +7,7 @@ import { loadFixtures } from "../smoke/fake-cao.mjs";
 import {
   NORMAL_STAND_INS,
   machineAddArgs,
+  makeScratchFolders,
   makeScratchRepo,
   normalStandInArgs,
   prepareHome,
@@ -162,6 +163,34 @@ test("makeScratchRepo: a failing git step stops with its reason; a root that is 
   const real = makeScratchRepo(scratch());
   assert.ok(fs.existsSync(path.join(real.main, ".git")));
   assert.ok(fs.existsSync(path.join(real.worktree, ".git")));
+});
+
+// U3 (T3): folders not in git, under the run's root only.
+test("makeScratchFolders: makes each folder under <root>/folders/ and returns their absolute paths", () => {
+  const root = scratch();
+  const out = makeScratchFolders(root, ["notes/a", "notes/b"]);
+  const want = ["a", "b"].map((n) => path.join(root, "folders", "notes", n));
+  assert.deepEqual(out, { kind: "folders", paths: want });
+  for (const p of want) assert.ok(fs.statSync(p).isDirectory(), p);
+});
+
+test("makeScratchFolders: a root that is not a /tmp/hs-* scratch root is refused, nothing written", () => {
+  for (const root of ["/home/x", "/tmp/other", "/tmp/hs-x/deeper", "", null]) {
+    const out = makeScratchFolders(root, ["notes/a"]);
+    assert.equal(out.kind, "error", String(root));
+    assert.match(out.reason, /scratch root/);
+  }
+  assert.equal(fs.existsSync("/tmp/other/folders"), false);
+});
+
+test("makeScratchFolders: an empty, absolute or .. path is refused before any folder is made", () => {
+  const root = scratch();
+  for (const rels of [["notes/a", ""], ["notes/a", "/etc/x"], ["notes/a", "../x"], ["notes/../../x"], "notes/a", [42]]) {
+    const out = makeScratchFolders(root, rels);
+    assert.equal(out.kind, "error", JSON.stringify(rels));
+    assert.match(out.reason, /folder/);
+  }
+  assert.equal(fs.existsSync(path.join(root, "folders")), false);
 });
 
 test("prepareHome fails with a clear reason when the mods are not built", () => {

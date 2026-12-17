@@ -1,6 +1,8 @@
 // The Agents section of the `tree` layout (block `agents`): the heading "Agents", then agents on this computer grouped
 // under a repository heading and a worktree heading (branch, or short commit when detached), then every other agent as
-// a plain line (also when its git lookup failed or never answered); each agent line is its name and Herdr's status
+// a folder heading tree (U3): agents on this computer with no repository facts (not in git, bare, or a lookup pending or
+// failed) under their folders, nested from the deepest folder they share, `~` for Herdr's home(); then remote and
+// folderless agents as plain lines. Each agent line is its name and Herdr's status
 // mark, drawn as a cao-window-side row. With no agent at all it draws one dim "No agents" line, not clickable (U11).
 // A click on an agent line focuses the agent (or peeks at one without a pane). The rules live in lib/tree.js; this file reads Herdr's live data and draws.
 // Why its own mod: Herdr's sheet-side cannot be grown into the tree, and the CAO mods stay as they are in `cao`.
@@ -12,7 +14,7 @@
 // It never runs hc or fetch, writes a file, or writes a caowin.* key. Its props (machine, caoPort) are for U5.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, run, theme, setShared, exec, checking, window } from "herdr";
+import { agents, terminals, run, theme, setShared, exec, checking, window, home } from "herdr";
 import { shapeMark } from "./ui.js";
 import { REFRESH_MS, buildTree, clickAction, dueLookups, lookupRepo, lookupStep, refreshTick, repoKey, toAgentEntries } from "./tree.js";
 
@@ -82,7 +84,9 @@ export default class TreeSide extends View {
     const t = theme();
     const entries = toAgentEntries(agents(), terminals());
     if (!checking()) this.lookups(entries, cx);
-    const tree = buildTree({ agents: entries, repos: this.repos });
+    const h = home();
+    // folder headings are drawn as U2's headings (headingView); an unknown home names no folder `~`
+    const tree = buildTree({ agents: entries, repos: this.repos, home: typeof h === "string" && h !== "" ? h : null });
     const lines = tree.lines ?? [];
     this.publish(lines);
     return v_flex().id("tree-side").size_full().min_h(0).overflow_y_scrollbar().bg(t.chrome)

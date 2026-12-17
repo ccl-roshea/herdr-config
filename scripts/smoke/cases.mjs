@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { runIso } from "./iso.mjs";
-import { makeScratchRepo, standInArgs, startNormalAgents } from "./home.mjs";
+import { makeScratchFolders, makeScratchRepo, standInArgs, startNormalAgents } from "./home.mjs";
 
 const POLL_MS = 15_000;
 const DOWN_POLL_MS = 75_000; // the side mod probes /health once a minute (mods/cao-window-side HEALTH_MS = 60 s), plus a margin
@@ -76,6 +76,29 @@ export function repoProblems(lines, { repo, worktrees }) {
     const n = block.slice(i + 1, until(i, block, 1)).filter((l) => l?.kind === "agent" && l.depth === 2).length;
     return n === 1 ? [] : [`worktree ${wt} has ${n} agent lines, wanted 1`];
   });
+}
+
+// T3: in tree-side's lines, a heading `parent` at any depth d whose block (the lines after it deeper than d) holds at
+// depth d+1 exactly a heading per child, each with exactly one agent line at d+2 under it.
+export function folderProblems(lines, { parent, children }) {
+  const list = Array.isArray(lines) ? lines : [];
+  const at = list.findIndex((l) => l?.kind === "heading" && l.parts?.[0] === parent);
+  if (at === -1) return [`tree-side.lines has no folder heading ${parent}`];
+  const d = list[at].depth;
+  const blockOf = (rows, from, depth) => {
+    const i = rows.findIndex((l, k) => k > from && !(l?.depth > depth));
+    return rows.slice(from + 1, i === -1 ? rows.length : i);
+  };
+  const block = blockOf(list, at, d);
+  const out = children.flatMap((name) => {
+    const i = block.findIndex((l) => l?.kind === "heading" && l.depth === d + 1 && l.parts?.[0] === name);
+    if (i === -1) return [`folder ${parent} has no heading ${name}`];
+    const n = blockOf(block, i, d + 1).filter((l) => l?.kind === "agent" && l.depth === d + 2).length;
+    return n === 1 ? [] : [`folder ${name} has ${n} agent lines, wanted 1`];
+  });
+  for (const l of block.filter((x) => x?.depth === d + 1 && !(x.kind === "heading" && children.includes(x.parts?.[0]))))
+    out.push(`folder ${parent} has an extra line ${l.kind === "agent" ? l.target?.address : l.parts?.[0]} at depth ${d + 1}`);
+  return out;
 }
 
 // Herdr writes why a layout file was refused to <name>.error beside it.
@@ -355,6 +378,29 @@ async function t2(ctx) {
   return [...problems, ...(tree.problem ? [tree.problem] : []), ...statusCheck("cao")(ctx)];
 }
 
+// T3: scratch folders notes/a and notes/b under the run's root (not in git), one stand-in in each, tree shown until
+// tree-side nests them notes > a, b at whatever depth the other agents' folders put notes, then back to cao.
+const T3_FOLDERS = { parent: "notes", children: ["a", "b"] };
+async function t3(ctx) {
+  const made = makeScratchFolders(ctx.run.root, ["notes/a", "notes/b"]);
+  if (made.kind !== "folders") return [made.reason];
+  const [a, b] = made.paths;
+  const list = [
+    ["f-a", "idle", a],
+    ["f-b", "working", b],
+  ];
+  startNormalAgents(ctx.run, { runIsoFn: ctx.runIsoFn, list });
+  layoutSwitch(ctx, "tree");
+  const problems = await poll(
+    () => [...statusCheck("tree")(ctx), ...folderProblems(readShared(ctx.run.root)["tree-side.lines"], T3_FOLDERS)],
+    ctx.sleep,
+  );
+  const tree = shot(ctx, "T3-tree");
+  layoutSwitch(ctx, "cao");
+  await ctx.sleep(SETTLE_MS);
+  return [...problems, ...(tree.problem ? [tree.problem] : []), ...statusCheck("cao")(ctx)];
+}
+
 const poller = (check) => (ctx) => poll(() => check(ctx), ctx.sleep);
 
 export const CASES = [
@@ -371,6 +417,7 @@ export const CASES = [
   { id: "C9", title: "the bar help opens", run: c9 },
   { id: "T1", title: "tree shows every agent", run: t1 },
   { id: "T2", title: "tree groups by repository and worktree", run: t2 },
+  { id: "T3", title: "tree groups folders not in git", run: t3 },
   {
     id: "C3",
     title: "server down shown",

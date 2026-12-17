@@ -1,7 +1,7 @@
 // The scratch Herdr home (BR3.1, BR3.2): the built mods and layouts `cao` and `tree` with only caoPort pointed at the
 // fake server, the headless sway config, then, in the scratch core, the CAO machine and labelled stand-in terminals for
-// the fixture CAO sessions, normal stand-in agents in scratch spaces (cases T1, T2), and (for T2) a scratch git
-// repository with one linked worktree under the run's root.
+// the fixture CAO sessions, normal stand-in agents in scratch spaces (cases T1, T2, T3), (for T2) a scratch git
+// repository with one linked worktree under the run's root, and (for T3) scratch folders not in git under it.
 // hc flags from `hc machine add --help` (--via, --name, --session) and `hc run --help` (--bg, --no-parent, --on,
 // --label); the labels are the ones the mods read (cao.session, cao.terminal_id).
 // git runs with argument arrays in the scratch env only (no system or operator config), never through runIso: it never
@@ -110,6 +110,27 @@ export function makeScratchRepo(root, { runGit = runScratchGit } = {}) {
   ])
     must(runGit(args, { cwd, env }), `git ${args[0]}`);
   return { main, worktree };
+}
+
+// T3's scratch folders, not in git: each relative path made under <root>/folders/. Its own root check (not only
+// isoEnv's), and every path checked before any folder is made; refusals are outcomes, not throws.
+const SCRATCH_ROOT = /^\/tmp\/hs-[^/]+$/;
+const badRel = (rel) =>
+  typeof rel !== "string" || rel === "" || path.isAbsolute(rel) || rel.split(/[\\/]/).includes("..") ? `bad folder ${rel}` : null;
+
+export function makeScratchFolders(root, rels) {
+  if (typeof root !== "string" || !SCRATCH_ROOT.test(root))
+    return { kind: "error", reason: `${root} is not a scratch root under /tmp/hs-` };
+  if (!Array.isArray(rels)) return { kind: "error", reason: "scratch folders: no folder list" };
+  const bad = rels.map(badRel).find((r) => r !== null);
+  if (bad) return { kind: "error", reason: `scratch folders: ${bad}` };
+  const paths = rels.map((rel) => path.join(root, "folders", rel));
+  try {
+    for (const p of paths) fs.mkdirSync(p, { recursive: true });
+  } catch (e) {
+    return { kind: "error", reason: `scratch folders: ${e.message}` };
+  }
+  return { kind: "folders", paths };
 }
 
 const must = (r, what) => {

@@ -7,6 +7,7 @@ import {
   CASES,
   downProblems,
   findWindow,
+  folderProblems,
   readShared,
   repoProblems,
   runCases,
@@ -55,11 +56,36 @@ test("readShared reads the scratch shared.json and tolerates a missing or half-w
   assert.deepEqual(readShared(root), { layout: "cao" });
 });
 
-test("the cases run C1, C2, C5 to C9 on cao with the server up, then T1 and T2 (tree, server still up), then C3 (down), then C4", () => {
+test("the cases run C1, C2, C5 to C9 on cao with the server up, then T1 to T3 (tree, server still up), then C3 (down), then C4", () => {
   assert.deepEqual(
     CASES.map((c) => c.id),
-    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "C3", "C4"],
+    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "C3", "C4"],
   );
+});
+
+// T3's lines: notes at any depth, with exactly headings a and b one level down, one agent line under each.
+const FOLDERS = { parent: "notes", children: ["a", "b"] };
+const notesAt = (d) => [hd("notes", d), hd("a", d + 1), ag("t30", d + 2), hd("b", d + 1), ag("t31", d + 2)];
+
+test("T3's check: heading notes at any depth holding exactly a and b, one agent line under each", () => {
+  assert.deepEqual(folderProblems(notesAt(0), FOLDERS), []);
+  assert.deepEqual(folderProblems([hd("hs-x", 0), ag("t1", 1), hd("folders", 1), ...notesAt(2), ag("t9", 0)], FOLDERS), []);
+  assert.deepEqual(folderProblems([...GROUPED, ...notesAt(0)], FOLDERS), []);
+});
+
+test("T3's check: a missing notes heading or child, an extra line under notes, or a wrong agent count fails, naming it", () => {
+  assert.deepEqual(folderProblems([ag("t30", 0), ag("t31", 0)], FOLDERS), ["tree-side.lines has no folder heading notes"]);
+  assert.deepEqual(folderProblems(undefined, FOLDERS), ["tree-side.lines has no folder heading notes"]);
+  assert.deepEqual(folderProblems([hd("notes", 0), hd("a", 1), ag("t30", 2), ag("t31", 2)], FOLDERS), [
+    "folder a has 2 agent lines, wanted 1",
+    "folder notes has no heading b",
+  ]);
+  assert.deepEqual(folderProblems([...notesAt(0), hd("c", 1), ag("t32", 2)], FOLDERS), ["folder notes has an extra line c at depth 1"]);
+  assert.deepEqual(folderProblems([...notesAt(0), ag("t32", 1)], FOLDERS), ["folder notes has an extra line t32 at depth 1"]);
+  // b outside notes's block (shallower) is misplaced: notes has no b
+  assert.deepEqual(folderProblems([hd("notes", 1), hd("a", 2), ag("t30", 3), hd("b", 1), ag("t31", 2)], FOLDERS), [
+    "folder notes has no heading b",
+  ]);
 });
 
 // T2's lines as tree-side draws them: repository r, worktrees main and feat-x, one agent under each.
@@ -175,14 +201,25 @@ function world(opts = {}) {
   const treeLines = () => {
     const shown = opts.treeDrops ? started.slice(0, -1) : started;
     const line = (a, depth) => ({ kind: "agent", depth, target: { address: a.address, hasPane: true } });
-    const inRepo = opts.noRepo ? [] : shown.filter((a) => a.folder);
+    const inRepo = opts.noRepo ? [] : shown.filter((a) => a.folder?.includes("/repos/"));
     const grouped = inRepo.length
       ? [
           { kind: "heading", depth: 0, parts: ["r"] },
           ...inRepo.flatMap((a) => [{ kind: "heading", depth: 1, parts: [WT[path.basename(a.folder)]] }, line(a, 2)]),
         ]
       : [];
-    return [...grouped, ...shown.filter((a) => !inRepo.includes(a)).map((a) => line(a, 0))];
+    // T3's stand-ins in <root>/folders/notes/<name>: root > folders > notes > <name> (opts.noFolders: stay plain)
+    const inFolders = opts.noFolders ? [] : shown.filter((a) => a.folder?.includes("/folders/"));
+    const folders = inFolders.length
+      ? [
+          { kind: "heading", depth: 0, parts: [path.basename(root)] },
+          { kind: "heading", depth: 1, parts: ["folders"] },
+          { kind: "heading", depth: 2, parts: ["notes"] },
+          ...inFolders.flatMap((a) => [{ kind: "heading", depth: 3, parts: [path.basename(a.folder)] }, line(a, 4)]),
+        ]
+      : [];
+    const plain = shown.filter((a) => !inRepo.includes(a) && !inFolders.includes(a));
+    return [...grouped, ...folders, ...plain.map((a) => line(a, 0))];
   };
   const write = () =>
     fs.writeFileSync(
@@ -307,7 +344,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   const results = await runCases(w.run, w.options);
   assert.deepEqual(
     results.map((r) => [r.id, r.status, r.problems.join("; ")]),
-    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "C3", "C4"].map((id) => [id, "ok", ""]),
+    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "C3", "C4"].map((id) => [id, "ok", ""]),
   );
   assert.deepEqual(w.moves[0], AT.welcomeClose);
   const firstDo = w.calls.findIndex((c) => c[1] === "do");
@@ -330,11 +367,13 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   for (const c of wtypes) assert.deepEqual(c.slice(1, 3), ["-s", "400"], c.join(" "));
   assert.deepEqual(
     w.calls.filter((c) => c[1] === "do" && c[2] === "layout.switch").map((c) => c.at(-1)),
-    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "main"],
+    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
   );
   // T1 started the two normal stand-ins before it showed tree, and screenshot tree before it switched back; T2 made
-  // the scratch repository, then started one stand-in in its main checkout and one in its worktree
+  // the scratch repository, then started one stand-in in its main checkout and one in its worktree; T3 made the
+  // scratch folders notes/a and notes/b and started one stand-in in each
   const repo = path.join(w.run.root, "repos");
+  const notes = path.join(w.run.root, "folders", "notes");
   assert.deepEqual(
     w.calls.filter((c) => c[2] === "space.new"),
     [
@@ -342,8 +381,12 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
       ["herdr-app", ...normalStandInArgs("tree-b", "idle")],
       ["herdr-app", ...normalStandInArgs("r-main", "idle", path.join(repo, "r"))],
       ["herdr-app", ...normalStandInArgs("r-feat", "working", path.join(repo, "r-feat-x"))],
+      ["herdr-app", ...normalStandInArgs("f-a", "idle", path.join(notes, "a"))],
+      ["herdr-app", ...normalStandInArgs("f-b", "working", path.join(notes, "b"))],
     ],
   );
+  assert.ok(fs.statSync(path.join(notes, "b")).isDirectory());
+  assert.ok(fs.existsSync(path.join(w.options.shotDir, "T3-tree.png")));
   assert.deepEqual(
     w.gitCalls.map((c) => c[0][0]),
     ["init", "commit", "worktree"],
@@ -429,7 +472,7 @@ test("a case whose state never comes is a FAIL with its reason after the poll ti
   assert.equal(c2.status, "fail");
   assert.match(c2.problems.join(), /cao-beta/);
   assert.ok(w.lines.includes("FAIL C2 CAO sessions appear"));
-  assert.equal(results.length, 11);
+  assert.equal(results.length, 12);
 });
 
 test("a tree that never groups the repository fails T2 with what is missing; C3 and C4 still run", async () => {
@@ -439,6 +482,21 @@ test("a tree that never groups the repository fails T2 with what is missing; C3 
   assert.deepEqual(r.T2.problems, ["tree-side.lines has no repository heading r"]);
   assert.equal(r.C3.status, "ok");
   assert.ok(w.lines.includes("FAIL T2 tree groups by repository and worktree"));
+});
+
+test("a tree that never groups the scratch folders fails T3 with what is missing; C3 and C4 still run", async () => {
+  const w = world({ noFolders: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.equal(r.T3.status, "fail");
+  assert.deepEqual(r.T3.problems, ["tree-side.lines has no folder heading notes"]);
+  assert.equal(r.C3.status, "ok");
+  assert.equal(r.C4.status, "ok");
+  assert.ok(w.lines.includes("FAIL T3 tree groups folders not in git"));
+  assert.deepEqual(
+    w.calls.filter((c) => c[1] === "do" && c[2] === "layout.switch").map((c) => c.at(-1)),
+    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
+    "T3 switches back to cao after it fails",
+  );
 });
 
 test("a tree that lists fewer agents than were started fails T1, naming the missing one; C3 and C4 still run", async () => {
