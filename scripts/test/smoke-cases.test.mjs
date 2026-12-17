@@ -8,6 +8,7 @@ import {
   downProblems,
   findWindow,
   readShared,
+  repoProblems,
   runCases,
   sessionsProblems,
   statusProblems,
@@ -54,10 +55,38 @@ test("readShared reads the scratch shared.json and tolerates a missing or half-w
   assert.deepEqual(readShared(root), { layout: "cao" });
 });
 
-test("the cases run C1, C2, C5 to C9 on cao with the server up, then T1 (tree, server still up), then C3 (down), then C4", () => {
+test("the cases run C1, C2, C5 to C9 on cao with the server up, then T1 and T2 (tree, server still up), then C3 (down), then C4", () => {
   assert.deepEqual(
     CASES.map((c) => c.id),
-    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "C3", "C4"],
+    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "C3", "C4"],
+  );
+});
+
+// T2's lines as tree-side draws them: repository r, worktrees main and feat-x, one agent under each.
+const hd = (label, depth) => ({ key: `h:${label}`, kind: "heading", parts: [label], depth, mark: "none", target: null });
+const ag = (address, depth) => ({ ...agentLineAt(address), depth });
+const agentLineAt = (address) => ({
+  key: `agent:${address}`,
+  kind: "agent",
+  parts: ["x"],
+  depth: 0,
+  mark: "ring",
+  target: { address, hasPane: true },
+});
+const GROUPED = [hd("r", 0), hd("main", 1), ag("t20", 2), hd("feat-x", 1), ag("t21", 2), ag("t10", 0)];
+const WANT = { repo: "r", worktrees: ["main", "feat-x"] };
+
+test("T2's check: one heading r at depth 0 with headings main and feat-x at depth 1, one agent line under each", () => {
+  assert.deepEqual(repoProblems(GROUPED, WANT), []);
+  assert.deepEqual(repoProblems([ag("t20", 0), ag("t21", 0)], WANT), ["tree-side.lines has no repository heading r"]);
+  assert.deepEqual(repoProblems(undefined, WANT), ["tree-side.lines has no repository heading r"]);
+  assert.deepEqual(repoProblems([hd("r", 0), hd("main", 1), ag("t20", 2), ag("t21", 2)], WANT), [
+    "worktree main has 2 agent lines, wanted 1",
+    "repository r has no worktree heading feat-x",
+  ]);
+  assert.deepEqual(
+    repoProblems([hd("r", 0), hd("main", 1), hd("feat-x", 1), ag("t21", 2), hd("other", 0), hd("x", 1), ag("t9", 2)], WANT),
+    ["worktree main has 0 agent lines, wanted 1"],
   );
 });
 
@@ -120,10 +149,23 @@ function world(opts = {}) {
     colors: { "cao-alpha": "a", "cao-beta": "b" },
   };
   const fake = { downed: false, requests: [], launched: [], down: async () => (fake.downed = true) };
-  // the stand-ins space.new started; tree-side lists them while layout tree is shown (opts.treeDrops: all but the last)
+  // the stand-ins space.new started; tree-side lists them while layout tree is shown (opts.treeDrops: all but the last).
+  // One started in a folder of the scratch repository goes under r and its worktree (opts.noRepo: stays plain).
   const started = [];
-  const treeLines = () =>
-    (opts.treeDrops ? started.slice(0, -1) : started).map((a) => ({ kind: "agent", target: { address: a, hasPane: true } }));
+  const gitCalls = [];
+  const WT = { r: "main", "r-feat-x": "feat-x" };
+  const treeLines = () => {
+    const shown = opts.treeDrops ? started.slice(0, -1) : started;
+    const line = (a, depth) => ({ kind: "agent", depth, target: { address: a.address, hasPane: true } });
+    const inRepo = opts.noRepo ? [] : shown.filter((a) => a.folder);
+    const grouped = inRepo.length
+      ? [
+          { kind: "heading", depth: 0, parts: ["r"] },
+          ...inRepo.flatMap((a) => [{ kind: "heading", depth: 1, parts: [WT[path.basename(a.folder)]] }, line(a, 2)]),
+        ]
+      : [];
+    return [...grouped, ...shown.filter((a) => !inRepo.includes(a)).map((a) => line(a, 0))];
+  };
   const write = () =>
     fs.writeFileSync(
       path.join(root, "app/shared.json"),
@@ -198,8 +240,8 @@ function world(opts = {}) {
     calls.push([cmd, ...args]);
     let out = { status: 0, stdout: "{}" };
     if (cmd === "herdr-app" && args[0] === "do" && args[1] === "space.new") {
-      started.push(`t${10 + started.length}`);
-      out = { status: 0, stdout: JSON.stringify({ space: "s", tab: "b", terminal: started.at(-1) }) };
+      started.push({ address: `t${10 + started.length}`, folder: JSON.parse(args[2]).folder });
+      out = { status: 0, stdout: JSON.stringify({ space: "s", tab: "b", terminal: started.at(-1).address }) };
     } else if (cmd === "herdr-app" && args[0] === "do") {
       ui.layout = args.at(-1);
       if (!opts.swapKeeps) Object.assign(ui, { form: null, help: false }); // a layout switch closes windows; the lease stays
@@ -235,8 +277,9 @@ function world(opts = {}) {
     log: (l) => lines.push(l),
     sleep: async (ms) => (clock += ms),
     now: () => clock,
+    runGit: (args, o) => (gitCalls.push([args, o.cwd]), { status: 0 }),
   };
-  return { run, calls, moves, ui, fake, lines, options };
+  return { run, calls, moves, ui, fake, lines, options, gitCalls };
 }
 
 const byId = (results) => Object.fromEntries(results.map((r) => [r.id, r]));
@@ -246,7 +289,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   const results = await runCases(w.run, w.options);
   assert.deepEqual(
     results.map((r) => [r.id, r.status, r.problems.join("; ")]),
-    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "C3", "C4"].map((id) => [id, "ok", ""]),
+    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "C3", "C4"].map((id) => [id, "ok", ""]),
   );
   assert.deepEqual(w.moves[0], AT.welcomeClose);
   const firstDo = w.calls.findIndex((c) => c[1] === "do");
@@ -269,17 +312,26 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   for (const c of wtypes) assert.deepEqual(c.slice(1, 3), ["-s", "400"], c.join(" "));
   assert.deepEqual(
     w.calls.filter((c) => c[1] === "do" && c[2] === "layout.switch").map((c) => c.at(-1)),
-    ["cao", "main", "cao", "tree", "cao", "main"],
+    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "main"],
   );
-  // T1 started the two normal stand-ins before it showed tree, and screenshot tree before it switched back
+  // T1 started the two normal stand-ins before it showed tree, and screenshot tree before it switched back; T2 made
+  // the scratch repository, then started one stand-in in its main checkout and one in its worktree
+  const repo = path.join(w.run.root, "repos");
   assert.deepEqual(
     w.calls.filter((c) => c[2] === "space.new"),
     [
       ["herdr-app", ...normalStandInArgs("tree-a", "working")],
       ["herdr-app", ...normalStandInArgs("tree-b", "idle")],
+      ["herdr-app", ...normalStandInArgs("r-main", "idle", path.join(repo, "r"))],
+      ["herdr-app", ...normalStandInArgs("r-feat", "working", path.join(repo, "r-feat-x"))],
     ],
   );
+  assert.deepEqual(
+    w.gitCalls.map((c) => c[0][0]),
+    ["init", "commit", "worktree"],
+  );
   assert.ok(fs.existsSync(path.join(w.options.shotDir, "T1-tree.png")));
+  assert.ok(fs.existsSync(path.join(w.options.shotDir, "T2-tree.png")));
   const r = byId(results);
   assert.deepEqual(r.C8.notes, ["C8: a swap to main with an edited form open closed the form (its typed text is lost)"]);
   assert.deepEqual(r.C9.notes, ["C9: Esc closed the bar help"]);
@@ -359,7 +411,16 @@ test("a case whose state never comes is a FAIL with its reason after the poll ti
   assert.equal(c2.status, "fail");
   assert.match(c2.problems.join(), /cao-beta/);
   assert.ok(w.lines.includes("FAIL C2 CAO sessions appear"));
-  assert.equal(results.length, 10);
+  assert.equal(results.length, 11);
+});
+
+test("a tree that never groups the repository fails T2 with what is missing; C3 and C4 still run", async () => {
+  const w = world({ noRepo: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.equal(r.T2.status, "fail");
+  assert.deepEqual(r.T2.problems, ["tree-side.lines has no repository heading r"]);
+  assert.equal(r.C3.status, "ok");
+  assert.ok(w.lines.includes("FAIL T2 tree groups by repository and worktree"));
 });
 
 test("a tree that lists fewer agents than were started fails T1, naming the missing one; C3 and C4 still run", async () => {

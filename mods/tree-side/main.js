@@ -1,20 +1,31 @@
-// The Agents section of the `tree` layout (block `agents`): the heading "Agents" and one line per agent Herdr lists in
-// agents(), each its name and Herdr's status mark, drawn as a cao-window-side row. A click focuses the agent (or peeks at
-// one without a pane). The rules live in lib/tree.js; this file reads Herdr's live data and draws.
+// The Agents section of the `tree` layout (block `agents`): the heading "Agents", then agents on this computer grouped
+// under a repository heading and a worktree heading (branch, or short commit when detached), then every other agent as
+// a plain line; each agent line is its name and Herdr's status mark, drawn as a cao-window-side row. A click focuses
+// the agent (or peeks at one without a pane). The rules live in lib/tree.js; this file reads Herdr's live data and draws.
 // Why its own mod: Herdr's sheet-side cannot be grown into the tree, and the CAO mods stay as they are in `cao`.
 // It publishes its lines to shared "tree-side.lines" (a read-only probe for the smoke test), only when they change.
-// It never runs exec, hc or fetch, writes a file, or writes a caowin.* key. Its props (machine, caoPort) are for U5.
+// The git lookups run async in cx.spawn through exec("git", ...) with three fixed read-only commands (lib/tree.js),
+// at most 4 at once, cached per machine|folder; render never awaits one and starts none while checking().
+// A Herdr timer redraws every REFRESH_MS (15 s) while the window is not known to be hidden, so the re-lookup runs even
+// when no agent pushes; it is never started while checking().
+// It never runs hc or fetch, writes a file, or writes a caowin.* key. Its props (machine, caoPort) are for U5.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, run, theme, setShared } from "herdr";
+import { agents, terminals, run, theme, setShared, exec, checking, window } from "herdr";
 import { shapeMark } from "./ui.js";
-import { buildTree, clickAction, toAgentEntries } from "./tree.js";
+import { REFRESH_MS, buildTree, clickAction, dueLookups, lookupRepo, lookupStep, refreshTick, repoKey, toAgentEntries } from "./tree.js";
 
 const LINES_KEY = "tree-side.lines";
+const GIT_TIMEOUT_MS = 5000;
 
 export default class TreeSide extends View {
-  init() {
+  init(_props, cx) {
     this.published = null;
+    this.repos = new Map();   // the lookup cache, changed only through lookupStep
+    if (checking()) return;
+    cx.timer.every(REFRESH_MS, (cx) => {
+      if (refreshTick({ visible: window()?.visible })) cx.notify();
+    });
   }
 
   // shared() re-renders every mod, so the lines are written only when they differ from the last ones written.
@@ -25,7 +36,30 @@ export default class TreeSide extends View {
     setShared(LINES_KEY, lines);
   }
 
+  // Expires stuck lookups, prunes unused keys, then starts the due ones; each answer lands by its token.
+  lookups(entries, cx) {
+    const now = Date.now();
+    this.repos = lookupStep(lookupStep(this.repos, { type: "expire", now }), { type: "prune", keys: entries.map(repoKey), now });
+    for (const key of dueLookups(entries, this.repos, now)) {
+      this.repos = lookupStep(this.repos, { type: "start", key, now });
+      const { token } = this.repos.get(key);
+      const folder = key.slice(key.indexOf("|") + 1);
+      cx.spawn(async (cx) => {
+        const outcome = await lookupRepo(exec, folder, { timeout: GIT_TIMEOUT_MS });   // never throws
+        this.repos = lookupStep(this.repos, { type: "done", key, token, outcome, now: Date.now() });
+        cx.notify();
+      });
+    }
+  }
+
+  headingView(t, line) {
+    return h_flex().id(`tree-${line.key}`).py(3).pr(8).pl(8 + line.depth * 14).gap(6).items_center().text_size(12)
+      .text_color(t.muted)
+      .child(div().flex_1().min_w(0).truncate().child(line.parts.join(" ")));
+  }
+
   lineView(t, line) {
+    if (line.kind === "heading") return this.headingView(t, line);
     return h_flex().id(`tree-${line.key}`).py(4).pr(8).pl(8 + line.depth * 14).gap(6).items_center().text_size(12.5).rounded(6)
       .cursor_pointer().hover((st) => st.bg(t.hover))
       .on_click(() => {
@@ -36,9 +70,11 @@ export default class TreeSide extends View {
       .child(shapeMark(line.mark, t));
   }
 
-  render() {
+  render(cx) {
     const t = theme();
-    const tree = buildTree({ agents: toAgentEntries(agents(), terminals()) });
+    const entries = toAgentEntries(agents(), terminals());
+    if (!checking()) this.lookups(entries, cx);
+    const tree = buildTree({ agents: entries, repos: this.repos });
     const lines = tree.lines ?? [];
     this.publish(lines);
     return v_flex().id("tree-side").size_full().min_h(0).overflow_y_scrollbar().bg(t.chrome)

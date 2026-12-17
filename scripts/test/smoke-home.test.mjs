@@ -7,6 +7,7 @@ import { loadFixtures } from "../smoke/fake-cao.mjs";
 import {
   NORMAL_STAND_INS,
   machineAddArgs,
+  makeScratchRepo,
   normalStandInArgs,
   prepareHome,
   scratchLayout,
@@ -15,7 +16,7 @@ import {
   startNormalAgents,
   writeSwayConfig,
 } from "../smoke/home.mjs";
-import { makeRoot, newRun } from "../smoke/iso.mjs";
+import { isoEnv, makeRoot, newRun } from "../smoke/iso.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const made = [];
@@ -108,6 +109,59 @@ test("startNormalAgents starts each stand-in in its own space and returns their 
     /stand-in tree-a.*no core/,
   );
   assert.throws(() => startNormalAgents(run, { runIsoFn: () => ({ status: 0, stdout: "{}" }) }), /no terminal/);
+});
+
+test("a normal stand-in may start in a folder: space.new gets it; a relative folder is refused", () => {
+  const spec = JSON.parse(normalStandInArgs("r-main", "idle", "/tmp/hs-x/repos/r")[2]);
+  assert.equal(spec.folder, "/tmp/hs-x/repos/r");
+  assert.deepEqual(spec.argv.slice(3), ["stand-in", "idle"]);
+  assert.throws(() => normalStandInArgs("r-main", "idle", "repos/r"), /folder/);
+  const run = { ...newRun(scratch()), gatePassed: true };
+  const calls = [];
+  const ok = (r, cmd, args) => (calls.push(args), { status: 0, stdout: JSON.stringify({ terminal: `t${calls.length}` }) });
+  assert.deepEqual(startNormalAgents(run, { runIsoFn: ok, list: [["r-main", "idle", "/tmp/hs-x/repos/r"]] }), ["t1"]);
+  assert.deepEqual(calls, [normalStandInArgs("r-main", "idle", "/tmp/hs-x/repos/r")]);
+});
+
+test("makeScratchRepo: repository r on branch main with one empty commit and worktree feat-x, under the root, by fixed git argument arrays", () => {
+  const root = scratch();
+  const calls = [];
+  const out = makeScratchRepo(root, { runGit: (args, opts) => (calls.push([args, opts]), { status: 0 }) });
+  const r = path.join(root, "repos", "r");
+  const wt = path.join(root, "repos", "r-feat-x");
+  assert.deepEqual(out, { main: r, worktree: wt });
+  assert.deepEqual(
+    calls.map(([args, opts]) => [args, opts.cwd]),
+    [
+      [["init", "-b", "main", r], root],
+      [["commit", "--allow-empty", "-m", "init"], r],
+      [["worktree", "add", "-b", "feat-x", wt], r],
+    ],
+  );
+  for (const [, { env }] of calls) {
+    assert.deepEqual(env, {
+      ...isoEnv(root),
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_AUTHOR_NAME: "smoke test",
+      GIT_AUTHOR_EMAIL: "smoke@test.invalid",
+      GIT_COMMITTER_NAME: "smoke test",
+      GIT_COMMITTER_EMAIL: "smoke@test.invalid",
+    });
+    assert.ok(env.HOME.startsWith(root), "git's HOME is the scratch home");
+  }
+});
+
+test("makeScratchRepo: a failing git step stops with its reason; a root that is not a scratch root is refused before any git", () => {
+  const root = scratch();
+  const failing = (args) => (args[0] === "commit" ? { status: 128, stderr: "no identity" } : { status: 0 });
+  assert.throws(() => makeScratchRepo(root, { runGit: failing }), /git commit.*no identity/);
+  const calls = [];
+  assert.throws(() => makeScratchRepo("/home/x", { runGit: (a) => (calls.push(a), { status: 0 }) }), /scratch root/);
+  assert.equal(calls.length, 0);
+  // the real spawner makes a working repository in the scratch root
+  const real = makeScratchRepo(scratch());
+  assert.ok(fs.existsSync(path.join(real.main, ".git")));
+  assert.ok(fs.existsSync(path.join(real.worktree, ".git")));
 });
 
 test("prepareHome fails with a clear reason when the mods are not built", () => {
