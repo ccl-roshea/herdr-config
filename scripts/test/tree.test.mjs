@@ -244,13 +244,18 @@ test("repoKey: machine|folder, the machine empty for this computer", () => {
   assert.equal(repoKey({ machine: "m2", folder: "/srv" }), "m2|/srv");
 });
 
-test("lookupStep start: the key goes pending with the next token; the cache given is left alone", () => {
+test("lookupStep start: the key goes pending with the next token, keeping its last facts; the cache given is left alone", () => {
   const empty = new Map();
   const one = lookupStep(empty, { type: "start", key: "|/w/r", now: 1000 });
   assert.equal(empty.size, 0);
   assert.deepEqual(one.get("|/w/r"), { state: "pending", token: 1, at: 1000 });
   const done = lookupStep(one, { type: "done", key: "|/w/r", token: 1, outcome: FACTS, now: 1200 });
-  assert.deepEqual(lookupStep(done, { type: "start", key: "|/w/r", now: 40_000 }).get("|/w/r"), { state: "pending", token: 2, at: 40_000 });
+  assert.deepEqual(lookupStep(done, { type: "start", key: "|/w/r", now: 40_000 }).get("|/w/r"), {
+    state: "pending",
+    token: 2,
+    at: 40_000,
+    facts: FACTS,
+  });
   assert.equal(lookupStep(undefined, { type: "start", key: "|/x", now: 1 }).get("|/x").state, "pending", "no cache is an empty one");
   assert.equal(lookupStep(one, { type: "later" }), one, "an event it does not know leaves the cache as it is");
 });
@@ -297,7 +302,7 @@ test("lookupStep prune: keys no current entry uses and unused for 5 min are drop
   assert.deepEqual([...out.keys()], ["|/kept", "|/young"]);
 });
 
-test("dueLookups: new local keys once each, and facts or failed older than 30 s; fresh, pending, remote and folderless skipped", () => {
+test("dueLookups: new local keys once each, and facts or failed older than 15 s; fresh, pending, remote and folderless skipped", () => {
   const entries = [
     local("t1", "/w/new"),
     local("t2", "/w/new"),
@@ -309,7 +314,7 @@ test("dueLookups: new local keys once each, and facts or failed older than 30 s;
     local("m2/t1", "/w/remote", { machine: "m2" }),
   ];
   const cache = new Map([
-    ["|/w/fresh", { state: "facts", token: 1, at: 80_000, facts: FACTS }],
+    ["|/w/fresh", { state: "facts", token: 1, at: 90_000, facts: FACTS }],
     ["|/w/stale", { state: "facts", token: 1, at: 60_000, facts: FACTS }],
     ["|/w/failed", { state: "failed", token: 1, at: 50_000 }],
   ]);
@@ -477,9 +482,44 @@ test("buildTree: repos absent or not a Map groups nothing (U1 input still works)
 });
 
 // The refresh timer's seam (supervisor review of U2): the 30 s re-lookup must run even when no agent pushes.
-test("REFRESH_MS: the redraw timer fires at most every 30 s", async () => {
-  const { REFRESH_MS } = await import("../../lib/tree.js");
-  assert.equal(Number.isInteger(REFRESH_MS) && REFRESH_MS > 0 && REFRESH_MS <= 30000, true);
+test("REFRESH_MS: a 15 s redraw and a 15 s stale age show a branch switch within 30 s plus lookup time", async () => {
+  const { REFRESH_MS, STALE_MS } = await import("../../lib/tree.js");
+  assert.equal(REFRESH_MS, 15000);
+  assert.equal(STALE_MS, 15000);
+  assert.ok(REFRESH_MS + STALE_MS <= 30000);
+});
+
+test("lookupStep: a refreshing or failed folder keeps its last facts", async () => {
+  const { lookupStep } = await import("../../lib/tree.js");
+  const facts = { kind: "facts", commonDir: "/r/.git", topLevel: "/r", branch: "main", shortCommit: "a1b2c3d" };
+  let c = lookupStep(new Map(), { type: "start", key: "|/r", now: 0 });
+  c = lookupStep(c, { type: "done", key: "|/r", token: 1, outcome: facts, now: 1 });
+  c = lookupStep(c, { type: "start", key: "|/r", now: 20000 });
+  assert.equal(c.get("|/r").state, "pending");
+  assert.deepEqual(c.get("|/r").facts, facts);
+  const failed = lookupStep(c, { type: "done", key: "|/r", token: 2, outcome: { kind: "failed", reason: "timeout" }, now: 20001 });
+  assert.equal(failed.get("|/r").state, "failed");
+  assert.deepEqual(failed.get("|/r").facts, facts);
+  const expired = lookupStep(c, { type: "expire", now: 41000 });
+  assert.equal(expired.get("|/r").state, "failed");
+  assert.deepEqual(expired.get("|/r").facts, facts);
+});
+
+test("buildTree: an agent whose folder is refreshing stays under its headings", async () => {
+  const { buildTree } = await import("../../lib/tree.js");
+  const facts = { kind: "facts", commonDir: "/r/.git", topLevel: "/r", branch: "main", shortCommit: "a1b2c3d" };
+  const agent = { address: "t1", machine: null, terminalId: "t1", folder: "/r", spaceName: "r", state: "idle", hasPane: true };
+  for (const state of ["pending", "failed"]) {
+    const out = buildTree({ agents: [agent], repos: new Map([["|/r", { state, facts, at: 0 }]]) });
+    assert.deepEqual(
+      out.lines.map((l) => [l.kind, l.depth]),
+      [
+        ["heading", 0],
+        ["heading", 1],
+        ["agent", 2],
+      ],
+    );
+  }
 });
 
 test("refreshTick: redraw unless the window is known to be hidden", async () => {
