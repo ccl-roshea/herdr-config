@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   AT,
   CASES,
+  caoTeamProblems,
   downProblems,
   findWindow,
   folderProblems,
@@ -18,7 +19,7 @@ import {
   treeProblems,
   treeRowPoint,
 } from "../smoke/cases.mjs";
-import { normalStandInArgs } from "../smoke/home.mjs";
+import { normalStandInArgs, standInArgs } from "../smoke/home.mjs";
 import { makeRoot, newRun } from "../smoke/iso.mjs";
 
 const made = [];
@@ -59,10 +60,10 @@ test("readShared reads the scratch shared.json and tolerates a missing or half-w
   assert.deepEqual(readShared(root), { layout: "cao" });
 });
 
-test("the cases run C1, C2, C5 to C9 on cao with the server up, then T1 to T4 (tree, server still up), then C3 (down), then C4", () => {
+test("the cases run C1, C2, C5 to C9 on cao with the server up, then T1 to T5 (tree, server still up), then C3 (down), then C4", () => {
   assert.deepEqual(
     CASES.map((c) => c.id),
-    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "T4", "C3", "C4"],
+    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "T4", "T5", "C3", "C4"],
   );
 });
 
@@ -227,6 +228,51 @@ const tree = (app) => ({
 });
 const APP = { type: "con", pid: 4321, app_id: "herdr-app", name: "Herdr", rect: { x: 0, y: 0, width: 1600, height: 1000 } };
 
+// U5 (T5): the CAO team in tree-side's lines. Names are the CAO names T5 gives its stand-ins.
+const cao = (name, depth, address, contextPercent = null) => ({ ...ag(address, depth), parts: [name], isCao: true, contextPercent });
+const T5_ADDR = { w5: "cao-local/t9", n5: "t20" };
+const t5Lines = () => [
+  { ...hd("r5", 0), key: "repo:/x/r5/.git" },
+  { ...hd("main", 1), key: "wt:/x/r5" },
+  ag("t20", 2),
+  { ...hd("cao-alpha", 0), key: "cao:cao-alpha" },
+  cao("developer", 1, "cao-local/t1"),
+  { ...hd("cao-t5", 0), key: "cao:cao-t5" },
+  cao("sup-t5", 1, "cao-local/t3"),
+  cao("w6-t5", 2, "cao-local/t4", 37),
+  cao("w5-t5", 2, "cao-local/t9"),
+];
+const t5Order = ["t20", "cao-local/t9"];
+
+test("T5's check: cao-t5 with sup-t5 at d1, w6 (done, 37%) above w5 (working) at d2; w5 and n5 once; order; cao-alpha's cached name", () => {
+  assert.deepEqual(caoTeamProblems(t5Lines(), t5Order, T5_ADDR), []);
+});
+
+test("T5's check: each wrong tree fails, naming what is wrong", () => {
+  const without = (i) => t5Lines().filter((_, k) => k !== i);
+  const swap = (lines, i, j) => (([lines[i], lines[j]] = [lines[j], lines[i]]), lines);
+  const set = (i, over) => t5Lines().map((l, k) => (k === i ? { ...l, ...over } : l));
+  const cases = [
+    [without(5), t5Order, /no heading cao:cao-t5/],
+    [set(6, { parts: ["s5"] }), t5Order, /first line under cao-t5 is s5, wanted sup-t5 at depth 1/],
+    [swap(t5Lines(), 7, 8), t5Order, /w6-t5 is not above w5-t5/],
+    [without(7), t5Order, /no w6-t5 at depth 2/],
+    [[...t5Lines(), ag("cao-local/t9", 0)], t5Order, /2 lines for w5-t5/],
+    [set(8, { target: { address: "cao-local/t8", hasPane: true } }), t5Order, /w5-t5 is not at cao-local\/t9/],
+    [without(2), t5Order, /0 lines for n5/],
+    [set(1, { parts: ["feat-x"] }), t5Order, /n5 is not under r5 > main/],
+    [t5Lines(), ["t20"], /tree-side.order has w5-t5 0 times/],
+    [t5Lines(), [...t5Order, "cao-local/t3"], /tree-side.order has sup-t5/],
+    [t5Lines(), "x", /tree-side.order is not a list/],
+    [set(4, { parts: ["a1b2c3d4"] }), t5Order, /cao-alpha shows no developer/],
+    [set(7, { contextPercent: null }), t5Order, /w6-t5 shows null, wanted 37/],
+    [set(8, { contextPercent: 0 }), t5Order, /w5-t5 shows 0, wanted null/],
+    [set(6, { contextPercent: 5 }), t5Order, /sup-t5 shows 5, wanted null/],
+    [null, t5Order, /no heading cao:cao-t5/],
+  ];
+  for (const [lines, order, want] of cases) assert.match(caoTeamProblems(lines, order, T5_ADDR).join("; "), want);
+});
+
 test("findWindow takes the app's node from swaymsg -t get_tree, and null when there is none", () => {
   assert.deepEqual(findWindow(tree(APP)), APP);
   assert.equal(findWindow(tree(null)), null);
@@ -262,17 +308,47 @@ function world(opts = {}) {
   // One started in a folder of the scratch repository goes under r and its worktree (opts.noRepo: stays plain).
   const started = [];
   const gitCalls = [];
-  const WT = { r: "main", "r-feat-x": "feat-x" };
+  // U5 (T5): CAO stand-ins hc run started ({address, labels}) and the cao.* labels hc label gave a pane.
+  const caoRun = [];
+  const labelled = {};
+  const caoLines = () => {
+    const team = caoRun.filter((t) => t.labels["cao.session"] === "cao-t5");
+    if (!team.length) return [];
+    const caoLine = (name, depth, address, hasPane, contextPercent = null) => ({
+      key: `agent:${address}`,
+      kind: "agent",
+      depth,
+      parts: [name],
+      isCao: true,
+      contextPercent,
+      target: { address, hasPane },
+    });
+    const panes = started.filter((a) => labelled[a.address]?.["cao.session"] === "cao-t5");
+    const sup = team.find((t) => t.labels["cao.profile"] === "supervisor");
+    const workers = [
+      ...team.filter((t) => t !== sup).map((t) => caoLine(t.labels["cao.window"], 2, t.address, false, opts.noPercent ? null : 37)),
+      ...panes.map((a) => caoLine(labelled[a.address]["cao.window"], 2, a.address, true)),
+    ];
+    return [
+      { key: "cao:cao-alpha", kind: "heading", depth: 0, parts: ["cao-alpha"] },
+      caoLine("developer", 1, "cao-local/a1", false),
+      { key: "cao:cao-t5", kind: "heading", depth: 0, parts: ["cao-t5"] },
+      ...(sup ? [caoLine(sup.labels["cao.window"], 1, sup.address, false)] : []),
+      ...(opts.t5Unsorted ? workers.reverse() : workers),
+    ];
+  };
   const treeLines = (all = false) => {
-    const shown = opts.treeDrops ? started.slice(0, -1) : started;
+    const shown = (opts.treeDrops ? started.slice(0, -1) : started).filter((a) => !labelled[a.address]);
     const line = (a, depth) => ({ kind: "agent", depth, target: { address: a.address, hasPane: true } });
-    const inRepo = opts.noRepo ? [] : shown.filter((a) => a.folder?.includes("/repos/"));
-    const grouped = inRepo.length
-      ? [
-          { kind: "heading", depth: 0, parts: ["r"] },
-          ...inRepo.flatMap((a) => [{ kind: "heading", depth: 1, parts: [WT[path.basename(a.folder)]] }, line(a, 2)]),
-        ]
-      : [];
+    // T2's r and T5's r5: <root>/repos/<repo> is main, <root>/repos/<repo>-feat-x is feat-x
+    const inRepo = opts.noRepo ? [] : shown.filter((a) => a.folder?.includes("/repos/") && !a.machine);
+    const repoOf = (a) => path.basename(a.folder).replace(/-feat-x$/, "");
+    const grouped = [...new Set(inRepo.map(repoOf))].flatMap((repo) => [
+      { kind: "heading", depth: 0, parts: [repo] },
+      ...inRepo
+        .filter((a) => repoOf(a) === repo)
+        .flatMap((a) => [{ kind: "heading", depth: 1, parts: [a.folder.endsWith("-feat-x") ? "feat-x" : "main"] }, line(a, 2)]),
+    ]);
     // T3's stand-ins in <root>/folders/notes/<name>: root > folders > notes > <name> (opts.noFolders: stay plain)
     const inNotes = opts.noFolders ? [] : shown.filter((a) => a.folder?.includes("/folders/notes/"));
     // T4's stand-ins in <root>/folders/keys: root > folders > keys, blocked first (opts.unsorted: as started), hidden
@@ -298,12 +374,12 @@ function world(opts = {}) {
           ]
         : [];
     const plain = shown.filter((a) => !inRepo.includes(a) && !inNotes.includes(a) && !inKeys.includes(a));
-    return [...grouped, ...folders, ...plain.map((a) => line(a, 0))];
+    return [...grouped, ...folders, ...caoLines(), ...plain.map((a) => line(a, 0))];
   };
   const KEYS_KEY = () => `dir:|${path.join(run.root, "folders", "keys")}`;
   const treeOrder = () =>
     treeLines(true)
-      .filter((l) => l.kind === "agent")
+      .filter((l) => l.kind === "agent" && l.target.hasPane)
       .map((l) => l.target.address);
   const write = () =>
     fs.writeFileSync(
@@ -386,7 +462,8 @@ function world(opts = {}) {
     let out = { status: 0, stdout: "{}" };
     if (cmd === "herdr-app" && args[0] === "do" && args[1] === "space.new") {
       const spec = JSON.parse(args[2]);
-      started.push({ address: `t${10 + started.length}`, folder: spec.folder, state: spec.argv.at(-1) });
+      const address = `${spec.machine ? `${spec.machine}/` : ""}t${10 + started.length}`;
+      started.push({ address, folder: spec.folder, state: spec.argv.at(-1), machine: spec.machine });
       out = { status: 0, stdout: JSON.stringify({ space: "s", tab: "b", terminal: started.at(-1).address }) };
     } else if (cmd === "herdr-app" && args[0] === "do") {
       ui.layout = args.at(-1);
@@ -399,6 +476,10 @@ function world(opts = {}) {
     if (cmd === "wtype") typeKeys(args);
     // a labelled stand-in terminal makes its CAO session appear in the Sessions list
     if (cmd === "hc" && args[0] === "run") ui.colors[args[args.indexOf("--label") + 1].split("=")[1]] = "c";
+    const labels = (words) => Object.fromEntries(words.map((w) => w.split("=")));
+    if (cmd === "hc" && args[0] === "run")
+      caoRun.push({ address: `cao-local/s${caoRun.length}`, labels: labels(args.filter((a, i) => args[i - 1] === "--label")) });
+    if (cmd === "hc" && args[0] === "label") labelled[args[1]] = labels(args.slice(2));
     write();
     return out;
   };
@@ -435,7 +516,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   const results = await runCases(w.run, w.options);
   assert.deepEqual(
     results.map((r) => [r.id, r.status, r.problems.join("; ")]),
-    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "T4", "C3", "C4"].map((id) => [id, "ok", ""]),
+    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "T4", "T5", "C3", "C4"].map((id) => [id, "ok", ""]),
   );
   assert.deepEqual(w.moves[0], AT.welcomeClose);
   const firstDo = w.calls.findIndex((c) => c[1] === "do");
@@ -458,7 +539,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   for (const c of wtypes) assert.deepEqual(c.slice(1, 3), ["-s", "400"], c.join(" "));
   assert.deepEqual(
     w.calls.filter((c) => c[1] === "do" && c[2] === "layout.switch").map((c) => c.at(-1)),
-    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
+    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
   );
   // T1 started the two normal stand-ins before it showed tree, and screenshot tree before it switched back; T2 made
   // the scratch repository, then started one stand-in in its main checkout and one in its worktree; T3 made the
@@ -476,7 +557,32 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
       ["herdr-app", ...normalStandInArgs("f-b", "working", path.join(notes, "b"))],
       ["herdr-app", ...normalStandInArgs("k-idle", "idle", path.join(w.run.root, "folders", "keys"))],
       ["herdr-app", ...normalStandInArgs("k-blocked", "blocked", path.join(w.run.root, "folders", "keys"))],
+      ["herdr-app", ...normalStandInArgs("w5", "working", path.join(repo, "r5-feat-x"), { machine: "cao-local" })],
+      ["herdr-app", ...normalStandInArgs("n5", "idle", path.join(repo, "r5"))],
     ],
+  );
+  // T5: s5 and w6 as no-pane CAO stand-ins (w6: one working-to-done turn printing Claude Code's context text), then
+  // w5's cao.* labels on its cao-local pane
+  const caoLabels = (id, more) => ({ "cao.caller": "s5", "cao.profile": "developer", "cao.window": id, ...more });
+  assert.deepEqual(
+    w.calls.filter((c) => c[0] === "hc" && c.includes("cao.session=cao-t5")),
+    [
+      ["hc", ...standInArgs("cao-t5", "s5", { labels: { "cao.profile": "supervisor", "cao.window": "sup-t5" } })],
+      ["hc", ...standInArgs("cao-t5", "w6", { state: ["working", "done"], text: "37% until auto-compact", labels: caoLabels("w6-t5") })],
+      [
+        "hc",
+        "label",
+        "cao-local/t18",
+        "cao.session=cao-t5",
+        "cao.terminal_id=w5",
+        ...Object.entries(caoLabels("w5-t5")).map(([k, v]) => `${k}=${v}`),
+      ],
+    ],
+  );
+  assert.ok(fs.existsSync(path.join(w.options.shotDir, "T5-tree.png")));
+  assert.deepEqual(
+    w.gitCalls.map((c) => c[1]),
+    [w.run.root, path.join(repo, "r"), path.join(repo, "r"), w.run.root, path.join(repo, "r5"), path.join(repo, "r5")],
   );
   assert.ok(fs.statSync(path.join(notes, "b")).isDirectory());
   // T4 clicked the keys heading twice at its computed row (fold, unfold) and left it open; screenshot while folded
@@ -488,7 +594,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   assert.ok(fs.existsSync(path.join(w.options.shotDir, "T3-tree.png")));
   assert.deepEqual(
     w.gitCalls.map((c) => c[0][0]),
-    ["init", "commit", "worktree"],
+    ["init", "commit", "worktree", "init", "commit", "worktree"],
   );
   assert.ok(fs.existsSync(path.join(w.options.shotDir, "T1-tree.png")));
   assert.ok(fs.existsSync(path.join(w.options.shotDir, "T2-tree.png")));
@@ -571,7 +677,7 @@ test("a case whose state never comes is a FAIL with its reason after the poll ti
   assert.equal(c2.status, "fail");
   assert.match(c2.problems.join(), /cao-beta/);
   assert.ok(w.lines.includes("FAIL C2 CAO sessions appear"));
-  assert.equal(results.length, 13);
+  assert.equal(results.length, 14);
 });
 
 test("a tree that never groups the repository fails T2 with what is missing; C3 and C4 still run", async () => {
@@ -593,7 +699,7 @@ test("a tree that never groups the scratch folders fails T3 with what is missing
   assert.ok(w.lines.includes("FAIL T3 tree groups folders not in git"));
   assert.deepEqual(
     w.calls.filter((c) => c[1] === "do" && c[2] === "layout.switch").map((c) => c.at(-1)),
-    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
+    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
     "T3 switches back to cao after it fails",
   );
 });
@@ -641,7 +747,7 @@ test("a click that folds nothing fails T4 naming the point clicked, and T4 still
   assert.match(r.T4.problems.join("; "), new RegExp(`clicked \\(${AT.treeRowX}, \\d+\\)`));
   assert.deepEqual(
     w.calls.filter((c) => c[1] === "do" && c[2] === "layout.switch").map((c) => c.at(-1)),
-    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
+    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
   );
   assert.equal(r.C4.status, "ok");
 });
@@ -658,4 +764,49 @@ test("Q88 A in T4: while keys is folded its agents stay in tree-side.order", asy
   assert.equal(r.T4.status, "ok", r.T4.problems.join("; "));
   assert.equal(seen.length, 1);
   assert.ok(seen[0].includes("t16") && seen[0].includes("t17"));
+});
+
+test("T5: a context left that never shows, or workers out of urgency order, fail T5, which still switches back to cao", async () => {
+  for (const [opts, want] of [
+    [{ noPercent: true }, /w6-t5 shows null, wanted 37/],
+    [{ t5Unsorted: true }, /w6-t5 is not above w5-t5/],
+  ]) {
+    const w = world(opts);
+    const r = byId(await runCases(w.run, w.options));
+    assert.equal(r.T5.status, "fail");
+    assert.match(r.T5.problems.join("; "), want);
+    assert.deepEqual(
+      w.calls.filter((c) => c[1] === "do" && c[2] === "layout.switch").map((c) => c.at(-1)),
+      ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
+    );
+    assert.equal(r.C3.status, "ok");
+    assert.ok(w.lines.includes("FAIL T5 tree shows CAO teams"));
+  }
+});
+
+test("T5: a stand-in that cannot start fails T5 with its reason before tree is shown; a throw after tree still switches back", async () => {
+  const w = world();
+  const inner = w.options.runIsoFn;
+  w.options.runIsoFn = (r, cmd, args) =>
+    cmd === "hc" && args.includes("cao.terminal_id=w6") ? { status: 1, stderr: "no core" } : inner(r, cmd, args);
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T5.problems.join("; "), /stand-in cao-t5\/w6.*no core/);
+  const w2 = world();
+  const inner2 = w2.options.runIsoFn;
+  let tree = false;
+  w2.options.runIsoFn = (r, cmd, args) => {
+    if (args.at(-1) === "tree") tree = true;
+    if (tree && cmd === "herdr-app" && args[0] === "shot" && args[1].endsWith("T5-tree.png")) throw new Error("shot crashed");
+    return inner2(r, cmd, args);
+  };
+  const r2 = byId(await runCases(w2.run, w2.options));
+  assert.match(r2.T5.problems.join("; "), /shot crashed/);
+  assert.equal(
+    w2.calls
+      .filter((c) => c[1] === "do" && c[2] === "layout.switch")
+      .at(-2)
+      .at(-1),
+    "cao",
+    "T5 switched back to cao after the throw",
+  );
 });

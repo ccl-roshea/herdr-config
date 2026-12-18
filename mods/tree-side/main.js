@@ -17,14 +17,20 @@
 // at most 4 at once, cached per machine|folder; render never awaits one and starts none while checking().
 // A Herdr timer redraws every REFRESH_MS (15 s) while the window is not known to be hidden, so the re-lookup runs even
 // when no agent pushes; it is never started while checking().
-// It never runs hc or fetch, writes a file, or writes a caowin.* key. Its props (machine, caoPort) are for U5.
+// U5: CAO teams after the folders: terminals() labelled with cao.session and cao.terminal_id, profile and caller
+// filled from shared "caowin.cache" (read only), one heading per CAO session, the supervisor first with its workers
+// below; a Herdr agent at a CAO agent's address is drawn only as that CAO agent and gets no git lookup. A CAO line
+// shows the context left (`37%`) after its mark, read with `hc read <address>` once per finished turn, at most 4 at
+// once, in cx.spawn, never while checking(); render never awaits one, and a failed read keeps the last value.
+// It never runs fetch, writes a file, or writes a caowin.* key; hc only as ["read", address]. Props: machine and
+// caoPort (unused yet), hiddenRootProfiles and talkableProfiles (as cao.json, for classify).
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, run, theme, setShared, setAgentOrder, exec, checking, window, home } from "herdr";
+import { agents, terminals, run, theme, setShared, setAgentOrder, exec, hc, checking, window, home, props, shared } from "herdr";
 import { shapeMark } from "./ui.js";
 import {
-  REFRESH_MS, buildTree, capFolds, clickAction, dueLookups, lookupRepo, lookupStep, orderChanged, publishOrder, readFolds,
-  refreshTick, repoKey, toAgentEntries, toggleFold,
+  REFRESH_MS, buildTree, caoInput, capFolds, clickAction, contextLeft, dueLookups, dueReads, lookupRepo, lookupStep,
+  normalEntries, orderChanged, publishOrder, readFolds, readStep, refreshTick, repoKey, toAgentEntries, toggleFold,
 } from "./tree.js";
 
 const LINES_KEY = "tree-side.lines";
@@ -45,6 +51,7 @@ export default class TreeSide extends View {
     this.published = null;
     this.sentOrder = null;    // the last order sent to setAgentOrder
     this.repos = new Map();   // the lookup cache, changed only through lookupStep
+    this.reads = new Map();   // the context reads (U5), changed only through readStep
     if (checking()) return;
     cx.timer.every(REFRESH_MS, (cx) => {
       if (refreshTick({ visible: window()?.visible })) cx.notify();
@@ -70,6 +77,25 @@ export default class TreeSide extends View {
       cx.spawn(async (cx) => {
         const outcome = await lookupRepo(exec, folder, { timeout: GIT_TIMEOUT_MS });   // never throws
         this.repos = lookupStep(this.repos, { type: "done", key, token, outcome, now: Date.now() });
+        cx.notify();
+      });
+    }
+  }
+
+  // U5: expires stuck reads, prunes gone terminals, then reads each finished turn's screen once; answers land by token.
+  contextReads(terms, cx) {
+    const now = Date.now();
+    this.reads = readStep(readStep(this.reads, { type: "expire", now }), { type: "prune", addresses: terms.map((t) => t.address) });
+    for (const { address, key } of dueReads(terms, this.reads)) {
+      this.reads = readStep(this.reads, { type: "start", address, key, now });
+      const { token } = this.reads.get(address);
+      cx.spawn(async (cx) => {
+        let done = { ok: false };
+        try {
+          const r = await hc(["read", address]);
+          if (r?.code === 0) done = { ok: true, percent: contextLeft(r.stdout) };
+        } catch { /* a failed read keeps the last value; the next turn reads again */ }
+        this.reads = readStep(this.reads, { type: "done", address, token, ...done });
         cx.notify();
       });
     }
@@ -112,17 +138,29 @@ export default class TreeSide extends View {
         if (action.command) run(action.command, action.args);   // fire-and-forget: run() returns nothing
       })
       .child(div().flex_1().min_w(0).truncate().child(line.parts.join(" ")))   // truncates: the agent's name
-      .child(shapeMark(line.mark, t));
+      .child(shapeMark(line.mark, t))
+      // U5 (M2): the context left after the mark, fixed width so marks keep one column; nothing when unknown
+      .children(line.isCao ? [div().flex_none().w(30).text_size(11).text_color(t.muted)
+        .child(Number.isFinite(line.contextPercent) ? `${line.contextPercent}%` : "")] : []);
   }
 
   render(cx) {
     const t = theme();
-    const entries = toAgentEntries(agents(), terminals());
-    if (!checking()) this.lookups(entries, cx);
+    const raw = terminals();
+    const entries = toAgentEntries(agents(), raw);
+    const terms = caoInput(raw, shared("caowin.cache"));
+    if (!checking()) {
+      this.lookups(normalEntries(entries, terms), cx);   // a CAO agent gets no git lookup (NFR7.4)
+      this.contextReads(terms, cx);
+    }
     const h = home();
+    const p = props() ?? {};
+    // context: the reads that hold a number, so an unknown one draws nothing (FR6.4)
+    const context = new Map([...this.reads].filter(([, v]) => Number.isFinite(v.percent)).map(([a, v]) => [a, v.percent]));
     // folder headings are drawn as U2's headings (headingView); an unknown home names no folder `~`
     const tree = buildTree({
-      agents: entries, repos: this.repos, home: typeof h === "string" && h !== "" ? h : null, folds: loadFolds(),
+      agents: entries, caoTerms: terms, context, repos: this.repos, home: typeof h === "string" && h !== "" ? h : null, folds: loadFolds(),
+      props: { hiddenRootProfiles: p.hiddenRootProfiles, talkableProfiles: p.talkableProfiles },
     });
     const lines = tree.lines ?? [];
     this.publish(lines);
