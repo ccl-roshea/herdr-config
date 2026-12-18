@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { runIso } from "./iso.mjs";
-import { makeScratchFolders, makeScratchRepo, standInArgs, startNormalAgents } from "./home.mjs";
+import { makeScratchFolders, makeScratchRepo, standInArgs, startCaoPane, startNormalAgents } from "./home.mjs";
 
 const POLL_MS = 15_000;
 const DOWN_POLL_MS = 75_000; // the side mod probes /health once a minute (mods/cao-window-side HEALTH_MS = 60 s), plus a margin
@@ -145,6 +145,69 @@ export function foldProblems(lines, key, folded) {
   if (folded && under) return [`folded heading ${key} still shows ${next.kind === "agent" ? next.target?.address : next.parts?.[0]}`];
   if (!folded && !under) return [`open heading ${key} shows nothing under it`];
   return [];
+}
+
+// T5 (U5): CAO session cao-t5's stand-ins by their CAO names (cao.window; a window equal to the CAO terminal id would
+// not be a name), and the context text w6 prints in its finished turn.
+export const T5 = {
+  session: "cao-t5",
+  supervisor: "sup-t5",
+  done: "w6-t5",
+  working: "w5-t5",
+  context: "37% until auto-compact",
+  percent: 37,
+};
+
+// T5: in tree-side's lines, heading cao:cao-t5 at d0 with sup-t5 right under it at d1 and w6 (done) above w5 (working)
+// at d2; one line each for w5 (in that block) and n5 (under r5 > main); w5 once in the order, sup-t5 not; cao-alpha's
+// agent named developer (its profile from caowin.cache); context left 37 on w6, none on sup-t5 and w5.
+export function caoTeamProblems(lines, order, { w5, n5 }) {
+  const list = Array.isArray(lines) ? lines : [];
+  // the lines under the first depth-0 heading matching, or null
+  const blockOf = (match) => {
+    const at = list.findIndex((l) => l?.kind === "heading" && l.depth === 0 && match(l));
+    if (at === -1) return null;
+    const end = list.findIndex((l, k) => k > at && !(l?.depth > 0));
+    return list.slice(at + 1, end === -1 ? list.length : end);
+  };
+  const block = blockOf((l) => l.key === `cao:${T5.session}`);
+  if (!block) return [`tree-side.lines has no heading cao:${T5.session}`];
+  const out = [];
+  const named = (name) => block.find((l) => l?.kind === "agent" && l.parts?.[0] === name);
+  const sup = block[0];
+  if (sup?.kind !== "agent" || sup.depth !== 1 || sup.parts?.[0] !== T5.supervisor)
+    out.push(`the first line under ${T5.session} is ${sup?.parts?.[0]}, wanted ${T5.supervisor} at depth 1`);
+  for (const name of [T5.done, T5.working]) if (named(name)?.depth !== 2) out.push(`${T5.session} has no ${name} at depth 2`);
+  if (named(T5.done) && named(T5.working) && block.indexOf(named(T5.done)) > block.indexOf(named(T5.working)))
+    out.push(`${T5.done} is not above ${T5.working}`);
+  for (const [name, address] of [
+    [T5.working, w5],
+    ["n5", n5],
+  ]) {
+    const n = list.filter((l) => l?.target?.address === address).length;
+    if (n !== 1) out.push(`${n} lines for ${name} (${address}), wanted 1`);
+  }
+  if (named(T5.working) && named(T5.working).target?.address !== w5) out.push(`${T5.working} is not at ${w5}`);
+  const r5 = blockOf((l) => l.parts?.[0] === "r5");
+  const main = r5?.findIndex((l) => l?.kind === "heading" && l.depth === 1 && l.parts?.[0] === "main") ?? -1;
+  if (main === -1 || r5[main + 1]?.target?.address !== n5) out.push("n5 is not under r5 > main");
+  if (!Array.isArray(order)) out.push("tree-side.order is not a list");
+  else {
+    const n = order.filter((a) => a === w5).length;
+    if (n !== 1) out.push(`tree-side.order has ${T5.working} ${n} times, wanted once`);
+    if (sup && order.includes(sup.target?.address)) out.push(`tree-side.order has ${T5.supervisor}, which has no pane`);
+  }
+  if (!(blockOf((l) => l.key === "cao:cao-alpha") ?? []).some((l) => l?.kind === "agent" && l.parts?.[0] === "developer"))
+    out.push("cao-alpha shows no developer (the profile from caowin.cache)");
+  for (const [name, want] of [
+    [T5.done, T5.percent],
+    [T5.supervisor, null],
+    [T5.working, null],
+  ]) {
+    const got = named(name)?.contextPercent;
+    if (named(name) && got !== want) out.push(`${name} shows ${got}, wanted ${want}`);
+  }
+  return out;
 }
 
 // Herdr writes why a layout file was refused to <name>.error beside it.
@@ -510,6 +573,37 @@ async function t4(ctx) {
   return [...problems, ...statusCheck("cao")(ctx)];
 }
 
+// T5 (U5): a scratch repository r5 with worktree r5-feat-x; CAO session cao-t5 on cao-local: supervisor s5 and worker
+// w6 with no pane (w6 runs one working-to-done turn and prints Claude Code's context text, so tree-side reads it),
+// worker w5 with a pane in r5-feat-x (a Herdr agent at a CAO address: drawn once, as CAO); a normal n5 in r5. Tree is
+// shown until caoTeamProblems is empty; every outcome after that switches back to cao.
+async function t5(ctx) {
+  const { main, worktree } = makeScratchRepo(ctx.run.root, { runGit: ctx.runGit, name: "r5" });
+  const worker = (id) => ({ "cao.caller": "s5", "cao.profile": "developer", "cao.window": id });
+  for (const [id, opts] of [
+    ["s5", { labels: { "cao.profile": "supervisor", "cao.window": T5.supervisor } }],
+    ["w6", { state: ["working", "done"], text: T5.context, labels: worker(T5.done) }],
+  ])
+    must(ctx.runIsoFn(ctx.run, "hc", standInArgs(T5.session, id, opts)), `stand-in ${T5.session}/${id}`);
+  const labels = { "cao.session": T5.session, "cao.terminal_id": "w5", ...worker(T5.working) };
+  const w5 = startCaoPane(ctx.run, { name: "w5", state: "working", folder: worktree, labels }, { runIsoFn: ctx.runIsoFn });
+  const [n5] = startNormalAgents(ctx.run, { runIsoFn: ctx.runIsoFn, list: [["n5", "idle", main]] });
+  layoutSwitch(ctx, "tree");
+  let problems;
+  try {
+    problems = await poll(() => {
+      const p = treeProbe(ctx);
+      return [...statusCheck("tree")(ctx), ...caoTeamProblems(p.lines, p.order, { w5, n5 })];
+    }, ctx.sleep);
+    const tree = shot(ctx, "T5-tree");
+    if (tree.problem) problems.push(tree.problem);
+  } finally {
+    layoutSwitch(ctx, "cao");
+  }
+  await ctx.sleep(SETTLE_MS);
+  return [...problems, ...statusCheck("cao")(ctx)];
+}
+
 const poller = (check) => (ctx) => poll(() => check(ctx), ctx.sleep);
 
 export const CASES = [
@@ -528,6 +622,7 @@ export const CASES = [
   { id: "T2", title: "tree groups by repository and worktree", run: t2 },
   { id: "T3", title: "tree groups folders not in git", run: t3 },
   { id: "T4", title: "tree keeps its order and folds", run: t4 },
+  { id: "T5", title: "tree shows CAO teams", run: t5 },
   {
     id: "C3",
     title: "server down shown",

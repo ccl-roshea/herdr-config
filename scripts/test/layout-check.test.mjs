@@ -260,7 +260,10 @@ test("tree.json holds the CAO blocks where the spec puts them, with cao.json's p
     ["spaces", "cao-sessions", "agents"],
   );
   assert.deepEqual(nodeOf(tree, "cao-sessions").content, { mod: "cao-window-side", props: caoProps });
-  assert.deepEqual(nodeOf(tree, "agents").content, { mod: "tree-side", props: { machine: "cao-local", caoPort: 9889 } });
+  assert.deepEqual(nodeOf(tree, "agents").content, {
+    mod: "tree-side",
+    props: { machine: "cao-local", caoPort: 9889, hiddenRootProfiles: ["memory_manager"], talkableProfiles: [] },
+  });
   assert.deepEqual(nodeOf(tree, "agents").size, { weight: 3 });
   assert.deepEqual(nodeOf(tree, "cao-sessions").size, { weight: 1 });
   assert.deepEqual(
@@ -273,6 +276,20 @@ test("tree.json holds the CAO blocks where the spec puts them, with cao.json's p
     ["main", "panel", "cao-window-panel"],
   );
   assert.equal(tree.title, undefined);
+});
+
+// U5 (NFR4.2): tree-side picks the supervisor as cao does, so its two profile lists equal every CAO block's.
+const modBlocks = (node) => [...(node?.content?.mod ? [node] : []), ...(node?.children ?? []).flatMap(modBlocks)];
+test("tree.json: tree-side's hiddenRootProfiles and talkableProfiles equal every cao-window-* block's in tree.json and cao.json", () => {
+  const side = nodeOf(readRepo("layouts/tree.json"), "agents").content.props;
+  const cao = ["layouts/tree.json", "layouts/cao.json"].flatMap((f) =>
+    modBlocks(readRepo(f)).filter((b) => /^cao-window-/.test(b.content.mod)),
+  );
+  assert.ok(cao.length >= 6, `${cao.length} CAO blocks`);
+  for (const b of cao) {
+    assert.deepEqual(side.hiddenRootProfiles, b.content.props.hiddenRootProfiles, b.id);
+    assert.deepEqual(side.talkableProfiles, b.content.props.talkableProfiles, b.id);
+  }
 });
 
 test("checkLayouts checks layouts/tree.json with the tree rules, not the only-cao.json rule", () => {

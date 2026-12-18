@@ -48,9 +48,25 @@ export function writeSwayConfig(root) {
 
 export const machineAddArgs = () => ["machine", "add", "--via", "sh -c", "--name", MACHINE, "--session", "cao"];
 
-export function standInArgs(session, terminalId) {
+// Extra labels for a CAO stand-in (U5): only cao.* keys, plain-name values, as hc label's `k=v` words.
+const CAO_LABEL = /^cao\.[a-z_]+$/;
+function caoLabelWords(labels) {
+  const pairs = Object.entries(labels ?? {});
+  const bad = pairs.find(([k, v]) => !CAO_LABEL.test(k) || typeof v !== "string" || !NAME.test(v));
+  if (bad) throw new Error(`stand-in: bad label ${bad[0]}=${bad[1]}`);
+  return pairs.map(([k, v]) => `${k}=${v}`);
+}
+
+// opts (U5, T5): labels (more cao.* labels); state (one of STATES, or a pair [from, to]): the stand-in reports from,
+// 2 s later prints text (when given), then reports to, so a working-to-done pair is one finished turn (Herdr's turn
+// goes up when the state leaves working, probe P1). No opts: the bytes T1-T4 always used.
+export function standInArgs(session, terminalId, { labels, state, text = "" } = {}) {
   if (!NAME.test(session) || !NAME.test(terminalId))
     throw new Error(`stand-in: bad CAO session name or terminal id ${session} ${terminalId}`);
+  const extra = caoLabelWords(labels).flatMap((w) => ["--label", w]);
+  const pair = state === undefined ? null : [state].flat();
+  if (pair && !(pair.length <= 2 && pair.every((s) => STATES.has(s)))) throw new Error(`stand-in: bad state ${state}`);
+  const program = pair ? ["sh", "-c", TURN, "stand-in", pair[0], pair.at(-1), String(text)] : ["sh", "-c", "sleep 3600"];
   return [
     "run",
     "--bg",
@@ -61,10 +77,9 @@ export function standInArgs(session, terminalId) {
     `cao.session=${session}`,
     "--label",
     `cao.terminal_id=${terminalId}`,
+    ...extra,
     "--",
-    "sh",
-    "-c",
-    "sleep 3600",
+    ...program,
   ];
 }
 
@@ -75,16 +90,19 @@ export const NORMAL_STAND_INS = [
   ["tree-b", "idle"],
 ];
 const STATES = new Set(["working", "blocked", "idle", "done"]);
-const REPORT = "printf '\\033]7501;state=%s:app=stand-in\\007' \"$1\"; exec sleep 3600";
+const OSC_STATE = "printf '\\033]7501;state=%s:app=stand-in\\007'";
+const REPORT = `${OSC_STATE} "$1"; exec sleep 3600`;
+// U5: $1 from-state, $2 to-state, $3 text (empty: none), never spliced into the program.
+const TURN = `${OSC_STATE} "$1"; sleep 2; [ -n "$3" ] && printf '%s\\n' "$3"; ${OSC_STATE} "$2"; exec sleep 3600`;
 
-// folder (optional, absolute): the space starts there (space.new's folder).
-export function normalStandInArgs(name, state, folder) {
+// folder (optional, absolute): the space starts there (space.new's folder). machine (U5): the space lives there.
+export function normalStandInArgs(name, state, folder, { machine } = {}) {
   if (!NAME.test(name)) throw new Error(`normal stand-in: bad space name ${name}`);
   if (!STATES.has(state)) throw new Error(`normal stand-in: bad state ${state}`);
   if (folder !== undefined && !(typeof folder === "string" && path.isAbsolute(folder)))
     throw new Error(`normal stand-in: folder ${folder} is not an absolute path`);
   const spec = { name, ...(folder ? { folder } : {}), argv: ["sh", "-c", REPORT, "stand-in", state], focus: false };
-  return ["do", "space.new", JSON.stringify(spec)];
+  return ["do", "space.new", JSON.stringify(machine ? { ...spec, machine } : spec)];
 }
 
 // T2's scratch repository: <root>/repos/r on main with one empty commit, and worktree <root>/repos/r-feat-x on feat-x.
@@ -92,7 +110,9 @@ const GIT_ID = { name: "smoke test", email: "smoke@test.invalid" };
 // The smoke modules' one git spawner (allowed for this file by scripts/test/smoke-guard.test.mjs).
 const runScratchGit = (args, opts) => spawnSync("git", args, { ...opts, encoding: "utf8", timeout: 30_000 });
 
-export function makeScratchRepo(root, { runGit = runScratchGit } = {}) {
+// name (U5): T5's own repository, so T2's r is left as it is.
+export function makeScratchRepo(root, { runGit = runScratchGit, name = "r" } = {}) {
+  if (!NAME.test(name)) throw new Error(`scratch repo: bad name ${name}`);
   const env = {
     ...isoEnv(root), // refuses a root that is not a short scratch root, before any git runs
     GIT_CONFIG_NOSYSTEM: "1",
@@ -101,8 +121,8 @@ export function makeScratchRepo(root, { runGit = runScratchGit } = {}) {
     GIT_COMMITTER_NAME: GIT_ID.name,
     GIT_COMMITTER_EMAIL: GIT_ID.email,
   };
-  const main = path.join(root, "repos", "r");
-  const worktree = path.join(root, "repos", "r-feat-x");
+  const main = path.join(root, "repos", name);
+  const worktree = path.join(root, "repos", `${name}-feat-x`);
   for (const [args, cwd] of [
     [["init", "-b", "main", main], root],
     [["commit", "--allow-empty", "-m", "init"], main],
@@ -146,18 +166,29 @@ export function setupCao(run, sessions, { runIsoFn = runIso } = {}) {
 
 // Starts the stand-ins in list ([name, state, folder?]; NORMAL_STAND_INS by default) in the scratch window; returns
 // their terminal addresses (`herdr-app do` prints what it made).
+function startSpace(run, runIsoFn, name, args) {
+  const r = runIsoFn(run, "herdr-app", args);
+  must(r, `stand-in ${name}`);
+  let made;
+  try {
+    made = JSON.parse(r.stdout);
+  } catch {
+    made = null;
+  }
+  if (typeof made?.terminal !== "string")
+    throw new Error(`stand-in ${name}: herdr-app printed no terminal: ${String(r.stdout).slice(0, 200)}`);
+  return made.terminal;
+}
+
 export function startNormalAgents(run, { runIsoFn = runIso, list = NORMAL_STAND_INS } = {}) {
-  return list.map(([name, state, folder]) => {
-    const r = runIsoFn(run, "herdr-app", normalStandInArgs(name, state, folder));
-    must(r, `stand-in ${name}`);
-    let made;
-    try {
-      made = JSON.parse(r.stdout);
-    } catch {
-      made = null;
-    }
-    if (typeof made?.terminal !== "string")
-      throw new Error(`stand-in ${name}: herdr-app printed no terminal: ${String(r.stdout).slice(0, 200)}`);
-    return made.terminal;
-  });
+  return list.map(([name, state, folder]) => startSpace(run, runIsoFn, name, normalStandInArgs(name, state, folder)));
+}
+
+// U5 (T5, probe P3): a CAO agent with a pane: a space on cao-local running a normal stand-in, then its cao.* labels
+// by hc label. Returns its address (cao-local/tN).
+export function startCaoPane(run, { name, state, folder, labels }, { runIsoFn = runIso } = {}) {
+  const words = caoLabelWords(labels);
+  const address = startSpace(run, runIsoFn, name, normalStandInArgs(name, state, folder, { machine: MACHINE }));
+  must(runIsoFn(run, "hc", ["label", address, ...words]), `hc label ${address}`);
+  return address;
 }

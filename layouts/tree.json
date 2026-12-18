@@ -301,7 +301,11 @@
                 "mod": "tree-side",
                 "props": {
                   "machine": "cao-local",
-                  "caoPort": 9889
+                  "caoPort": 9889,
+                  "hiddenRootProfiles": [
+                    "memory_manager"
+                  ],
+                  "talkableProfiles": []
                 }
               }
             }

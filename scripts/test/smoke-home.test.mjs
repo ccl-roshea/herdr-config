@@ -14,6 +14,7 @@ import {
   scratchLayout,
   setupCao,
   standInArgs,
+  startCaoPane,
   startNormalAgents,
   writeSwayConfig,
 } from "../smoke/home.mjs";
@@ -221,6 +222,66 @@ test("a stand-in terminal runs only a shell on cao-local, labelled with its fixt
     "sleep 3600",
   ]);
   assert.throws(() => standInArgs("a b", "x"), /name/);
+});
+
+// U5 (T5): a stand-in may carry more cao.* labels, and report a state or one working-to-done turn with a text line
+// printed between; state and text reach the fixed sh -c program only as positional arguments.
+const TURN_ARGS = (from, to, text) => ["--", "sh", "-c", standInArgs("s", "t", { state: "idle" }).at(-5), "stand-in", from, to, text];
+test("standInArgs opts: extra cao.* labels after the two fixed ones; a bad label key or value is refused", () => {
+  const args = standInArgs("cao-t5", "s5", { labels: { "cao.profile": "supervisor", "cao.window": "sup-t5" } });
+  assert.deepEqual(args, [
+    ...standInArgs("cao-t5", "s5").slice(0, 9),
+    "--label",
+    "cao.profile=supervisor",
+    "--label",
+    "cao.window=sup-t5",
+    "--",
+    "sh",
+    "-c",
+    "sleep 3600",
+  ]);
+  assert.throws(() => standInArgs("s", "t", { labels: { "herdr.space": "x" } }), /label/);
+  assert.throws(() => standInArgs("s", "t", { labels: { "cao.profile": "a;b" } }), /label/);
+});
+
+test("standInArgs opts: a [from, to] state pair and a text run the turn program with them as positional arguments", () => {
+  const args = standInArgs("cao-t5", "w6", { state: ["working", "done"], text: "37% until auto-compact" });
+  const program = args.at(-5);
+  assert.deepEqual(args.slice(-8), TURN_ARGS("working", "done", "37% until auto-compact"));
+  assert.match(program, /^printf '\\033\]7501;state=%s:app=stand-in\\007' "\$1"; sleep 2; /);
+  assert.match(program, /printf '%s\\n' "\$3"/);
+  assert.match(program, /"\$2"; exec sleep 3600$/);
+  assert.ok(!program.includes("37%"), "the text is never spliced into the program");
+});
+
+test("standInArgs opts: one state reports it twice with no text; a bad state is refused", () => {
+  assert.deepEqual(standInArgs("s", "t", { state: "idle" }).slice(-8), TURN_ARGS("idle", "idle", ""));
+  assert.throws(() => standInArgs("s", "t", { state: "busy" }), /state/);
+  assert.throws(() => standInArgs("s", "t", { state: ["working", "idle;rm"] }), /state/);
+});
+
+test("startCaoPane: a space on cao-local running a normal stand-in, then hc label with its cao.* labels; returns its address", () => {
+  const run = { ...newRun(scratch()), gatePassed: true };
+  const calls = [];
+  const ok = (r, cmd, args) => (calls.push([cmd, ...args]), { status: 0, stdout: JSON.stringify({ terminal: "cao-local/t4" }) });
+  const labels = { "cao.session": "cao-t5", "cao.terminal_id": "w5" };
+  const got = startCaoPane(run, { name: "w5", state: "working", folder: "/tmp/hs-x/repos/r5", labels }, { runIsoFn: ok });
+  assert.equal(got, "cao-local/t4");
+  const spec = JSON.parse(calls[0][3]);
+  assert.deepEqual(calls[0].slice(0, 3), ["herdr-app", "do", "space.new"]);
+  assert.deepEqual(spec, { ...JSON.parse(normalStandInArgs("w5", "working", "/tmp/hs-x/repos/r5")[2]), machine: "cao-local" });
+  assert.deepEqual(calls[1], ["hc", "label", "cao-local/t4", "cao.session=cao-t5", "cao.terminal_id=w5"]);
+  const fail = (r, cmd) => (cmd === "hc" ? { status: 1, stderr: "no such terminal" } : ok(r, cmd, []));
+  assert.throws(() => startCaoPane(run, { name: "w5", state: "working", folder: "/tmp/x", labels }, { runIsoFn: fail }), /label.*no such/);
+  assert.throws(() => startCaoPane(run, { name: "w5", state: "working", folder: "/tmp/x", labels: { a: "b" } }, { runIsoFn: ok }), /label/);
+});
+
+test("makeScratchRepo: a name gives repos/<name> and repos/<name>-feat-x; the default is r", () => {
+  const root = scratch();
+  const calls = [];
+  const out = makeScratchRepo(root, { name: "r5", runGit: (args) => (calls.push(args), { status: 0 }) });
+  assert.deepEqual(out, { main: path.join(root, "repos", "r5"), worktree: path.join(root, "repos", "r5-feat-x") });
+  assert.throws(() => makeScratchRepo(root, { name: "../x", runGit: () => ({ status: 0 }) }), /name/);
 });
 
 test("setupCao adds the machine, then one stand-in per fixture terminal, and stops on the first failure", () => {

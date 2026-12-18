@@ -5,10 +5,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  MAX_READS,
+  READ_TTL_MS,
   buildTree,
+  caoInput,
   capFolds,
   clickAction,
+  contextLeft,
   dueLookups,
+  dueReads,
+  normalEntries,
+  readStep,
   lineName,
   lookupRepo,
   lookupStep,
@@ -1109,4 +1116,338 @@ test("clickAction: the No agents line is still an error outcome, never a fold", 
   const [line] = buildTree({ agents: [] }).lines;
   assert.equal(clickAction(line).kind, "error");
   assert.equal(clickAction(line).fold, undefined);
+});
+
+// ---------- U5: CAO teams, one row per agent, context left ----------
+// CAO terminals as terminals() gives them: labels decide (cao.session, cao.terminal_id), on cao-local by default. The
+// CAO terminal id is T<id> unless given (a cao.window equal to it would not be a name), the address cao-local/<id>.
+const caoRaw = (id, over = {}) => {
+  const {
+    session = "cao-A",
+    profile,
+    caller,
+    window,
+    state = "idle",
+    turn = 0,
+    created = 0,
+    address = `cao-local/${id}`,
+    tid = `T${id}`,
+  } = over;
+  const labels = { "cao.session": session, "cao.terminal_id": tid };
+  if (profile !== undefined) labels["cao.profile"] = profile;
+  if (caller !== undefined) labels["cao.caller"] = caller;
+  if (window !== undefined) labels["cao.window"] = window;
+  return { address, status: state, turn, created_ms: created, labels, parent: null };
+};
+const team = (...raws) => caoInput(raws, {});
+const sup = (id = "s", over = {}) => caoRaw(id, { profile: "supervisor", window: id, ...over });
+const wrk = (id, caller, over = {}) => caoRaw(id, { profile: "developer", window: id, caller: `T${caller}`, ...over });
+const caoTree = (caoTerms, more = {}) => buildTree({ agents: [], caoTerms, ...more });
+
+test("caoInput: a terminals() record with cao.session and cao.terminal_id is a CAO term, with a pane or without; others are not", () => {
+  const terms = caoInput(
+    [
+      caoRaw("s"),
+      { address: "t9", labels: { "cao.session": "cao-A" } },
+      { address: "t8", labels: { "cao.session": "", "cao.terminal_id": "x" } },
+      { address: "t7", labels: {} },
+    ],
+    undefined,
+  );
+  assert.deepEqual(
+    terms.map((t) => [t.address, t.session, t.id]),
+    [["cao-local/s", "cao-A", "Ts"]],
+  );
+});
+
+test("caoInput (Q93 A): caowin.cache fills a term's profile and caller when it has no cao.profile label", () => {
+  const raw = [sup(), caoRaw("w1"), caoRaw("w2", { profile: "reviewer", caller: "Ts" })];
+  const cache = {
+    Tw1: { state: "ok", agent_profile: "developer", caller_id: "Ts" },
+    Tw2: { state: "ok", agent_profile: "x", caller_id: "Tw1" },
+  };
+  const terms = caoInput(raw, cache);
+  assert.deepEqual(
+    terms.map((t) => [t.id, t.profile, t.caller]),
+    [
+      ["Ts", "supervisor", undefined],
+      ["Tw1", "developer", "Ts"],
+      ["Tw2", "reviewer", "Ts"],
+    ],
+  );
+  const { lines } = caoTree(terms);
+  assert.deepEqual(shape(lines).slice(1), [
+    ["agent", 1, "s", "cao-local/s"],
+    ["agent", 2, "developer", "cao-local/w1"],
+    ["agent", 2, "reviewer", "cao-local/w2"],
+  ]);
+  assert.equal(raw[1].labels["cao.profile"], undefined, "the records given are left alone");
+});
+
+test("normalEntries (TC5.17): entries at a CAO term's address are dropped, so tree-side looks up git only for normal agents", () => {
+  const terms = team(caoRaw("t2", { address: "cao-local/t2" }), caoRaw("t2b", { address: "t2" }));
+  const entries = [local("cao-local/t2", "/r-feat", { machine: "cao-local" }), local("t2", "/r-feat"), local("t7", "/r")];
+  const normal = normalEntries(entries, terms);
+  assert.deepEqual(
+    normal.map((e) => e.address),
+    ["t7"],
+  );
+  assert.deepEqual(dueLookups(normal, new Map(), 0), ["|/r"]);
+  assert.deepEqual(normalEntries(entries, undefined), entries);
+  assert.deepEqual(normalEntries(undefined, terms), []);
+});
+
+test("buildTree (TC5.1, TC5.2, TC5.4): one heading per CAO session, the supervisor at d1, its workers at d2, a worker's worker at d3", () => {
+  const { lines, order } = caoTree(team(sup(), wrk("w1", "s"), wrk("w2", "s"), wrk("w3", "w1")));
+  assert.deepEqual(shape(lines), [
+    ["heading", 0, "cao-A", "cao:cao-A"],
+    ["agent", 1, "s", "cao-local/s"],
+    ["agent", 2, "w1", "cao-local/w1"],
+    ["agent", 3, "w3", "cao-local/w3"],
+    ["agent", 2, "w2", "cao-local/w2"],
+  ]);
+  assert.deepEqual(order, [], "no CAO agent has a pane here");
+  assert.equal(lines[1].isCao, true);
+  assert.equal(lines[1].mark, markOf("idle"));
+  assert.deepEqual(lines[1].target, { address: "cao-local/s", hasPane: false });
+});
+
+test("buildTree (TC5.3): workers most urgent first under the supervisor", () => {
+  const terms = team(
+    sup(),
+    wrk("a", "s", { state: "idle" }),
+    wrk("z", "s", { state: "blocked" }),
+    wrk("m", "s", { state: "working" }),
+    wrk("b", "s", { state: "done" }),
+  );
+  assert.deepEqual(
+    caoTree(terms).lines.map((l) => l.parts[0]),
+    ["cao-A", "s", "z", "b", "m", "a"],
+  );
+});
+
+test("buildTree (TC5.5, TC5.6, TC5.8, FR5.3): a CAO worker with a pane is one line in its CAO session, never under a repository", () => {
+  const repos = new Map([
+    ["cao-local|/r-feat", facts("/r/.git", "/r-feat", "feat-x")],
+    ["|/r-feat", facts("/r/.git", "/r-feat", "feat-x")],
+    ["|/r", facts("/r/.git", "/r", "main")],
+  ]);
+  for (const address of ["cao-local/t2", "t2"]) {
+    const terms = team(sup(), wrk("t2", "s", { address }));
+    const agents = [
+      local(address, "/r-feat", { machine: address.includes("/") ? "cao-local" : null }),
+      local("t7", "/r", { tabName: "n" }),
+    ];
+    const { lines, order } = buildTree({ agents, caoTerms: terms, repos });
+    assert.deepEqual(shape(lines), [
+      ["heading", 0, "r", "repo:/r/.git"],
+      ["heading", 1, "main", "wt:/r"],
+      ["agent", 2, "n", "t7"],
+      ["heading", 0, "cao-A", "cao:cao-A"],
+      ["agent", 1, "s", "cao-local/s"],
+      ["agent", 2, "t2", address],
+    ]);
+    assert.deepEqual(order, ["t7", address], "the CAO agent with a pane once; the supervisor with no pane not");
+  }
+});
+
+test("buildTree (TC5.9, TC5.10, TC5.25): CAO names by agentName; name order, digits kept", () => {
+  const terms = caoInput(
+    [
+      caoRaw("s", { profile: "supervisor", window: "conductor-1" }),
+      caoRaw("a1", { caller: "Ts", profile: "zz", window: "a1b2c3d4e5", tid: "a1b2c3d4e5" }),
+      caoRaw("f0", { caller: "Ts", tid: "f0f0f0f0f0" }),
+      caoRaw("r1", { caller: "Ts", profile: "reviewer2" }),
+      caoRaw("x1", { caller: "Ts", profile: "p", window: "zed" }),
+      caoRaw("x2", { caller: "Ts", profile: "p", window: "amy" }),
+      caoRaw("c3", { caller: "Ts", profile: "p", window: "42" }),
+    ],
+    { Tr1: { state: "ok", agent_profile: "nope", caller_id: "Ts" }, f0f0f0f0f0: { state: "failed", at: 0 } },
+  );
+  assert.deepEqual(
+    caoTree(terms).lines.map((l) => l.parts[0]),
+    ["cao-A", "conductor-1", "42", "amy", "f0f0f0f0", "reviewer2", "zed", "zz"],
+  );
+  const cached = caoInput([sup(), caoRaw("w9")], { Tw9: { state: "ok", agent_profile: "reviewer", caller_id: null } });
+  assert.deepEqual(
+    caoTree(cached).lines.map((l) => l.parts[0]),
+    ["cao-A", "s", "reviewer"],
+  );
+});
+
+test("buildTree (TC5.11): CAO lines carry contextPercent from context, null when unknown; normal lines have no such field", () => {
+  const context = new Map([
+    ["cao-local/s", 42],
+    ["cao-local/w2", 0],
+  ]);
+  const { lines } = buildTree({ agents: [local("t7", null)], caoTerms: team(sup(), wrk("w1", "s"), wrk("w2", "s")), context });
+  const pct = Object.fromEntries(lines.filter((l) => l.kind === "agent").map((l) => [l.target.address, l.contextPercent]));
+  assert.deepEqual(pct, { "cao-local/s": 42, "cao-local/w1": null, "cao-local/w2": 0, t7: undefined });
+  assert.ok(!("contextPercent" in lines.find((l) => l.target?.address === "t7")));
+  assert.equal(caoTree(team(sup()), { context: "bad" }).lines[1].contextPercent, null);
+});
+
+test("buildTree (TC5.14, TC5.15): CAO terms alone give no No agents line; CAO sessions after repositories and folders, before plain lines", () => {
+  assert.equal(caoTree(team(sup())).lines.filter((l) => l.kind === "empty").length, 0);
+  const repos = new Map([["|/w/r", facts("/w/r/.git", "/w/r", "main")]]);
+  const agents = [
+    local("t1", "/w/r", { tabName: "a" }),
+    local("t2", "/x/f", { tabName: "b" }),
+    local("m2/t3", null, { machine: "m2", tabName: "c" }),
+  ];
+  const caoTerms = team(sup("s1", { session: "cao-b" }), sup("s2", { session: "cao-a" }));
+  assert.deepEqual(
+    buildTree({ agents, caoTerms, repos })
+      .lines.filter((l) => l.depth === 0)
+      .map((l) => l.key),
+    ["repo:/w/r/.git", "dir:|/x/f", "cao:cao-a", "cao:cao-b", "agent:m2/t3"],
+  );
+});
+
+test("buildTree (TC5.16): a folded CAO session heading hides its team; its agents with a pane stay in order", () => {
+  const terms = team(sup(), wrk("w1", "s"));
+  const { lines, order } = buildTree({
+    agents: [local("cao-local/w1", null, { machine: "cao-local" })],
+    caoTerms: terms,
+    folds: { "cao:cao-A": true },
+  });
+  assert.deepEqual(shape(lines), [["heading", 0, "cao-A", "cao:cao-A"]]);
+  assert.equal(lines[0].folded, true);
+  assert.deepEqual(order, ["cao-local/w1"]);
+});
+
+test("buildTree (TC5.18, Q92 A): the supervisor first, then every other top-level agent by urgency, memory_manager and orphans shown", () => {
+  const terms = team(
+    sup("s", { state: "idle" }),
+    caoRaw("t", { profile: "developer", window: "t", state: "blocked" }),
+    caoRaw("mm", { profile: "memory_manager", window: "mm", state: "working" }),
+    wrk("o", "gone", { state: "done" }),
+    wrk("w1", "s"),
+    wrk("w2", "t"),
+  );
+  assert.deepEqual(
+    shape(caoTree(terms).lines).map(([, d, n]) => `${d}${n}`),
+    ["0cao-A", "1s", "2w1", "1t", "2w2", "1o", "1mm"],
+  );
+});
+
+test("buildTree (TC5.19): no talkable agent: classify's best guess (the oldest) is the supervisor", () => {
+  const terms = team(caoRaw("mm", { profile: "memory_manager", window: "mm", created: 1 }), wrk("w", "mm", { created: 2 }));
+  assert.deepEqual(
+    shape(caoTree(terms).lines).map(([, d, n]) => `${d}${n}`),
+    ["0cao-A", "1mm", "2w"],
+  );
+});
+
+test("buildTree (Q94 A): a best guess with a listed caller stays under it; the top of its team goes first", () => {
+  const terms = team(
+    caoRaw("mm", { profile: "memory_manager", window: "mm", created: 2 }),
+    wrk("w", "mm", { created: 1 }),
+    caoRaw("r", { profile: "memory_manager", window: "r", created: 3, state: "blocked" }),
+  );
+  assert.deepEqual(
+    shape(caoTree(terms).lines).map(([, d, n]) => `${d}${n}`),
+    ["0cao-A", "1mm", "2w", "1r"],
+  );
+});
+
+test("buildTree (TC5.22, N-S1): two talkable agents: the first line is classify's pick for that input order, as in cao", () => {
+  const s = sup("s");
+  const t = sup("t");
+  assert.equal(caoTree(team(s, t)).lines[1].parts[0], "s");
+  assert.equal(caoTree(team(t, s)).lines[1].parts[0], "t");
+});
+
+test("buildTree (TC5.23): a caller cycle is cut at its oldest member; each agent drawn once", () => {
+  const terms = team(sup("s"), wrk("a", "b", { created: 1 }), wrk("b", "a", { created: 2 }));
+  const { lines } = caoTree(terms);
+  assert.deepEqual(
+    shape(lines).map(([, d, n]) => `${d}${n}`),
+    ["0cao-A", "1s", "1a", "2b"],
+  );
+});
+
+test("buildTree (TC5.24): two CAO sessions with one name are one heading and one team", () => {
+  const terms = team(sup("s1"), sup("s2"), wrk("w", "s2"));
+  assert.deepEqual(
+    shape(caoTree(terms).lines).map(([, d, n]) => `${d}${n}`),
+    ["0cao-A", "1s1", "1s2", "2w"],
+  );
+});
+
+// W3: one hc read per finished turn (probe P1: Herdr's turn goes up by 1 when a stand-in leaves working).
+const rec = (state, key, over = {}) => ({ state, key, token: 1, at: 0, percent: null, ...over });
+
+test("dueReads (TC5.12): finished agents whose turn has no read yet; pending reads count against the cap of 4", () => {
+  const terms = team(
+    wrk("s", "x", { state: "done", turn: 3 }),
+    wrk("w1", "x", { state: "working", turn: 4 }),
+    wrk("w2", "x", { state: "idle", turn: 0 }),
+    wrk("w3", "x", { state: "done", turn: 2 }),
+    wrk("w4", "x", { state: "idle", turn: 1 }),
+    wrk("w5", "x", { state: "done", turn: 2 }),
+  );
+  const reads = new Map([
+    ["cao-local/s", rec("done", 2)],
+    ["cao-local/w3", rec("pending", 2)],
+    ["cao-local/w5", rec("done", 2, { percent: 9 })],
+  ]);
+  assert.deepEqual(dueReads(terms, reads), [
+    { address: "cao-local/s", key: 3 },
+    { address: "cao-local/w4", key: 1 },
+  ]);
+  const many = team(...["a", "b", "c", "d", "e"].map((id) => wrk(id, "x", { state: "done", turn: 1 })));
+  assert.equal(MAX_READS, 4);
+  assert.equal(dueReads(many, new Map()).length, 4);
+  assert.equal(dueReads(many, new Map([["z", rec("pending", 1)]])).length, 3);
+  assert.deepEqual(dueReads(undefined, undefined), []);
+});
+
+test("readStep (TC5.13): start keeps the last percent; failure and expiry keep it; a matchless read clears it; late answers dropped", () => {
+  const a = "cao-local/w1";
+  const step = (reads, ...events) => events.reduce(readStep, reads);
+  const empty = new Map();
+  let r = step(empty, { type: "start", address: a, key: 1, now: 0 });
+  assert.equal(empty.size, 0, "the map given is left alone");
+  assert.deepEqual(r.get(a), { state: "pending", key: 1, token: 1, at: 0, percent: null });
+  r = step(r, { type: "done", address: a, token: 1, ok: true, percent: 37 });
+  assert.deepEqual(r.get(a), { state: "done", key: 1, token: 1, at: 0, percent: 37 });
+  r = step(r, { type: "start", address: a, key: 2, now: 10 });
+  assert.equal(r.get(a).percent, 37);
+  r = step(r, { type: "done", address: a, token: 2, ok: false });
+  assert.deepEqual([r.get(a).state, r.get(a).percent], ["done", 37]);
+  r = step(r, { type: "start", address: a, key: 3, now: 100 }, { type: "expire", now: 100 + READ_TTL_MS - 1 });
+  assert.equal(r.get(a).state, "pending");
+  r = step(r, { type: "expire", now: 100 + READ_TTL_MS });
+  assert.deepEqual([r.get(a).state, r.get(a).percent], ["done", 37]);
+  r = step(r, { type: "start", address: a, key: 4, now: 200 }, { type: "done", address: a, token: 4, ok: true, percent: null });
+  assert.equal(r.get(a).percent, null);
+  const before = r;
+  assert.equal(step(r, { type: "done", address: a, token: 2, ok: true, percent: 5 }), before, "a late answer changes nothing");
+  assert.equal(step(r, { type: "done", address: "nobody", token: 1, ok: true, percent: 5 }), before);
+  r = step(r, { type: "prune", addresses: ["other"] });
+  assert.equal(r.has(a), false);
+  assert.equal(step(r, { type: "what" }), r);
+  assert.equal(readStep(undefined, { type: "start", address: a, key: 1, now: 0 }).get(a).state, "pending");
+});
+
+test("contextLeft (Q95): the context left from Claude Code's three texts", () => {
+  assert.equal(contextLeft("x\n37% until auto-compact\n"), 37);
+  assert.equal(contextLeft("  70% context used "), 30);
+  assert.equal(contextLeft("auto-compact next"), 0);
+  assert.equal(contextLeft("0% until auto-compact"), 0);
+  assert.equal(contextLeft("100% context used"), 0);
+});
+
+test("contextLeft: the last text on the screen wins; none, not text, or out of range gives null (FR6.4)", () => {
+  assert.equal(contextLeft("80% until auto-compact\n...\n37% until auto-compact"), 37);
+  assert.equal(contextLeft("auto-compact next\n12% until auto-compact"), 12);
+  assert.equal(contextLeft("40% until auto-compact\n90% context used"), 10);
+  assert.equal(contextLeft("12% until auto-compact\nauto-compact next"), 0);
+  assert.equal(contextLeft("nothing here"), null);
+  assert.equal(contextLeft(""), null);
+  assert.equal(contextLeft(undefined), null);
+  assert.equal(contextLeft("137% until auto-compact"), null);
+  assert.equal(contextLeft("101% context used"), null);
+  assert.equal(contextLeft("50% until auto-compact\n137% until auto-compact"), null, "the last one counts, even out of range");
 });
