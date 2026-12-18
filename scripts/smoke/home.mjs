@@ -6,6 +6,8 @@
 // --label); the labels are the ones the mods read (cao.session, cao.terminal_id).
 // git runs with argument arrays in the scratch env only (no system or operator config), never through runIso: it never
 // talks to the compositor or a core.
+// U9 (T6): sub-agent stand-ins (`hc run --bg --parent`), a quiet starter for an orphan, and the scratch settings.json's
+// layout option helpers (only under a /tmp/hs- root; never the operator's settings).
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -182,6 +184,92 @@ function startSpace(run, runIsoFn, name, args) {
 
 export function startNormalAgents(run, { runIsoFn = runIso, list = NORMAL_STAND_INS } = {}) {
   return list.map(([name, state, folder]) => startSpace(run, runIsoFn, name, normalStandInArgs(name, state, folder)));
+}
+
+// U9 (T6): sub-agent stand-ins. Probe P1 (hc 0.1.23 `hc run --help`): --bg, --parent, --name (1-32 of a-z 0-9 - _),
+// --cwd (default: where hc runs), --no-parent; hc run prints {address, parent, ...}. A starter is a terminal address,
+// bare (this computer) or machine/tN; a leading `-` would read as a flag.
+const ADDRESS = /^[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)?$/;
+const HC_NAME = /^[a-z0-9_][a-z0-9_-]{0,31}$/;
+const absFolder = (folder, what) => {
+  if (!(typeof folder === "string" && path.isAbsolute(folder))) throw new Error(`${what}: folder ${folder} is not an absolute path`);
+  return folder;
+};
+
+// A sub-agent of parent reporting state by OSC 7501 (REPORT, the state a positional argument, never spliced in).
+export function subAgentArgs(parent, state, { name, folder } = {}) {
+  if (typeof parent !== "string" || !ADDRESS.test(parent)) throw new Error(`sub-agent: bad starter address ${parent}`);
+  if (name !== undefined && !HC_NAME.test(name)) throw new Error(`sub-agent: bad name ${name}`);
+  if (!STATES.has(state)) throw new Error(`sub-agent: bad state ${state}`);
+  const cwd = folder === undefined ? [] : ["--cwd", absFolder(folder, "sub-agent")];
+  return ["run", "--bg", "--parent", parent, ...(name ? ["--name", name] : []), ...cwd, "--", "sh", "-c", REPORT, "stand-in", state];
+}
+
+// Probe P3: terminal.kill on a starter ends its --outlive-parent children too, so T6's orphan gets a starter that is no
+// agent: a plain sh terminal with no parent that reports nothing (FR8.2 "not shown").
+export const quietArgs = (folder) => [
+  "run",
+  "--bg",
+  "--no-parent",
+  "--cwd",
+  absFolder(folder, "quiet terminal"),
+  "--",
+  "sh",
+  "-c",
+  "sleep 3600",
+];
+
+// Runs `hc <args>` (an hc run) in the scratch core and returns the address it prints.
+export function startTerminal(run, args, { runIsoFn = runIso } = {}) {
+  const r = runIsoFn(run, "hc", args);
+  must(r, `hc ${args.slice(0, 1).join(" ")}`);
+  let made;
+  try {
+    made = JSON.parse(r.stdout);
+  } catch {
+    made = null;
+  }
+  if (typeof made?.address !== "string") throw new Error(`hc ${args[0]} printed no address: ${String(r.stdout).slice(0, 200)}`);
+  return made.address;
+}
+
+// U9 (T6, probe P4): the scratch Herdr's settings.json layouts.<layout>.<key> = value, which Herdr gives live to
+// layoutOptions(). Only a /tmp/hs- scratch root, no symlink on the way (root, app/, settings.json), plain names that are
+// no Object.prototype name; bad JSON is left as it was. Written to a temp file in app/ and renamed over settings.json,
+// so Herdr never reads half a file. Outcomes, never throws.
+const OPTION_NAME = /^[a-z][a-z0-9_-]*$/;
+const PROTO_NAMES = new Set(Object.getOwnPropertyNames(Object.prototype));
+const isLink = (p) => fs.lstatSync(p).isSymbolicLink();
+
+export function setLayoutOption(root, layout, key, value) {
+  if (typeof root !== "string" || !SCRATCH_ROOT.test(root))
+    return { kind: "error", reason: `${root} is not a scratch root under /tmp/hs-` };
+  const bad = [layout, key, value].find((n) => typeof n !== "string" || !OPTION_NAME.test(n) || PROTO_NAMES.has(n));
+  if (bad !== undefined) return { kind: "error", reason: `layout option: bad name ${bad}` };
+  const app = path.join(root, "app");
+  const file = path.join(app, "settings.json");
+  try {
+    // lstat, not existsSync: a dangling symlink at settings.json must be refused too
+    const there = fs.readdirSync(app).includes("settings.json");
+    if (isLink(root) || isLink(app) || (there && isLink(file))) return { kind: "error", reason: `layout option: a symlink in ${file}` };
+    const text = there ? fs.readFileSync(file, "utf8") : "{}";
+    let s;
+    try {
+      s = JSON.parse(text);
+    } catch {
+      s = null;
+    }
+    if (!s || typeof s !== "object" || Array.isArray(s)) return { kind: "error", reason: `layout option: ${file} is not a JSON object` };
+    const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+    const layouts = obj(s.layouts);
+    const next = { ...s, layouts: { ...layouts, [layout]: { ...obj(layouts[layout]), [key]: value } } };
+    const tmp = `${file}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`);
+    fs.renameSync(tmp, file);
+    return { kind: "set", file };
+  } catch (e) {
+    return { kind: "error", reason: `layout option: ${e.message}` };
+  }
 }
 
 // U5 (T5, probe P3): a CAO agent with a pane: a space on cao-local running a normal stand-in, then its cao.* labels

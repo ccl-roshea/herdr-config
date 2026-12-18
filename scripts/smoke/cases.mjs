@@ -4,7 +4,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import { runIso } from "./iso.mjs";
-import { makeScratchFolders, makeScratchRepo, standInArgs, startCaoPane, startNormalAgents } from "./home.mjs";
+import {
+  makeScratchFolders,
+  makeScratchRepo,
+  quietArgs,
+  setLayoutOption,
+  standInArgs,
+  startCaoPane,
+  startNormalAgents,
+  startTerminal,
+  subAgentArgs,
+} from "./home.mjs";
 
 const POLL_MS = 15_000;
 const DOWN_POLL_MS = 75_000; // the side mod probes /health once a minute (mods/cao-window-side HEALTH_MS = 60 s), plus a margin
@@ -207,6 +217,57 @@ export function caoTeamProblems(lines, order, { w5, n5 }) {
     const got = named(name)?.contextPercent;
     if (named(name) && got !== want) out.push(`${name} shows ${got}, wanted ${want}`);
   }
+  return out;
+}
+
+// T6 (U9): the names T6's stand-ins get (s6 by space.new, the others by hc run --name) and the folder s6 works in: a6
+// sorts before T3's notes and T4's keys, so T6's rows sit in the visible part of the list (clicks and screenshot).
+export const T6 = { folder: "a6", starter: "s6", idle: "h6a", blocked: "h6b", orphan: "o6" };
+
+// T6: in tree-side's lines, right under s6 (depth d) the helpers line at d+1 (`2 helpers` shown, `1 helper` folded),
+// then h6b (blocked) and, when shown, h6a, at d+1; h6a nowhere while folded; o6 an agent line right under the folder
+// heading dir:|<dir>, not nested; the order has s6 and none of h6a, h6b, o6 (no pane).
+export function subAgentProblems(lines, order, { starter, blocked, idle, orphan, dir, folded }) {
+  const list = Array.isArray(lines) ? lines : [];
+  const at = list.findIndex((l) => l?.kind === "agent" && l.target?.address === starter);
+  if (at === -1) return [`tree-side.lines has no agent line for ${T6.starter} (${starter})`];
+  const d = list[at].depth;
+  const out = [];
+  const helpers = list[at + 1];
+  const text = folded ? "1 helper" : "2 helpers";
+  if (helpers?.key !== `helpers:${starter}` || helpers.depth !== d + 1)
+    out.push(`the line right under ${T6.starter} is not helpers:${starter} at depth ${d + 1}`);
+  else {
+    if (helpers.parts?.[0] !== text) out.push(`helpers:${starter} reads ${helpers.parts?.[0]}, wanted ${text}`);
+    if ((helpers.folded === true) !== folded)
+      out.push(`helpers:${starter} is ${helpers.folded ? "folded" : "shown"}, wanted ${folded ? "folded" : "shown"}`);
+  }
+  const subs = folded
+    ? [[blocked, T6.blocked]]
+    : [
+        [blocked, T6.blocked],
+        [idle, T6.idle],
+      ];
+  subs.forEach(([address, name], i) => {
+    const l = list[at + 2 + i];
+    if (l?.target?.address !== address || l.depth !== d + 1 || l.parts?.[0] !== name)
+      out.push(`${name} (${address}) is not line ${i + 2} under ${T6.starter} at depth ${d + 1}`);
+  });
+  if (folded && list.some((l) => l?.target?.address === idle)) out.push(`${T6.idle} still shows while folded`);
+  const o = list.findIndex((l) => l?.kind === "agent" && l.target?.address === orphan);
+  const h = list.findIndex((l) => l?.key === `dir:|${dir}`);
+  if (o === -1) out.push(`tree-side.lines has no line for ${T6.orphan} (${orphan})`);
+  else if (h === -1 || o < h || list[o].depth !== list[h].depth + 1 || list.slice(h + 1, o).some((l) => l.depth <= list[h].depth))
+    out.push(`${T6.orphan} is not under dir:|${dir}`);
+  else if (list[o].parts?.[0] !== T6.orphan) out.push(`${T6.orphan} (${orphan}) reads ${list[o].parts?.[0]}`);
+  if (!Array.isArray(order)) return [...out, "tree-side.order is not a list"];
+  if (!order.includes(starter)) out.push(`tree-side.order has no ${T6.starter}`);
+  for (const [address, name] of [
+    [idle, T6.idle],
+    [blocked, T6.blocked],
+    [orphan, T6.orphan],
+  ])
+    if (order.includes(address)) out.push(`tree-side.order has ${name}, which has no pane`);
   return out;
 }
 
@@ -604,6 +665,91 @@ async function t5(ctx) {
   return [...problems, ...statusCheck("cao")(ctx)];
 }
 
+// T6 (U9): the overlay a terminal.peek shows in herdr-app status (spec T6 step 4).
+const PEEK = "layout";
+
+// T6 after the stand-ins are up: the shown tree, a click on h6a peeks (closed again), helpers folded by the layout
+// option (setLayoutOption), then two clicks on the helpers line unfold and fold it. Screenshots shown and folded.
+async function t6Steps(ctx, want) {
+  const check = (folded) => () => {
+    const p = treeProbe(ctx);
+    return [...statusCheck("tree")(ctx), ...subAgentProblems(p.lines, p.order, { ...want, folded })];
+  };
+  let problems = await poll(check(false), ctx.sleep);
+  if (problems.length) return problems;
+  const tree = shot(ctx, "T6-tree");
+  const row = treeRowPoint(treeProbe(ctx).lines, `agent:${want.idle}`, treeGeometry());
+  if (row.kind === "error") return [row.reason];
+  await click(ctx, row.point);
+  const peek = await poll(
+    () => (overlays(ctx).includes(PEEK) ? [] : [`no peek after a click on ${T6.idle} (overlays ${overlays(ctx)})`]),
+    ctx.sleep,
+  );
+  must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "overlay.close"]), "overlay.close");
+  if (peek.length) return peek;
+  const set = setLayoutOption(ctx.run.root, "tree", "helpers", "folded");
+  if (set.kind === "error") return [set.reason];
+  problems = await poll(check(true), ctx.sleep);
+  if (problems.length) return problems;
+  for (const folded of [false, true]) {
+    const at = treeRowPoint(treeProbe(ctx).lines, `helpers:${want.starter}`, treeGeometry());
+    if (at.kind === "error") return [at.reason];
+    await click(ctx, at.point);
+    problems = await poll(check(folded), ctx.sleep);
+    if (problems.length) return [...problems, `clicked helpers:${want.starter} at (${at.point[0]}, ${at.point[1]})`];
+  }
+  const shut = shot(ctx, "T6-folded");
+  return [tree.problem, shut.problem].filter(Boolean);
+}
+
+// T6 (U9): s6 in folder a6 (checked to have no parent, P7), sub-agents h6a (idle) and h6b (blocked) started by hc run
+// --parent s6, and o6 started by a quiet sh terminal (P3: an outlived child goes with terminal.kill), so o6 is an
+// orphan under a6. Every outcome after the first hc run sets helpers back to show, kills what it started (it may be
+// gone) and switches back to cao.
+async function t6(ctx) {
+  const made = makeScratchFolders(ctx.run.root, [T6.folder]);
+  if (made.kind !== "folders") return [made.reason];
+  const [dir] = made.paths;
+  const [starter] = startNormalAgents(ctx.run, { runIsoFn: ctx.runIsoFn, list: [[T6.starter, "idle", dir]] });
+  const ls = ctx.runIsoFn(ctx.run, "hc", ["ls", "--json"]);
+  must(ls, "hc ls --json");
+  const parent = JSON.parse(ls.stdout).terminals?.find((t) => t?.address === starter)?.parent;
+  if (parent) return [`${T6.starter} (${starter}) has parent ${parent}: a space.new stand-in would be a sub-agent (P7)`];
+  const started = [];
+  const add = (args) => {
+    const address = startTerminal(ctx.run, args, { runIsoFn: ctx.runIsoFn });
+    started.push(address); // kept the moment hc returns it, so a later failure still kills it
+    return address;
+  };
+  let problems;
+  try {
+    const idle = add(subAgentArgs(starter, "idle", { name: T6.idle }));
+    const blocked = add(subAgentArgs(starter, "blocked", { name: T6.blocked }));
+    const orphan = add(subAgentArgs(add(quietArgs(dir)), "idle", { name: T6.orphan, folder: dir }));
+    layoutSwitch(ctx, "tree");
+    problems = await t6Steps(ctx, { starter, idle, blocked, orphan, dir });
+  } catch (e) {
+    problems = [e.message];
+  } finally {
+    const back = setLayoutOption(ctx.run.root, "tree", "helpers", "show");
+    if (back.kind === "error") problems.push(back.reason);
+    for (const a of started) {
+      try {
+        ctx.runIsoFn(ctx.run, "herdr-app", ["do", "terminal.kill", "--terminal", a]);
+      } catch {
+        // it may be gone already; the run's teardown stops the scratch core anyway
+      }
+    }
+    try {
+      layoutSwitch(ctx, "cao");
+    } catch (e) {
+      problems.push(e.message);
+    }
+  }
+  await ctx.sleep(SETTLE_MS);
+  return [...problems, ...statusCheck("cao")(ctx)];
+}
+
 const poller = (check) => (ctx) => poll(() => check(ctx), ctx.sleep);
 
 export const CASES = [
@@ -623,6 +769,7 @@ export const CASES = [
   { id: "T3", title: "tree groups folders not in git", run: t3 },
   { id: "T4", title: "tree keeps its order and folds", run: t4 },
   { id: "T5", title: "tree shows CAO teams", run: t5 },
+  { id: "T6", title: "tree nests sub-agents", run: t6 },
   {
     id: "C3",
     title: "server down shown",
