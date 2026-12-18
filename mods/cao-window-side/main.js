@@ -1,3 +1,4 @@
+// Changed by herdr-config from CAO v2.6.0 examples/herdr-app-cao-window: with block prop treeSessions (layout tree only), Schedules and Workflows buttons beside "+", the right sidebar's list polls and show/hide (as cao-window-tabs), and a click stamp on the selected CAO session.
 // The left sidebar of the CAO window: one mod, two layout blocks told apart by props().section. "sessions" is
 // one line per session (lib/agents.js sessionLine) with the header "+" that opens the dialog;
 // "agents" is the selected session's header lines and agent tree (agentsHeader, agentRows). Every row is one line:
@@ -12,14 +13,22 @@
 //
 // Every CAO call goes through callCao (lib/cao.js): exec on the CAO machine through herdr-core, never
 // fetch. The mods share state through shared() keys under "caowin." (KEYS below).
-import { View, div } from "gpui-kit";
+//
+// With props().treeSessions only (layout tree): the Schedules / Workflows buttons, the two list polls, the right
+// sidebar's show / hide, and a click stamp `at`. Without it this mod writes nothing new. Never fetch; CAO calls only
+// through callCao. All of it sits in the new methods below (treeButtons, syncLayout, pollFlows, pollWorkflows,
+// publishList, clickStamp), each opening with `if (!this.treeSessions) return`.
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, hc, spaces, machines, terminals, focused, layout, run, theme, props, shared, setShared, checking, window } from "herdr";
 import { callCao, seg, AUTH_MESSAGE } from "./cao.js";
 import { createStore } from "./store.js";
 import { shapeMark, pinIcon, programMark, crownIcon, sessionBadge, focusTerminal, openDialog, dialogBusyNotice } from "./ui.js";
 import { sessionLine, agentRows, pinMark, focusedRow, sessionSelection, agentsHeader, sessionsHeader, foldSummary, badgeColors, badgeFill, goalLines, CROWN_MARK } from "./agents.js";
-import { rsideStep } from "./shell.js";
+import { rsideStep, rsideLayoutStep, initialLayoutState, listView } from "./shell.js";
+import { flowRows, publishedFlows, flowsPollDue } from "./flows.js";
+import { workflowsPollDue, WORKFLOW_RUNS_LIMIT } from "./workflows-view.js";
+import { sessionsButtons } from "./tree.js";
 import {
   buildModel, holdModel, sharedCache, cacheKey, shownBlock, fallbackPlan, markPending, fallbackResult, prunePins, initialObs, observe, quietHint,
   filterSessions, navStep, applyOutcome, writesDisabled, readOfThisTurn, repaintDue,
@@ -38,6 +47,12 @@ const BLOCKS = {
   sessions: { id: "cao-sessions", title: "Sessions", open: { weight: 1 } },
   agents: { id: "cao-agents", title: "Agents", open: { weight: 1 } },
 };
+// treeSessions only: the keys cao-window-tabs keeps in `cao`, and the right sidebar's block.
+const TREE_KEYS = {
+  flowsView: "caowin.flowsView", workflowsView: "caowin.workflowsView",
+  flowsStamp: "caowin.flowsStamp", workflowsStamp: "caowin.workflowsStamp",
+};
+const RSIDE_BLOCK = "cao-window-panel";
 const TICK_MS = 1000;
 const HEALTH_MS = 60_000;
 const REPAINT_MS = 30_000;      // the times in state age; a repaint redraws the whole window, so rarely
@@ -72,6 +87,7 @@ export default class CaoSide extends View {
     this.height = null;
     this.width = null;   // the block's width as last drawn: the recap's clamp reads it (goalLines)
     this.keys = cx.focus_handle();
+    this.treeSessions = props()?.treeSessions === true;   // layout tree only: the U6 methods below run only with it
     if (checking()) return;                         // a check renders once: no timers, no exec
     if (this.section === "sessions") cx.timer.every(TICK_MS, (cx) => this.tick(cx));
     else if (this.section === "agents") cx.timer.every(TICK_MS, (cx) => this.tickAgents(cx));
@@ -101,6 +117,10 @@ export default class CaoSide extends View {
     if (pruned.changed) this.store.set(KEYS.pins, pruned.pins);
     this.watchSeen(m, now);
     this.syncCache(m);
+    // treeSessions only (Q107 B): the panel sync and the list polls run whether or not this block is shown
+    this.syncLayout();
+    this.pollFlows(cx, m);
+    this.pollWorkflows(cx, m);
     if (!shownBlock(layout(), BLOCKS[this.section].id)) return;     // a hidden block fetches nothing
     const ids = fallbackPlan(this.cache, m.terms, now);
     if (ids.length) {
@@ -223,7 +243,102 @@ export default class CaoSide extends View {
 
   // The one writer of the selected session.
   selectSession(name) {
-    this.store.set(KEYS.selection, { kind: "session", name });
+    this.store.set(KEYS.selection, { kind: "session", name, ...this.clickStamp() });
+  }
+
+  // ---------- treeSessions only (layout tree, U6): each method returns first without the prop ----------
+
+  // The click stamp: a second click on the same session is a new event for tree-side's reveal (CT3).
+  clickStamp() {
+    if (!this.treeSessions) return {};
+    return { at: Date.now() };
+  }
+
+  // cao-window-tabs' syncLayout: one rsideLayoutStep per call; the first of a run hides the panel and closes the record.
+  syncLayout() {
+    if (!this.treeSessions) return;
+    this.layoutState ??= initialLayoutState();
+    const tree = layout();
+    const shown = tree !== null && typeof tree === "object" ? shownBlock(tree, RSIDE_BLOCK) !== null : undefined;
+    const step = rsideLayoutStep(this.store.get(KEYS.rside), shown, this.layoutState);
+    this.layoutState = step.state;
+    if (JSON.stringify(step.rside) !== JSON.stringify(this.store.get(KEYS.rside))) this.store.set(KEYS.rside, step.rside);
+    if (step.send === "show") run("layout.show", { id: RSIDE_BLOCK });
+    else if (step.send === "hide") run("layout.hide", { id: RSIDE_BLOCK });
+  }
+
+  // Writes a shared key only when its value changed (cao-window-tabs' publish).
+  publishList(key, value) {
+    if (!this.treeSessions) return;
+    if (JSON.stringify(value) !== JSON.stringify(this.store.get(key))) this.store.set(key, value);
+  }
+
+  // cao-window-tabs' pollFlows: GET /flows every 30 s and after a write moved the stamp; publishes the list view and
+  // the trimmed flow list.
+  pollFlows(cx, m) {
+    if (!this.treeSessions) return;
+    this.flowsPoll ??= { view: {}, at: null, busy: false, seen: this.store.get(TREE_KEYS.flowsStamp) };
+    const p = this.flowsPoll;
+    const stamp = this.store.get(TREE_KEYS.flowsStamp);
+    if (!flowsPollDue({ shown: true, inFlight: p.busy, lastAt: p.at, stamp, seenStamp: p.seen }, Date.now())) return;
+    Object.assign(p, { seen: stamp, at: Date.now(), busy: true });
+    cx.spawn(async (cx2) => {
+      try {
+        const outcome = await callCao(exec, this.cfg(m), { path: "/flows", maxTime: 8 });
+        p.view = applyOutcome(p.view, outcome, Date.now());
+        if (outcome.kind === "ok") this.publishList(KEYS.flows, publishedFlows(flowRows(outcome.json)));
+        this.publishList(TREE_KEYS.flowsView, listView("flows", p.view));
+      } finally {
+        p.busy = false;
+        cx2.notify();
+      }
+    });
+  }
+
+  // cao-window-tabs' pollWorkflows: GET /workflows and its runs every 60 s (5 s while a run runs) and after a write.
+  pollWorkflows(cx, m) {
+    if (!this.treeSessions) return;
+    this.wfPoll ??= { view: {}, runs: {}, at: null, busy: false, seen: this.store.get(TREE_KEYS.workflowsStamp) };
+    const p = this.wfPoll;
+    const stamp = this.store.get(TREE_KEYS.workflowsStamp);
+    if (!workflowsPollDue({ shown: true, inFlight: p.busy, lastAt: p.at, runs: p.runs.data, stamp, seenStamp: p.seen }, Date.now())) return;
+    Object.assign(p, { seen: stamp, at: Date.now(), busy: true });
+    cx.spawn(async (cx2) => {
+      try {
+        const cfg = this.cfg(m);
+        const listed = await callCao(exec, cfg, { path: "/workflows", maxTime: 8 });
+        p.view = applyOutcome(p.view, listed, Date.now());
+        if (listed.kind !== "unreachable") {         // the runs read would only fail the same way
+          const runs = await callCao(exec, cfg, { path: "/workflows/runs", query: { limit: WORKFLOW_RUNS_LIMIT }, maxTime: 8 });
+          p.runs = applyOutcome(p.runs, runs, Date.now());
+        }
+        this.publishList(TREE_KEYS.workflowsView, listView("workflows", p.view, p.runs));
+      } finally {
+        p.busy = false;
+        cx2.notify();
+      }
+    });
+  }
+
+  // The Sessions header's Schedules and Workflows buttons left of "+" (Q106 A): icons only, 22 px square like "+", the
+  // word as tooltip and accessibility label, the selected fill while its list is open. A press acts as the `cao` top
+  // bar's: sync, rsideStep {type: button}, sync. Without the prop: "+" alone, as upstream.
+  treeButtons(t, plus) {
+    if (!this.treeSessions) return plus;
+    const button = (b) => h_flex().id(b.id).w(22).h(22).flex_none().items_center().justify_center().rounded(6)   // fixed: an icon-only control
+      .bg(b.selected ? t.selected : t.surface).text_color(b.selected ? t.foreground : t.muted)
+      .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(b.tooltip).accessibility_label(b.tooltip)
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.syncLayout();
+        this.store.set(KEYS.rside, rsideStep(this.store.get(KEYS.rside), { type: "button", list: b.list }));
+        this.syncLayout();
+        cx.notify();
+      })
+      .child(svg(b.icon).size(14).flex_none());
+    return h_flex().id("cao-tree-buttons").flex_none().gap(6).items_center()
+      .children(sessionsButtons(this.store.get(KEYS.rside)).map(button))
+      .child(plus);
   }
 
   // A click or Enter on a session line: its first talkable agent gets the pane, and the session is selected.
@@ -334,7 +449,7 @@ export default class CaoSide extends View {
         .text_size(11).text_color(t.foreground).cursor_pointer().hover((st) => st.bg(t.hover))
         .on_click((_e, cx) => { cx.stop_propagation(); this.clearFilter(); cx.notify(); })
         .child("clear")))
-      .when(Boolean(plus), (e) => e.child(plus));
+      .when(Boolean(plus), (e) => e.child(this.treeButtons(t, plus)));
   }
 
   // The lines under the header: what is wrong, in the words of lib/logic.js and lib/cao.js.

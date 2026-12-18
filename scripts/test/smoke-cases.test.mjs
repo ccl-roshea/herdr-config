@@ -11,9 +11,15 @@ import {
   folderProblems,
   foldProblems,
   orderProblems,
+  agentsPx,
+  panelProblems,
+  panelShown,
   readShared,
   repoProblems,
+  revealProblems,
   runCases,
+  selectionProblems,
+  sessionRowPoint,
   sessionsProblems,
   statusProblems,
   subAgentProblems,
@@ -61,10 +67,10 @@ test("readShared reads the scratch shared.json and tolerates a missing or half-w
   assert.deepEqual(readShared(root), { layout: "cao" });
 });
 
-test("the cases run C1, C2, C5 to C9 on cao with the server up, then T1 to T6 (tree, server still up), then C3 (down), then C4", () => {
+test("the cases run C1, C2, C5 to C9 on cao with the server up, then T1 to T7 (tree, server still up), C10 (cao), then C3 (down), then C4", () => {
   assert.deepEqual(
     CASES.map((c) => c.id),
-    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "T4", "T5", "T6", "C3", "C4"],
+    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "C10", "C3", "C4"],
   );
 });
 
@@ -135,6 +141,89 @@ test("treeRowPoint: a key not in the lines, or a row below the list's visible bo
   assert.match(treeRowPoint(lines, "k39", GEO).reason, /k39.*below 960/);
   assert.match(treeRowPoint(lines, "nope", GEO).reason, /no line nope/);
   assert.equal(treeRowPoint(undefined, "k1", GEO).kind, "error");
+});
+
+// ---------- U6 (T7, C10): reveal, Sessions rows, the selection, the panel ----------
+const t7Lines = (marked = true, folded = false) => [
+  { ...hd("r", 0), key: "repo:r" },
+  ag("t1", 1),
+  { ...hd("cao-t7", 0), key: "cao:cao-t7", folded, ...(marked ? { marked: true } : {}) },
+  ...(folded ? [] : [ag("cao-local/s3", 1), ag("cao-local/s4", 2)]),
+];
+// cao:cao-t7's top in the scroll area's content: the 6 px padding, then r (22) and t1 (26)
+const T7_TOP = 6 + 22 + 26;
+
+test("revealProblems: the marked, open heading inside the view tree-side.scroll reports; the 6 px padding counts", () => {
+  assert.deepEqual(revealProblems(t7Lines(), { key: "cao:cao-t7", y: T7_TOP, height: 22 }, "cao:cao-t7"), []);
+  assert.deepEqual(revealProblems(t7Lines(), { key: "cao:cao-t7", y: 0, height: 200 }, "cao:cao-t7"), []);
+  assert.match(revealProblems(t7Lines(), { key: "cao:cao-t7", y: T7_TOP - 6, height: 22 }, "cao:cao-t7").join(), /outside the view/);
+  assert.match(revealProblems(t7Lines(), { key: "cao:cao-t7", y: T7_TOP + 6, height: 22 }, "cao:cao-t7").join(), /outside the view/);
+  assert.match(revealProblems(t7Lines(), { key: "cao:cao-t7", y: T7_TOP + 30, height: 89 }, "cao:cao-t7").join(), /outside the view/);
+});
+
+test("revealProblems: no line, not marked, folded, a scroll for another key or none, each named", () => {
+  const view = { key: "cao:cao-t7", y: 0, height: 200 };
+  assert.deepEqual(revealProblems(t7Lines(), view, "cao:x"), ["tree-side.lines has no line cao:x"]);
+  assert.deepEqual(revealProblems(t7Lines(false), view, "cao:cao-t7"), ["cao:cao-t7 is not marked"]);
+  assert.deepEqual(revealProblems(t7Lines(true, true), view, "cao:cao-t7"), ["cao:cao-t7 is folded"]);
+  assert.deepEqual(revealProblems(t7Lines(), { ...view, key: "cao:y" }, "cao:cao-t7"), [
+    "tree-side.scroll is for cao:y, wanted cao:cao-t7",
+  ]);
+  assert.deepEqual(revealProblems(t7Lines(), undefined, "cao:cao-t7"), ["tree-side.scroll is for undefined, wanted cao:cao-t7"]);
+  assert.deepEqual(revealProblems(t7Lines(), { key: "cao:cao-t7", y: "0", height: 9 }, "cao:cao-t7"), [
+    "tree-side.scroll has no numeric y and height",
+  ]);
+});
+
+test("treeRowPoint with scrollY: the row moves up by the scroll; a row scrolled above the list is an error", () => {
+  const geo = { top: 879, x: 60, maxY: 967 };
+  assert.deepEqual(treeRowPoint(t7Lines(), "cao:cao-t7", { ...geo, scrollY: T7_TOP }), { kind: "point", point: [60, 879 + 11] });
+  assert.match(treeRowPoint(t7Lines(), "repo:r", { ...geo, scrollY: T7_TOP }).reason, /repo:r.*above 879/);
+});
+
+const ORDER5 = ["cao-alpha", "cao-beta", "cao-c7-smoke", "cao-t5", "cao-t7"];
+test("sessionRowPoint: a Sessions row by its name's place; an absent name or a row below maxY is an error", () => {
+  const geo = { top: 502, pitch: 33, x: 100, maxY: 846 };
+  assert.deepEqual(sessionRowPoint(ORDER5, "cao-alpha", geo), { kind: "point", point: [100, 502] });
+  assert.deepEqual(sessionRowPoint(ORDER5, "cao-t7", geo), { kind: "point", point: [100, 634] });
+  assert.match(sessionRowPoint(ORDER5, "cao-x", geo).reason, /no row cao-x/);
+  assert.match(sessionRowPoint(ORDER5, "cao-t7", { ...geo, maxY: 600 }).reason, /cao-t7 at y 634 is below 600/);
+  assert.equal(sessionRowPoint(undefined, "cao-t7", geo).kind, "error");
+});
+
+test("selectionProblems: {kind, name} only passes; an at stamp or a wrong name fails", () => {
+  assert.deepEqual(selectionProblems({ "caowin.selection": { kind: "session", name: "cao-alpha" } }, "cao-alpha"), []);
+  assert.deepEqual(selectionProblems({ "caowin.selection": { kind: "session", name: "cao-alpha", at: 5 } }, "cao-alpha"), [
+    "caowin.selection has at besides kind and name (a click stamp in cao)",
+  ]);
+  assert.match(selectionProblems({ "caowin.selection": { kind: "session", name: "cao-beta" } }, "cao-alpha").join(), /wanted cao-alpha/);
+  assert.match(selectionProblems({}, "cao-alpha").join(), /is null, wanted cao-alpha/);
+});
+
+test("panelProblems and panelShown: the record open on its list with a read view; the block's saved state", () => {
+  const view = { at: 5, rows: [] };
+  const open = (list) => ({ "caowin.rside": { open: true, list }, "caowin.flowsView": view, "caowin.workflowsView": { at: null } });
+  assert.deepEqual(panelProblems(open("flows"), { open: true, list: "flows" }), []);
+  assert.deepEqual(panelProblems(open("flows"), { open: true, list: "workflows" }), [
+    "caowin.rside shows flows, wanted workflows",
+    "caowin.workflowsView.at is not a number",
+  ]);
+  assert.deepEqual(panelProblems(open("flows"), { open: false }), ["caowin.rside is open, wanted closed"]);
+  assert.deepEqual(panelProblems({}, { open: true, list: "flows" }), ["caowin.rside is closed, wanted open"]);
+  assert.deepEqual(panelProblems({}, { open: false }), []);
+  const root = scratch();
+  assert.equal(panelShown(root), false, "no state file");
+  fs.mkdirSync(path.join(root, "app/layouts/.state"), { recursive: true });
+  const save = (nodes) => fs.writeFileSync(path.join(root, "app/layouts/.state/tree.json"), JSON.stringify({ nodes }));
+  save({ "cao-window-panel": { hidden: false } });
+  assert.equal(panelShown(root), true);
+  save({});
+  assert.equal(panelShown(root), false);
+  save({ agents: { size: { px: 120 } } });
+  assert.equal(agentsPx(root), 120);
+  fs.writeFileSync(path.join(root, "app/layouts/.state/tree.json"), "{half");
+  assert.equal(panelShown(root), false, "half written");
+  assert.equal(agentsPx(root), undefined);
 });
 
 // T4: k-blocked (t17) above k-idle (t16) in the lines and in the order sent to Herdr.
@@ -354,6 +443,12 @@ function world(opts = {}) {
     focus: null,
     colors: { "cao-alpha": "a", "cao-beta": "b" },
     keysFolded: false,
+    // U6 (T7, C10): caowin.selection, caowin.rside, cao-t7's fold, tree-side.scroll, the agents block resized
+    selection: null,
+    rside: null,
+    t7Folded: false,
+    scroll: null,
+    resized: false,
   };
   const fake = { downed: false, requests: [], launched: [], down: async () => (fake.downed = true) };
   // the stand-ins space.new started; tree-side lists them while layout tree is shown (opts.treeDrops: all but the last).
@@ -412,7 +507,27 @@ function world(opts = {}) {
       ...live.filter((t) => quiet.includes(t.parent)).map((o) => subLine(o, 3)),
     ];
   };
-  const caoLines = () => {
+  // U6 (T7): cao-t7's team (s7, w7) while its stand-ins live; the heading marked while cao-t7 is selected (opts.noMark:
+  // never), its team hidden while folded.
+  const t7Lines = () => {
+    const team = caoRun.filter((t) => t.labels["cao.session"] === "cao-t7" && !t.killed);
+    if (!team.length) return [];
+    const marked = ui.selection?.name === "cao-t7" && !opts.noMark;
+    const line = (t, depth) => ({
+      key: `agent:${t.address}`,
+      kind: "agent",
+      depth,
+      parts: [t.labels["cao.window"]],
+      isCao: true,
+      target: { address: t.address, hasPane: false },
+    });
+    return [
+      { key: "cao:cao-t7", kind: "heading", depth: 0, parts: ["cao-t7"], folded: ui.t7Folded, ...(marked ? { marked: true } : {}) },
+      ...(ui.t7Folded ? [] : team.map((t, i) => line(t, i + 1))),
+    ];
+  };
+  const caoLines = () => [...t5CaoLines(), ...t7Lines()];
+  const t5CaoLines = () => {
     const team = caoRun.filter((t) => t.labels["cao.session"] === "cao-t5");
     if (!team.length) return [];
     const caoLine = (name, depth, address, hasPane, contextPercent = null) => ({
@@ -483,7 +598,7 @@ function world(opts = {}) {
     treeLines(true)
       .filter((l) => l.kind === "agent" && l.target.hasPane)
       .map((l) => l.target.address);
-  const write = () =>
+  const write = () => {
     fs.writeFileSync(
       path.join(root, "app/shared.json"),
       JSON.stringify({
@@ -491,8 +606,56 @@ function world(opts = {}) {
         "caowin.cao": { auth: false, unreachable: fake.downed },
         "caowin.dialog": ui.until ? { name: "d", until: ui.until } : null,
         ...(ui.layout === "tree" ? { "tree-side.lines": treeLines(), "tree-side.order": treeOrder() } : {}),
+        "caowin.selection": ui.selection,
+        "caowin.rside": ui.rside,
+        "caowin.flowsView": { rows: [], at: 1 },
+        "caowin.workflowsView": { rows: [], at: 1 },
+        ...(ui.scroll ? { "tree-side.scroll": ui.scroll } : {}),
       }),
     );
+    // P3: Herdr saves a shown cao-window-panel as {hidden: false} and drops the entry when hidden (opts.panelHidden: never shown)
+    fs.mkdirSync(path.join(root, "app/layouts/.state"), { recursive: true });
+    // P2: a --px resize is saved as the agents node's size (opts.resizeIgnored: never)
+    const shownPanel = ui.rside?.open === true && !opts.panelHidden;
+    const nodes = {
+      ...(shownPanel ? { "cao-window-panel": { hidden: false } } : {}),
+      ...(ui.resized && !opts.resizeIgnored ? { agents: { size: { px: 120 } } } : {}),
+    };
+    fs.writeFileSync(path.join(root, "app/layouts/.state/tree.json"), JSON.stringify({ nodes }));
+  };
+  // U6: a Sessions click selects (with the at stamp in tree); in tree a click on cao-t7 reveals it (opts.noReveal: no
+  // scroll): unfolded, and tree-side.scroll puts its heading at the top of the 89 px view.
+  const SESSIONS = [...NAMES, "cao-c7-smoke", "cao-t5", "cao-t7"];
+  const selectRow = (name) => {
+    ui.selection = { kind: "session", name, ...(ui.layout === "tree" || opts.caoStamps ? { at: clock } : {}) };
+    if (ui.layout !== "tree" || name !== "cao-t7" || opts.noReveal) return;
+    ui.t7Folded = false;
+    const lines = treeLines();
+    const i = lines.findIndex((l) => l.key === "cao:cao-t7");
+    ui.scroll = { key: "cao:cao-t7", y: 6 + lines.slice(0, i).reduce((s, l) => s + (l.kind === "agent" ? 26 : 22), 0), height: 89 };
+  };
+  const sessionAt = ([x, y], top) => {
+    const i = Math.round((y - top) / AT.sessionPitch);
+    return Math.abs(x - AT.sessionX) <= 2 && Math.abs(y - (top + i * AT.sessionPitch)) <= 2 ? SESSIONS[i] : undefined;
+  };
+  const pressT7 = (at) => {
+    const near = ([x, y]) => inBox(at, x - 2, x + 2, y - 2, y + 2);
+    for (const list of ["flows", "workflows"])
+      if (near(list === "flows" ? AT.treeFlows : AT.treeWorkflows)) {
+        if (opts.panelStuck) return true;
+        const r = ui.rside ?? { open: false };
+        ui.rside = r.open && r.list === list ? { ...r, open: false } : { ...r, open: true, list };
+        return true;
+      }
+    const name = sessionAt(at, AT.treeSessionsTop);
+    if (name) return (selectRow(name), true);
+    if (ui.scroll) {
+      const geo = { top: AT.treeListTopResized, x: AT.treeRowX, maxY: AT.treeListBottomResized, scrollY: ui.scroll.y };
+      const p = treeRowPoint(treeLines(), "cao:cao-t7", geo);
+      if (p.kind === "point" && near(p.point)) return (opts.t7NoFold || (ui.t7Folded = !ui.t7Folded), true);
+    }
+    return false;
+  };
   if (opts.treeError) {
     fs.mkdirSync(path.join(root, "app/layouts"), { recursive: true });
     fs.writeFileSync(path.join(root, "app/layouts/tree.error"), "block agents: unknown mod");
@@ -515,6 +678,8 @@ function world(opts = {}) {
     if (opts.clickNothing) return;
     if (ui.welcome) return void (inBox(at, 1094, 1114, 217, 237) && !opts.welcomeSticks && (ui.welcome = false));
     // a click on the keys heading's computed row folds or unfolds it (opts.foldIgnored: nothing happens)
+    if (ui.layout === "tree" && !ui.form && !ui.help && pressT7(at)) return;
+    if (ui.layout === "cao" && !ui.form && !ui.help && sessionAt(at, AT.caoSessionsTop)) return selectRow(sessionAt(at, AT.caoSessionsTop));
     if (ui.layout === "tree" && !ui.form && !ui.help) {
       const row = treeRowPoint(treeLines(), KEYS_KEY(), { top: AT.treeListTop, x: AT.treeRowX, maxY: AT.treeListBottom });
       if (row.kind === "point" && inBox(at, row.point[0] - 2, row.point[0] + 2, row.point[1] - 2, row.point[1] + 2))
@@ -583,8 +748,9 @@ function world(opts = {}) {
       ui.layout = args.at(-1);
       if (!opts.swapKeeps) Object.assign(ui, { form: null, help: false }); // a layout switch closes windows; the lease stays
     } else if (cmd === "herdr-app" && args[1] === "terminal.kill") {
-      for (const t of hcRun.filter((x) => x.address === args.at(-1))) t.killed = true;
+      for (const t of [...hcRun, ...caoRun].filter((x) => x.address === args.at(-1))) t.killed = true;
     } else if (cmd === "herdr-app" && args[1] === "overlay.close") ui.peek = false;
+    else if (cmd === "herdr-app" && args[1] === "layout.resize") ui.resized = args.includes("--px");
     // T6: hc run with no labels (a sub-agent or the quiet starter) prints its address; hc ls lists every terminal
     const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
     if (cmd === "hc" && args[0] === "run" && !args.includes("--label")) {
@@ -613,8 +779,10 @@ function world(opts = {}) {
     const caoStandIn = cmd === "hc" && args[0] === "run" && args.includes("--label");
     if (caoStandIn) ui.colors[args[args.indexOf("--label") + 1].split("=")[1]] = "c";
     const labels = (words) => Object.fromEntries(words.map((w) => w.split("=")));
-    if (caoStandIn)
+    if (caoStandIn) {
       caoRun.push({ address: `cao-local/s${caoRun.length}`, labels: labels(args.filter((a, i) => args[i - 1] === "--label")) });
+      out = { status: 0, stdout: JSON.stringify({ address: caoRun.at(-1).address }) };
+    }
     if (cmd === "hc" && args[0] === "label") labelled[args[1]] = labels(args.slice(2));
     write();
     return out;
@@ -652,9 +820,39 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   const results = await runCases(w.run, w.options);
   assert.deepEqual(
     results.map((r) => [r.id, r.status, r.problems.join("; ")]),
-    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "T4", "T5", "T6", "C3", "C4"].map((id) => [id, "ok", ""]),
+    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "C10", "C3", "C4"].map((id) => [id, "ok", ""]),
   );
   assert.deepEqual(w.moves[0], AT.welcomeClose);
+  // T7 (U6, Q109 A): s7 and w7 as cao-t7 stand-ins, agents resized to 120 px and back; the Sessions row clicked twice
+  // (reveal, then reveal again after the fold click), Schedules, Workflows, Workflows; the panel closed at the end;
+  // C10 then clicked cao-alpha's row in cao, which wrote no at
+  assert.deepEqual(
+    w.calls.filter((c) => c[0] === "hc" && c.includes("cao.session=cao-t7")),
+    [
+      ["hc", ...standInArgs("cao-t7", "s7", { labels: { "cao.profile": "supervisor", "cao.window": "s7" } })],
+      ["hc", ...standInArgs("cao-t7", "w7", { labels: { "cao.caller": "s7", "cao.profile": "developer", "cao.window": "w7" } })],
+    ],
+  );
+  assert.deepEqual(
+    w.calls.filter((c) => c[2] === "layout.resize"),
+    [
+      ["herdr-app", "do", "layout.resize", "--id", "agents", "--px", "120"],
+      ["herdr-app", "do", "layout.resize", "--id", "agents", "--weight", "3"],
+    ],
+  );
+  const t7Row = [AT.sessionX, AT.treeSessionsTop + 4 * AT.sessionPitch];
+  assert.deepEqual(
+    w.moves.filter((m) => m[0] === AT.sessionX),
+    [t7Row, t7Row, [AT.sessionX, AT.caoSessionsTop]],
+  );
+  assert.deepEqual(
+    w.moves.filter((m) => [AT.treeFlows, AT.treeWorkflows].some((b) => b[0] === m[0] && b[1] === m[1])),
+    [AT.treeFlows, AT.treeWorkflows, AT.treeWorkflows],
+  );
+  assert.equal(w.ui.rside.open, false);
+  assert.equal(w.ui.t7Folded, false);
+  assert.deepEqual(w.ui.selection, { kind: "session", name: "cao-alpha" });
+  for (const f of ["T7-reveal.png", "T7-panel.png", "T7.png", "C10.png"]) assert.ok(fs.existsSync(path.join(w.options.shotDir, f)), f);
   const firstDo = w.calls.findIndex((c) => c[1] === "do");
   assert.ok(!w.calls.slice(0, firstDo).some((c) => c[0] === "wtype"), "no Esc needed for the welcome");
   for (const r of results) assert.ok(fs.existsSync(r.screenshot), r.id);
@@ -675,7 +873,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   for (const c of wtypes) assert.deepEqual(c.slice(1, 3), ["-s", "400"], c.join(" "));
   assert.deepEqual(
     w.calls.filter((c) => c[1] === "do" && c[2] === "layout.switch").map((c) => c.at(-1)),
-    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
+    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
   );
   // T1 started the two normal stand-ins before it showed tree, and screenshot tree before it switched back; T2 made
   // the scratch repository, then started one stand-in in its main checkout and one in its worktree; T3 made the
@@ -714,7 +912,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   );
   assert.deepEqual(
     w.calls.filter((c) => c[2] === "terminal.kill").map((c) => c.at(-1)),
-    ["t50", "t51", "t52", "t53"],
+    ["t50", "t51", "t52", "t53", "cao-local/s3", "cao-local/s4"],
   );
   assert.equal(w.settingsHelpers(), "show");
   assert.ok(w.calls.some((c) => c[2] === "overlay.close"));
@@ -745,9 +943,11 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   );
   assert.ok(fs.statSync(path.join(notes, "b")).isDirectory());
   // T4 clicked the keys heading twice at its computed row (fold, unfold) and left it open; screenshot while folded
-  // (T6 then clicks h6a once and its helpers line twice, at the same x)
+  // (T6 then clicks h6a once and its helpers line twice, at the same x; T7 its revealed heading once, at the top of the
+  // resized list)
   const treeClicks = w.moves.filter((m) => m[0] === AT.treeRowX);
-  assert.equal(treeClicks.length, 5);
+  assert.equal(treeClicks.length, 6);
+  assert.deepEqual(treeClicks[5], [AT.treeRowX, AT.treeListTopResized + 11]);
   const keysRow = treeClicks.slice(0, 2);
   assert.deepEqual(keysRow[0], keysRow[1]);
   assert.deepEqual(treeClicks[3], treeClicks[4], "T6 clicks its helpers line twice at one place");
@@ -839,7 +1039,7 @@ test("a case whose state never comes is a FAIL with its reason after the poll ti
   assert.equal(c2.status, "fail");
   assert.match(c2.problems.join(), /cao-beta/);
   assert.ok(w.lines.includes("FAIL C2 CAO sessions appear"));
-  assert.equal(results.length, 15);
+  assert.equal(results.length, 17);
 });
 
 test("a tree that never groups the repository fails T2 with what is missing; C3 and C4 still run", async () => {
@@ -861,7 +1061,7 @@ test("a tree that never groups the scratch folders fails T3 with what is missing
   assert.ok(w.lines.includes("FAIL T3 tree groups folders not in git"));
   assert.deepEqual(
     w.calls.filter((c) => c[1] === "do" && c[2] === "layout.switch").map((c) => c.at(-1)),
-    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
+    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
     "T3 switches back to cao after it fails",
   );
 });
@@ -896,7 +1096,7 @@ test("a tree that keeps first-seen order fails T4 on the order, before any click
   const r = byId(await runCases(w.run, w.options));
   assert.equal(r.T4.status, "fail");
   assert.deepEqual(r.T4.problems, ["tree-side.lines has t17 after t16", "tree-side.order has t17 after t16"]);
-  assert.equal(w.moves.filter((m) => m[0] === AT.treeRowX).length, 3, "no fold click in T4; only T6's three");
+  assert.equal(w.moves.filter((m) => m[0] === AT.treeRowX).length, 4, "no fold click in T4; only T6's three and T7's one");
   assert.equal(r.C3.status, "ok");
   assert.equal(r.C4.status, "ok");
 });
@@ -909,7 +1109,7 @@ test("a click that folds nothing fails T4 naming the point clicked, and T4 still
   assert.match(r.T4.problems.join("; "), new RegExp(`clicked \\(${AT.treeRowX}, \\d+\\)`));
   assert.deepEqual(
     w.calls.filter((c) => c[1] === "do" && c[2] === "layout.switch").map((c) => c.at(-1)),
-    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
+    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
   );
   assert.equal(r.C4.status, "ok");
 });
@@ -939,7 +1139,26 @@ test("T5: a context left that never shows, or workers out of urgency order, fail
     assert.match(r.T5.problems.join("; "), want);
     assert.deepEqual(
       w.calls.filter((c) => c[1] === "do" && c[2] === "layout.switch").map((c) => c.at(-1)),
-      ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
+      [
+        "cao",
+        "main",
+        "cao",
+        "tree",
+        "cao",
+        "tree",
+        "cao",
+        "tree",
+        "cao",
+        "tree",
+        "cao",
+        "tree",
+        "cao",
+        "tree",
+        "cao",
+        "tree",
+        "cao",
+        "main",
+      ],
     );
     assert.equal(r.C3.status, "ok");
     assert.ok(w.lines.includes("FAIL T5 tree shows CAO teams"));
@@ -1019,4 +1238,82 @@ test("T6: a click on h6a that opens no peek fails T6 with the overlays it saw", 
   const r = byId(await runCases(w.run, w.options));
   assert.match(r.T6.problems.join("; "), /no peek after a click on h6a \(overlays \[\]\)/);
   assert.equal(w.settingsHelpers(), "show", "finally sets it on every outcome");
+});
+
+// T7's finally on every outcome: the panel closed first (when open), the resize undone (when done), the stand-ins
+// killed, back to cao; C10 and the later cases still run.
+const t7Cleanup = (w) => {
+  assert.equal(w.ui.rside?.open === true, false, "panel closed");
+  assert.deepEqual(
+    w.calls.filter((c) => c[2] === "layout.resize").map((c) => c.slice(5)),
+    [
+      ["--px", "120"],
+      ["--weight", "3"],
+    ],
+  );
+  assert.deepEqual(
+    w.calls.filter((c) => c[2] === "terminal.kill" && c.at(-1).startsWith("cao-local/")).map((c) => c.at(-1)),
+    ["cao-local/s3", "cao-local/s4"],
+  );
+  assert.equal(w.ui.layout, "main", "C4 ran last");
+};
+
+test("T7: a Sessions click that reveals nothing fails T7 naming the scroll; the finally still runs", async () => {
+  const w = world({ noReveal: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T7.problems.join("; "), /tree-side\.scroll is for undefined, wanted cao:cao-t7/);
+  t7Cleanup(w);
+  assert.equal(r.C10.status, "ok");
+  const w2 = world({ noMark: true });
+  assert.match(byId(await runCases(w2.run, w2.options)).T7.problems.join("; "), /cao:cao-t7 is not marked/);
+});
+
+test("T7: a heading click that folds nothing fails T7 naming the point; a panel that never shows fails it", async () => {
+  const w = world({ t7NoFold: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T7.problems.join("; "), new RegExp(`heading cao:cao-t7 is open, wanted folded; clicked \\(${AT.treeRowX}, 890\\)`));
+  t7Cleanup(w);
+  const w2 = world({ panelHidden: true });
+  const r2 = byId(await runCases(w2.run, w2.options));
+  assert.match(r2.T7.problems.join("; "), /block cao-window-panel is hidden, wanted shown/);
+  assert.deepEqual(
+    w2.moves.filter((m) => m[0] === AT.treeFlows[0] && m[1] === AT.treeFlows[1]),
+    [AT.treeFlows, AT.treeFlows],
+    "the open Schedules list is closed by its own button in the finally",
+  );
+  t7Cleanup(w2);
+});
+
+test("T7: a resize Herdr never saves fails T7 before any Sessions click; its undo still runs", async () => {
+  const w = world({ resizeIgnored: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.T7.problems, ["agents is undefined px, wanted 120"]);
+  assert.equal(w.ui.selection?.name, "cao-alpha", "no T7 click; only C10's");
+  t7Cleanup(w);
+});
+
+test("T7: buttons that do nothing fail T7; a stand-in that cannot start fails it before any resize", async () => {
+  const w = world({ panelStuck: true });
+  assert.match(byId(await runCases(w.run, w.options)).T7.problems.join("; "), /caowin\.rside is closed, wanted open/);
+  const w2 = world();
+  const inner = w2.options.runIsoFn;
+  w2.options.runIsoFn = (run, cmd, args) => (args.includes("cao.window=w7") ? { status: 1, stderr: "no core" } : inner(run, cmd, args));
+  const r2 = byId(await runCases(w2.run, w2.options));
+  assert.match(r2.T7.problems.join("; "), /hc run.*no core/);
+  assert.equal(w2.calls.filter((c) => c[2] === "layout.resize").length, 0);
+  assert.deepEqual(
+    w2.calls.filter((c) => c[2] === "terminal.kill" && c.at(-1).startsWith("cao-local/")).map((c) => c.at(-1)),
+    ["cao-local/s3"],
+    "s7, started before the failure, is killed",
+  );
+  assert.equal(r2.C4.status, "ok");
+});
+
+test("C10: a click stamp in cao, or a row that selects nothing, fails C10", async () => {
+  const w = world({ caoStamps: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.C10.problems, ["caowin.selection has at besides kind and name (a click stamp in cao)"]);
+  const w2 = world({ clickNothing: true });
+  const r2 = byId(await runCases(w2.run, w2.options));
+  assert.match(r2.C10.problems.join("; "), /caowin\.selection is null, wanted cao-alpha/);
 });

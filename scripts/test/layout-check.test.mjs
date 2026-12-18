@@ -259,7 +259,7 @@ test("tree.json holds the CAO blocks where the spec puts them, with cao.json's p
     nodeOf(tree, "sidebar-lists").children.map((c) => c.id),
     ["spaces", "cao-sessions", "agents"],
   );
-  assert.deepEqual(nodeOf(tree, "cao-sessions").content, { mod: "cao-window-side", props: caoProps });
+  assert.deepEqual(nodeOf(tree, "cao-sessions").content, { mod: "cao-window-side", props: { ...caoProps, treeSessions: true } });
   assert.deepEqual(nodeOf(tree, "agents").content, {
     mod: "tree-side",
     props: { machine: "cao-local", caoPort: 9889, hiddenRootProfiles: ["memory_manager"], talkableProfiles: [] },
@@ -305,6 +305,35 @@ test("checkLayouts checks layouts/tree.json with the tree rules, not the only-ca
   assert.deepEqual(checkLayouts(root, []), ["layouts/tree.json: agents: runs sheet-side, want tree-side"]);
   fs.rmSync(path.join(root, FIXTURE));
   assert.match(checkLayouts(root, []).join("\n"), /test\/fixtures\/main-0\.1\.21\.json: missing/);
+});
+
+// U6 (NFR4.2, CT4): treeSessions turns on the Sessions block's buttons, polls and panel sync in `tree` only.
+test("TL6.1: the real tree.json and cao.json pass the treeSessions rule", () => {
+  assert.deepEqual(checkTree(readRepo("layouts/tree.json")), []);
+  assert.deepEqual(checkCaoLayout(readRepo("layouts/cao.json"), all), []);
+  assert.equal(nodeOf(readRepo("layouts/tree.json"), "cao-sessions").content.props.treeSessions, true);
+});
+
+test("TL6.2: tree.json without treeSessions true on cao-sessions fails", () => {
+  assert.deepEqual(checkTree(treeWith((t) => delete nodeOf(t, "cao-sessions").content.props.treeSessions)), [
+    "cao-sessions: treeSessions is not true",
+  ]);
+  assert.deepEqual(checkTree(treeWith((t) => (nodeOf(t, "cao-sessions").content.props.treeSessions = "yes"))), [
+    "cao-sessions: treeSessions is not true",
+  ]);
+});
+
+test("TL6.3: treeSessions may differ per block, like section and host", () => {
+  assert.deepEqual(checkTree(treeWith((t) => (nodeOf(t, "status").content.props.treeSessions = false))), []);
+});
+
+test("TL6.4: cao.json with treeSessions on any block fails", () => {
+  const cao = readRepo("layouts/cao.json");
+  nodeOf(cao, "cao-sessions").content.props.treeSessions = true;
+  assert.deepEqual(checkCaoLayout(cao, all), ["cao-sessions: treeSessions is set; only layouts/tree.json sets it"]);
+  assert.deepEqual(checkCaoLayout(layout(brand, block("s", "cao-window-side", { machine: "cao-local", treeSessions: false })), all), [
+    "s: treeSessions is set; only layouts/tree.json sets it",
+  ]);
 });
 
 test("the real layouts/cao.json passes", () => {

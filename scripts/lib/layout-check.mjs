@@ -16,8 +16,10 @@ function blocks(node, out = []) {
 
 // The tabs mod's RSIDE_BLOCK: its Schedules and Workflows buttons show and hide this block id.
 const PANEL = "cao-window-panel";
-// Props that may differ per block: which list a side block shows, and the panel's dialog host.
-const PER_BLOCK = new Set(["section", "host"]);
+// Props that may differ per block: which list a side block shows, the panel's dialog host, and (U6, CT4) the Sessions
+// block's tree-only duties.
+const PER_BLOCK = new Set(["section", "host", "treeSessions"]);
+const TREE_SESSIONS = "treeSessions";
 
 // Every cao-window-* block: shipped, its mod has a folder, on cao-local, and the props of the first CAO block apart
 // from PER_BLOCK. modExists(mod) says whether mods/<mod> or dist/mods/<mod> is a folder.
@@ -53,6 +55,9 @@ export function checkCaoLayout(layout, modExists) {
   problems.push(...caoBlockProblems(all, modExists));
   if (all.some((b) => b.content.mod === "cao-window-tabs") && !hiddenPanel(all))
     problems.push(`no hidden block "${PANEL}" running ${PANEL}, which the cao-window-tabs buttons open`);
+  // U6 (CT4): `cao` stays as upstream, so no block there sets treeSessions, whatever its value.
+  for (const { id, content } of all)
+    if (Object.hasOwn(content.props ?? {}, TREE_SESSIONS)) problems.push(`${id}: ${TREE_SESSIONS} is set; only layouts/tree.json sets it`);
   return problems;
 }
 
@@ -100,6 +105,8 @@ export function checkTreeLayout(tree, fixture, modExists) {
   const all = blocks(tree);
   problems.push(...caoBlockProblems(all, modExists));
   if (!hiddenPanel(all)) problems.push(`no hidden block "${PANEL}" running ${PANEL}`);
+  // U6 (CT4): in `tree` the Sessions block polls the lists and shows the panel, so it must have the prop.
+  if (nodeById(tree, "cao-sessions")?.content?.props?.[TREE_SESSIONS] !== true) problems.push(`cao-sessions: ${TREE_SESSIONS} is not true`);
   return problems;
 }
 

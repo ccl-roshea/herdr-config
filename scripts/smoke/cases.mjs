@@ -44,6 +44,21 @@ export const AT = {
   treeListTop: 447,
   treeRowX: 60,
   treeListBottom: 960,
+  // U6 (T7, C10; probe P4, 2026-12-18, P1-scrolled.png and P4-cao.png, five Sessions rows): a Sessions row's centre y
+  // (first row, then a 33 px pitch) and the list's visible bottom, in tree and in cao; x inside the row's name. In tree
+  // the header's buttons sit left of "+" (233-255, y 464), 22 px each with a 6 px gap. With agents resized to 120 px
+  // (P2) its border is y 847-848, so its list starts at 879 below the 30 px header and ends above the footer at 968.
+  // shortcut: fixed coordinates from one layout and zoom 1, as `plus`; re-measure from a T7 screenshot if they move.
+  sessionX: 100,
+  sessionPitch: 33,
+  treeSessionsTop: 502,
+  treeSessionsBottom: 846,
+  caoSessionsTop: 101,
+  caoSessionsBottom: 486,
+  treeFlows: [188, 464],
+  treeWorkflows: [216, 464],
+  treeListTopResized: 879,
+  treeListBottomResized: 967,
 };
 // The status bar's "?" ends the bar at the window's bottom-right corner.
 const barHelp = (rect) => [rect.width - 19, rect.height - 14];
@@ -119,16 +134,81 @@ export function folderProblems(lines, { parent, children }) {
 
 // T4: where tree-side draws the row of key, from its fixed heights (heading and empty 22, agent 26) and the list's
 // padding 6: top + 6 + the rows above + half its own. A key not shown, or a row below maxY (scrolled out), is an error.
+// U6 (T7): scrollY, the list's scroll offset (tree-side.scroll's y), moves every row up; a row above top is an error.
 const TREE_LIST_PAD = 6;
 const rowHeight = (l) => (l?.kind === "agent" ? 26 : 22);
-export function treeRowPoint(lines, key, { top, x, maxY }) {
+// A row's top in the scroll area's content (what offset().y counts): the padding, then the rows above.
+const contentTop = (list, i) => TREE_LIST_PAD + list.slice(0, i).reduce((s, l) => s + rowHeight(l), 0);
+export function treeRowPoint(lines, key, { top, x, maxY, scrollY = 0 }) {
   const list = Array.isArray(lines) ? lines : [];
   const i = list.findIndex((l) => l?.key === key);
   if (i === -1) return { kind: "error", reason: `tree-side.lines has no line ${key}` };
-  const y = top + TREE_LIST_PAD + list.slice(0, i).reduce((s, l) => s + rowHeight(l), 0) + rowHeight(list[i]) / 2;
+  const y = top + contentTop(list, i) - scrollY + rowHeight(list[i]) / 2;
   if (y > maxY) return { kind: "error", reason: `row ${key} at y ${y} is below ${maxY}, the Agents list's visible bottom` };
+  if (y < top) return { kind: "error", reason: `row ${key} at y ${y} is above ${top}, scrolled out of the Agents list` };
   return { kind: "point", point: [x, y] };
 }
+
+// U6 (T7): the revealed heading key is a line, marked and open, and tree-side.scroll ({key, y, height}, in the scroll
+// area's content, the 6 px padding counted, the 30 px header not) holds its whole row in view.
+export function revealProblems(lines, scroll, key) {
+  const list = Array.isArray(lines) ? lines : [];
+  const i = list.findIndex((l) => l?.key === key);
+  if (i === -1) return [`tree-side.lines has no line ${key}`];
+  const out = [];
+  if (list[i].marked !== true) out.push(`${key} is not marked`);
+  if (list[i].folded === true) out.push(`${key} is folded`);
+  if (scroll?.key !== key) return [...out, `tree-side.scroll is for ${scroll?.key}, wanted ${key}`];
+  if (!Number.isFinite(scroll.y) || !Number.isFinite(scroll.height)) return [...out, "tree-side.scroll has no numeric y and height"];
+  const rowTop = contentTop(list, i);
+  const rowBottom = rowTop + rowHeight(list[i]);
+  if (rowTop < scroll.y || rowBottom > scroll.y + scroll.height)
+    out.push(`${key} at ${rowTop}-${rowBottom} is outside the view ${scroll.y}-${scroll.y + scroll.height}`);
+  return out;
+}
+
+// U6 (T7, C10): a Sessions row's point by its name's place in order (the Sessions order, oldest first): top is the
+// first row's centre; an absent name, or a row below maxY (the list's visible bottom), is an error.
+export function sessionRowPoint(order, name, { top, pitch, x, maxY }) {
+  const i = Array.isArray(order) ? order.indexOf(name) : -1;
+  if (i === -1) return { kind: "error", reason: `Sessions has no row ${name}` };
+  const y = top + i * pitch;
+  if (y > maxY) return { kind: "error", reason: `Sessions row ${name} at y ${y} is below ${maxY}, the list's visible bottom` };
+  return { kind: "point", point: [x, y] };
+}
+
+// U6 (C10): in cao a Sessions click writes {kind: session, name} and nothing else (no click stamp).
+export function selectionProblems(shared, name) {
+  const s = shared["caowin.selection"];
+  if (s?.kind !== "session" || s.name !== name) return [`caowin.selection is ${JSON.stringify(s ?? null)}, wanted ${name}`];
+  const extra = Object.keys(s).filter((k) => k !== "kind" && k !== "name");
+  return extra.length ? [`caowin.selection has ${extra.join(", ")} besides kind and name (a click stamp in cao)`] : [];
+}
+
+// U6 (T7): caowin.rside open on list (with that list's view read: its at a number), or closed.
+export function panelProblems(shared, { open, list }) {
+  const r = shared["caowin.rside"];
+  const isOpen = r?.open === true;
+  if (isOpen !== open) return [`caowin.rside is ${isOpen ? "open" : "closed"}, wanted ${open ? "open" : "closed"}`];
+  if (!open) return [];
+  const out = r.list === list ? [] : [`caowin.rside shows ${r.list}, wanted ${list}`];
+  if (!Number.isFinite(shared[`caowin.${list}View`]?.at)) out.push(`caowin.${list}View.at is not a number`);
+  return out;
+}
+
+// U6 (T7, probe P3): whether block cao-window-panel is shown in tree. Herdr saves a shown block in
+// app/layouts/.state/tree.json as nodes["cao-window-panel"] = {hidden: false} and drops the entry when it is hidden;
+// status has no such field. A missing or half-written file reads as hidden.
+function treeState(root) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(root, "app", "layouts", ".state", "tree.json"), "utf8"))?.nodes ?? {};
+  } catch {
+    return {};
+  }
+}
+export const panelShown = (root) => treeState(root)[PANEL]?.hidden === false;
+// U6 (T7, probe P2): the agents block's saved px size in tree (layout.resize --px records it there), or undefined.
+export const agentsPx = (root) => treeState(root).agents?.size?.px;
 
 // T4: agent first above agent second in tree-side.lines, and before it in tree-side.order (what Herdr's keys follow).
 export function orderProblems(lines, order, { first, second }) {
@@ -750,6 +830,131 @@ async function t6(ctx) {
   return [...problems, ...statusCheck("cao")(ctx)];
 }
 
+// T7 (U6): CAO session cao-t7's stand-ins, supervisor s7 and worker w7 (caller s7), no pane.
+export const T7 = { session: "cao-t7", supervisor: "s7", worker: "w7" };
+const T7_KEY = `cao:${T7.session}`;
+// The Sessions order (probe P4: oldest first, sortSessions): the fixture CAO sessions, then the ones C7, T5 and T7 start.
+const sessionsOrder = (ctx) => [...ctx.names, `cao-${C7_NAME}`, T5.session, T7.session];
+const treeSessionsGeometry = () => ({ top: AT.treeSessionsTop, pitch: AT.sessionPitch, x: AT.sessionX, maxY: AT.treeSessionsBottom });
+const resizedGeometry = (scrollY) => ({ top: AT.treeListTopResized, x: AT.treeRowX, maxY: AT.treeListBottomResized, scrollY });
+const panelCheck = (ctx, want) => {
+  const shown = panelShown(ctx.run.root);
+  return [
+    ...panelProblems(readShared(ctx.run.root), want),
+    ...(shown === want.open ? [] : [`block ${PANEL} is ${shown ? "shown" : "hidden"}, wanted ${want.open ? "shown" : "hidden"}`]),
+  ];
+};
+const revealCheck = (ctx) => () => {
+  const s = readShared(ctx.run.root);
+  return [...revealProblems(s["tree-side.lines"], s["tree-side.scroll"], T7_KEY), ...foldProblems(s["tree-side.lines"], T7_KEY, false)];
+};
+
+// T7 after the stand-ins are up and tree is shown (Q109 A): agents resized to 120 px so the team is below the visible
+// list; a click on cao-t7's Sessions row reveals it (in view, marked, open, tree-side.scroll); a click on the now
+// visible heading (its point from tree-side.scroll) folds it; a second Sessions click unfolds and reveals it again;
+// then Schedules opens the panel, Workflows switches, Workflows again closes it. Screenshots revealed and panel open.
+// shortcut: the second reveal's scroll check reads tree-side.scroll, which may still hold the first reveal's equal
+// value; add a per-reveal stamp to the probe if a regression ever hides behind it.
+async function t7Steps(ctx, state) {
+  let problems = await poll(
+    () => ((treeProbe(ctx).lines ?? []).some((l) => l?.key === T7_KEY) ? [] : [`tree-side.lines has no line ${T7_KEY}`]),
+    ctx.sleep,
+  );
+  if (problems.length) return problems;
+  must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "layout.resize", "--id", "agents", "--px", "120"]), "layout.resize agents --px 120");
+  state.resized = true;
+  // the Sessions rows move with the resize (header y 248 before, 464 after): click only once Herdr has it, and settled
+  problems = await poll(() => (agentsPx(ctx.run.root) === 120 ? [] : [`agents is ${agentsPx(ctx.run.root)} px, wanted 120`]), ctx.sleep);
+  if (problems.length) return problems;
+  await ctx.sleep(SETTLE_MS);
+  const row = sessionRowPoint(sessionsOrder(ctx), T7.session, treeSessionsGeometry());
+  if (row.kind === "error") return [row.reason];
+  await click(ctx, row.point);
+  problems = await poll(revealCheck(ctx), ctx.sleep);
+  const revealed = shot(ctx, "T7-reveal"); // also on a failed reveal: where the click landed
+  if (problems.length) return [...problems, `clicked (${row.point[0]}, ${row.point[1]})`];
+  const s = readShared(ctx.run.root);
+  const head = treeRowPoint(s["tree-side.lines"], T7_KEY, resizedGeometry(s["tree-side.scroll"].y));
+  if (head.kind === "error") return [head.reason];
+  await click(ctx, head.point);
+  problems = await poll(() => foldProblems(treeProbe(ctx).lines, T7_KEY, true), ctx.sleep);
+  if (problems.length) return [...problems, `clicked (${head.point[0]}, ${head.point[1]})`];
+  await click(ctx, row.point);
+  problems = await poll(revealCheck(ctx), ctx.sleep);
+  if (problems.length) return [...problems.map((p) => `after the second Sessions click: ${p}`)];
+  let panel = null;
+  for (const [at, want] of [
+    [AT.treeFlows, { open: true, list: "flows" }],
+    [AT.treeWorkflows, { open: true, list: "workflows" }],
+    [AT.treeWorkflows, { open: false }],
+  ]) {
+    await click(ctx, at);
+    problems = await poll(() => panelCheck(ctx, want), ctx.sleep);
+    if (problems.length) return problems;
+    panel ??= shot(ctx, "T7-panel"); // Schedules open, the team revealed and marked, the two buttons
+  }
+  return [revealed.problem, panel.problem].filter(Boolean);
+}
+
+// T7 (U6): every outcome after the first stand-in closes the panel first (its own button, while the points hold),
+// then undoes the resize, kills what it started (it may be gone) and switches back to cao; each step on its own.
+async function t7(ctx) {
+  const state = { started: [], resized: false };
+  let problems;
+  try {
+    for (const [id, labels] of [
+      [T7.supervisor, { "cao.profile": "supervisor", "cao.window": T7.supervisor }],
+      [T7.worker, { "cao.caller": T7.supervisor, "cao.profile": "developer", "cao.window": T7.worker }],
+    ])
+      state.started.push(startTerminal(ctx.run, standInArgs(T7.session, id, { labels }), { runIsoFn: ctx.runIsoFn }));
+    layoutSwitch(ctx, "tree");
+    problems = await t7Steps(ctx, state);
+  } catch (e) {
+    problems = [e.message];
+  }
+  try {
+    const rside = readShared(ctx.run.root)["caowin.rside"];
+    if (rside?.open === true) {
+      await click(ctx, rside.list === "workflows" ? AT.treeWorkflows : AT.treeFlows);
+      problems.push(...(await poll(() => panelCheck(ctx, { open: false }), ctx.sleep)).map((p) => `closing the panel: ${p}`));
+    }
+  } catch (e) {
+    problems.push(`closing the panel: ${e.message}`);
+  }
+  try {
+    if (state.resized)
+      must(
+        ctx.runIsoFn(ctx.run, "herdr-app", ["do", "layout.resize", "--id", "agents", "--weight", "3"]),
+        "layout.resize agents --weight 3",
+      );
+  } catch (e) {
+    problems.push(e.message);
+  }
+  for (const a of state.started) {
+    try {
+      ctx.runIsoFn(ctx.run, "herdr-app", ["do", "terminal.kill", "--terminal", a]);
+    } catch {
+      // it may be gone already; the run's teardown stops the scratch core anyway
+    }
+  }
+  try {
+    layoutSwitch(ctx, "cao");
+  } catch (e) {
+    problems.push(e.message);
+  }
+  await ctx.sleep(SETTLE_MS);
+  return [...problems, ...statusCheck("cao")(ctx)];
+}
+
+// C10 (U6, NFR4.3): in cao, a click on the first fixture CAO session's row, found by name, writes {kind, name} only.
+async function c10(ctx) {
+  const geometry = { top: AT.caoSessionsTop, pitch: AT.sessionPitch, x: AT.sessionX, maxY: AT.caoSessionsBottom };
+  const row = sessionRowPoint(sessionsOrder(ctx), ctx.names[0], geometry);
+  if (row.kind === "error") return [row.reason];
+  await click(ctx, row.point);
+  return [...(await poll(() => selectionProblems(readShared(ctx.run.root), ctx.names[0]), ctx.sleep)), ...statusCheck("cao")(ctx)];
+}
+
 const poller = (check) => (ctx) => poll(() => check(ctx), ctx.sleep);
 
 export const CASES = [
@@ -770,6 +975,8 @@ export const CASES = [
   { id: "T4", title: "tree keeps its order and folds", run: t4 },
   { id: "T5", title: "tree shows CAO teams", run: t5 },
   { id: "T6", title: "tree nests sub-agents", run: t6 },
+  { id: "T7", title: "tree reveals a CAO session and opens the panel", run: t7 },
+  { id: "C10", title: "cao Sessions click writes no click stamp", run: c10 },
   {
     id: "C3",
     title: "server down shown",

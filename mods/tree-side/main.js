@@ -29,23 +29,33 @@
 // read again before a click writes, at most 500); the start state is the layout option helpers (layoutOptions(), read
 // in render). A sub-agent with no pane is peeked at and stays out of the agent order; a kept one (pane) focuses and
 // keeps its tree place in the order, also while folded.
+// U6: the selected CAO session (caowin.selection, read only) marks its team's heading with the selected background.
+// A Sessions click (a new name, or a new `at` stamp) reveals that team, never on start: the heading and every heading
+// above it are removed from "tree-side.folds" (read again before the write; a failed write leaves the folds), then the
+// lines' scroll area scrolls its last line into view, then its heading, and writes the probe "tree-side.scroll"
+// ({key, y, height}) once. A click with no team line yet waits until the line appears; another selection cancels it.
+// The lines sit in their own bounded scroll area under the fixed "Agents" header. No fetch of its own; no timer or spawn
+// beyond one one-shot `cx.timer.after(0)` redraw per scroll step (2 per reveal), as notify throws in render [Q111 A].
 // It never runs fetch, writes a file, or writes a caowin.* key; hc only as ["read", address]. Props: machine and
 // caoPort (unused yet), hiddenRootProfiles and talkableProfiles (as cao.json, for classify).
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import {
   agents, terminals, run, theme, setShared, setAgentOrder, exec, hc, checking, window, home, props, shared, layoutOptions,
 } from "herdr";
 import { shapeMark } from "./ui.js";
+import { sessionSelection } from "./agents.js";
 import {
   REFRESH_MS, buildTree, caoInput, capFolds, capHelpers, clickAction, contextLeft, dueLookups, dueReads, lookupRepo,
   lookupStep, normalEntries, orderChanged, placeSubAgents, publishOrder, readFolds, readHelperFolds, readStep, refreshTick,
-  repoKey, toAgentEntries, toSubAgentEntries, toggleFold, toggleHelpers,
+  repoKey, revealScrollStep, revealTick, toAgentEntries, toSubAgentEntries, toggleFold, toggleHelpers, unfoldKeys,
 } from "./tree.js";
 
 const LINES_KEY = "tree-side.lines";
 const FOLDS_KEY = "tree-side.folds";
 const HELPERS_KEY = "tree-side.helpers";
+const SCROLL_KEY = "tree-side.scroll";
+const SELECTION_KEY = "caowin.selection";
 const GIT_TIMEOUT_MS = 5000;
 
 // A storage error reads as no folds; a failed write keeps the folds as they were (the click does nothing).
@@ -72,6 +82,9 @@ export default class TreeSide extends View {
     this.sentOrder = null;    // the last order sent to setAgentOrder
     this.repos = new Map();   // the lookup cache, changed only through lookupStep
     this.reads = new Map();   // the context reads (U5), changed only through readStep
+    this.scroll = ScrollHandle.new();   // U6: the lines' scroll area (Herdr: create it in init, not in render)
+    this.sel = {};            // U6: revealTick's state; the first selection read is only recorded
+    this.reveal = null;       // U6: {key, step} while a reveal scrolls, advanced by revealScrollStep
     if (checking()) return;
     cx.timer.every(REFRESH_MS, (cx) => {
       if (refreshTick({ visible: window()?.visible })) cx.notify();
@@ -141,9 +154,36 @@ export default class TreeSide extends View {
     cx.notify();
   }
 
-  // Headings and (U9) helpers lines: a marker, the label, a click that folds or unfolds.
+  // U6 (W2): one revealTick per render; when the reveal fires, the team heading and the headings above it are unfolded
+  // (a fresh read of the folds, then the write; a failed write leaves them) and the scroll steps start.
+  revealSelection(input) {
+    const r = revealTick(this.sel, shared(SELECTION_KEY), () => buildTree({ ...input, folds: {} }).lines ?? []);
+    this.sel = r.state;
+    if (!r.keys.length) return;
+    try {
+      localStorage.setItem(FOLDS_KEY, JSON.stringify(capFolds(unfoldKeys(loadFolds(), r.keys))));
+    } catch { /* left as it was: the heading still shows, folded */ }
+    this.reveal = { key: r.keys[0], step: "last" };
+  }
+
+  // U6 (W3): one scroll step per render while a reveal runs; the request runs after layout, so the next render reads it.
+  // cx.notify() throws during render, so the next render is asked for by a one-shot timer, at most 2 per reveal [Q111 A].
+  scrollStep(lines, cx) {
+    const { action, next } = revealScrollStep(this.reveal, lines);
+    this.reveal = next;
+    if (Number.isInteger(action?.scrollTo)) {
+      this.scroll.scroll_to_item(action.scrollTo);
+      cx.timer.after(0, (cx) => cx.notify());
+    } else if (action?.probe) {
+      setShared(SCROLL_KEY, { key: action.probe, y: this.scroll.offset().y, height: this.scroll.viewport_size().height });
+    }
+  }
+
+  // Headings and (U9) helpers lines: a marker, the label, a click that folds or unfolds. U6: a marked heading (the
+  // selected CAO session's) has the selected background.
   headingView(t, line) {
     return h_flex().id(`tree-${line.key}`).h(22).pr(8).pl(8 + line.depth * 14).gap(6).items_center().text_size(12).rounded(6)
+      .when(line.marked === true, (e) => e.bg(t.selected))
       .text_color(t.muted).cursor_pointer().hover((st) => st.bg(t.hover))
       .on_click((_e, cx) => {
         const action = clickAction(line);
@@ -196,20 +236,31 @@ export default class TreeSide extends View {
     // context: the reads that hold a number, so an unknown one draws nothing (FR6.4)
     const context = new Map([...this.reads].filter(([, v]) => Number.isFinite(v.percent)).map(([a, v]) => [a, v.percent]));
     // folder headings are drawn as U2's headings (headingView); an unknown home names no folder `~`
-    const tree = buildTree({
-      agents: entries, caoTerms: terms, context, repos: this.repos, home: typeof h === "string" && h !== "" ? h : null, folds: loadFolds(),
+    // U6: options.selection marks the selected CAO session's heading (Q104 A)
+    const input = {
+      agents: entries, caoTerms: terms, context, repos: this.repos, home: typeof h === "string" && h !== "" ? h : null,
       props: { hiddenRootProfiles: p.hiddenRootProfiles, talkableProfiles: p.talkableProfiles },
-      subAgents: placement, options: { helpers: typeof layoutOptions === "function" ? layoutOptions()?.helpers : undefined }, helperFolds: loadHelperFolds(),
-    });
+      subAgents: placement, helperFolds: loadHelperFolds(),
+      options: {
+        helpers: typeof layoutOptions === "function" ? layoutOptions()?.helpers : undefined,
+        selection: sessionSelection(shared(SELECTION_KEY))?.name ?? null,
+      },
+    };
+    if (!checking()) this.revealSelection(input);   // before the folds are read, so an unfold shows in this render
+    const tree = buildTree({ ...input, folds: loadFolds() });
     const lines = tree.lines ?? [];
+    if (!checking() && this.reveal) this.scrollStep(lines, cx);
     this.publish(lines);
     // the order before folding (Q88 A); sent only when it changes, so setShared's re-render does not loop
     if (!checking() && Array.isArray(tree.order) && orderChanged(this.sentOrder, tree.order)) {
       if (publishOrder(tree.order, { setAgentOrder, setShared }).kind === "published") this.sentOrder = tree.order;
     }
-    return v_flex().id("tree-side").size_full().min_h(0).overflow_y_scrollbar().bg(t.chrome)
+    // U6 (W3): the header stays fixed; the lines are the direct children of one bounded scroll area (flex_1, min_h 0),
+    // so scroll_to_item(index) reaches line index. Unscrolled, every row is where it was.
+    return v_flex().id("tree-side").size_full().min_h(0).bg(t.chrome)
       .border_t(1).border_color(t.border).text_color(t.foreground).text_size(13)
       .child(h_flex().h(30).px(12).flex_none().items_center().text_size(12).font_bold().text_color(t.muted).child("Agents"))
-      .child(v_flex().p(6).gap(0).children(lines.map((line) => this.lineView(t, line))));
+      .child(v_flex().id("tree-lines").flex_1().min_h(0).p(6).gap(0).overflow_y_scrollbar().track_scroll(this.scroll)
+        .children(lines.map((line) => this.lineView(t, line))));
   }
 }

@@ -29,12 +29,20 @@ import {
   readHelperFolds,
   repoKey,
   repoLabels,
+  revealKeys,
+  revealScrollStep,
+  revealStep,
+  revealTick,
+  sessionsButtons,
+  teamRange,
   toAgentEntries,
   toSubAgentEntries,
   toggleFold,
   toggleHelpers,
+  unfoldKeys,
 } from "../../lib/tree.js";
 import { termOf } from "../../lib/logic.js";
+import { sessionSelection } from "../../lib/agents.js";
 
 const agent = (address, over = {}) => ({
   address,
@@ -1962,4 +1970,224 @@ test("buildTree: the placement given is used as is; an address listed twice is d
   const twice = buildTree({ agents: entries, subAgents: { nested: new Map([["t6", [h, h]]]), orphans: [] } });
   assert.equal(twice.lines.filter((l) => l.target?.address === "h1").length, 1);
   assert.deepEqual(buildTree({ agents: entries, subAgents: "bad" }).lines.length, 2, "a bad placement is no sub-agents");
+});
+
+// ---------- U6: reveal on a Sessions click, the mark, the Sessions buttons ----------
+// Two CAO sessions, cao-A (supervisor and two workers) and cao-B (one supervisor), after a folder with two agents.
+const u6Terms = () => team(sup("sa"), wrk("wa1", "sa"), wrk("wa2", "sa"), sup("sb", { session: "cao-B" }));
+const u6Agents = () => [local("t1", "/f"), local("t2", "/f")];
+const u6Lines = (more = {}) => buildTree({ agents: u6Agents(), caoTerms: u6Terms(), ...more }).lines;
+const marked = (lines) => lines.filter((l) => Object.hasOwn(l, "marked")).map((l) => [l.key, l.marked]);
+const sel = (name, at) => ({ kind: "session", name, ...(at === undefined ? {} : { at }) });
+
+test("buildTree (TC6.1, TC6.2): options.selection marks only the line cao:<selection>; none for an unknown name, null or no options", () => {
+  assert.deepEqual(marked(u6Lines({ options: { selection: "cao-B" } })), [["cao:cao-B", true]]);
+  assert.deepEqual(marked(u6Lines({ options: { selection: "cao-Z" } })), []);
+  assert.deepEqual(marked(u6Lines({ options: { selection: null } })), []);
+  assert.deepEqual(marked(u6Lines()), []);
+});
+
+test("buildTree (TC6.3): a folded marked heading shows folded and marked, its team hidden", () => {
+  const lines = u6Lines({ options: { selection: "cao-A" }, folds: { "cao:cao-A": true } });
+  const i = lines.findIndex((l) => l.key === "cao:cao-A");
+  assert.equal(lines[i].folded, true);
+  assert.equal(lines[i].marked, true);
+  assert.equal(lines[i + 1].key, "cao:cao-B");
+});
+
+test("revealStep (TC6.4, TC6.18): the first value is only recorded, good, absent or malformed; the next good one is an event", () => {
+  const first = revealStep({}, { type: "selection", raw: sel("cao-A") }).state;
+  assert.deepEqual(first, { seen: true, name: "cao-A", at: null, pending: null });
+  for (const raw of [undefined, null, "x"]) {
+    const s = revealStep({}, { type: "selection", raw }).state;
+    assert.deepEqual(s, { seen: true, name: null, at: null, pending: null }, String(raw));
+    assert.equal(revealStep(s, { type: "selection", raw: sel("cao-A") }).state.pending, "cao-A");
+  }
+  assert.deepEqual(revealStep("bad", { type: "selection", raw: sel("cao-A", 3) }).state, {
+    seen: true,
+    name: "cao-A",
+    at: 3,
+    pending: null,
+  });
+});
+
+test("revealStep (TC6.5): a new name or a new numeric at is an event; the same name and at, or at gone, is none", () => {
+  const steps = [
+    [sel("cao-B"), "cao-B", null],
+    ["done", null, null],
+    [sel("cao-B"), null, null],
+    [sel("cao-B", 5), "cao-B", 5],
+    ["done", null, 5],
+    [sel("cao-B", 5), null, 5],
+    [sel("cao-B", 6), "cao-B", 6],
+    ["done", null, 6],
+    [sel("cao-B"), null, null],
+    [sel("cao-B", 7), "cao-B", 7],
+  ];
+  let s = revealStep({}, { type: "selection", raw: sel("cao-A") }).state;
+  steps.forEach(([raw, pending, at], i) => {
+    s = revealStep(s, raw === "done" ? { type: "done" } : { type: "selection", raw }).state;
+    assert.equal(s.pending, pending, `step ${i}`);
+    assert.equal(s.at, at, `step ${i} at`);
+  });
+});
+
+test("revealStep (TC6.6): a malformed value after a good one is no event and keeps the name", () => {
+  const s = revealStep({}, { type: "selection", raw: sel("cao-A") }).state;
+  for (const raw of [null, "x", { kind: "flow", name: "a" }, sel("cao-A", "7")]) {
+    const next = revealStep(s, { type: "selection", raw }).state;
+    assert.equal(next.pending, null, JSON.stringify(raw));
+    assert.equal(next.name, "cao-A");
+  }
+  assert.deepEqual(revealStep(s, { type: "other" }).state, s, "an unknown event changes nothing");
+});
+
+test("revealStep (TC6.7): done clears pending; another name replaces it", () => {
+  let s = revealStep({}, { type: "selection", raw: sel("cao-X") }).state;
+  s = revealStep(s, { type: "selection", raw: sel("cao-A") }).state;
+  assert.equal(revealStep(s, { type: "done" }).state.pending, null);
+  assert.equal(revealStep(s, { type: "selection", raw: sel("cao-B") }).state.pending, "cao-B");
+});
+
+test("revealKeys (TC6.8, TC6.11): the key, then the nearest heading above it at each smaller depth; [] when absent", () => {
+  const h = (key, depth, kind = "heading") => ({ key, kind, depth });
+  const lines = [h("h0", 0), h("h1", 1), h("a", 2, "agent"), h("cao:x", 1), h("w", 2, "agent")];
+  assert.deepEqual(revealKeys(lines, "cao:x"), ["cao:x", "h0"]);
+  assert.deepEqual(revealKeys(lines, "cao:y"), []);
+  assert.deepEqual(revealKeys("bad", "cao:x"), []);
+  assert.deepEqual(revealKeys(u6Lines({ folds: {} }), "cao:cao-A"), ["cao:cao-A"]);
+});
+
+test("unfoldKeys (TC6.9): a new object without the keys, the input unchanged", () => {
+  const folds = { "cao:x": true, "dir:|/a": true };
+  assert.deepEqual(unfoldKeys(folds, ["cao:x", "h0"]), { "dir:|/a": true });
+  assert.deepEqual(folds, { "cao:x": true, "dir:|/a": true });
+  assert.deepEqual(unfoldKeys("bad", ["x"]), {});
+  assert.deepEqual(unfoldKeys(folds, "bad"), folds);
+});
+
+test("teamRange (TC6.10): the heading to its last deeper line; a heading with nothing under it; absent is null", () => {
+  const lines = u6Lines();
+  const a = lines.findIndex((l) => l.key === "cao:cao-A");
+  const b = lines.findIndex((l) => l.key === "cao:cao-B");
+  assert.deepEqual(teamRange(lines, "cao:cao-A"), { first: a, last: b - 1 });
+  assert.equal(lines[b - 1].target.address, "cao-local/wa2");
+  const folded = u6Lines({ folds: { "cao:cao-A": true } });
+  const fa = folded.findIndex((l) => l.key === "cao:cao-A");
+  assert.deepEqual(teamRange(folded, "cao:cao-A"), { first: fa, last: fa });
+  assert.equal(teamRange(lines, "cao:cao-Z"), null);
+  assert.equal(teamRange(undefined, "cao:cao-A"), null);
+});
+
+test("clickAction (TC6.12): a marked heading folds as an unmarked one", () => {
+  const line = u6Lines({ options: { selection: "cao-A" } }).find((l) => l.key === "cao:cao-A");
+  assert.deepEqual(clickAction(line), { command: null, fold: "cao:cao-A" });
+});
+
+test("the mark (TC6.13, Q104 A) follows sessionSelection of the stored value", () => {
+  const markOfRaw = (raw, terms = u6Terms()) =>
+    marked(buildTree({ agents: u6Agents(), caoTerms: terms, options: { selection: sessionSelection(raw)?.name ?? null } }).lines);
+  assert.deepEqual(markOfRaw(sel("cao-B")), [["cao:cao-B", true]]);
+  assert.deepEqual(markOfRaw(sel("cao-B", 7)), [["cao:cao-B", true]]);
+  assert.deepEqual(markOfRaw(sel("cao-A")), [["cao:cao-A", true]]);
+  assert.deepEqual(markOfRaw(null), []);
+  assert.deepEqual(markOfRaw(sel("cao-B"), team(sup("sa"))), []);
+});
+
+// linesOf stub: counts its calls.
+const linesStub = (lines) => {
+  const f = () => {
+    f.calls++;
+    return lines;
+  };
+  f.calls = 0;
+  return f;
+};
+const caoLine = (name, depth = 0) => ({ key: `cao:${name}`, kind: "heading", depth });
+
+test("revealTick (TC6.14): not on start: the first value gives no keys and never builds the lines", () => {
+  const linesOf = linesStub([caoLine("cao-A")]);
+  const r = revealTick({}, sel("cao-A"), linesOf);
+  assert.deepEqual(r.keys, []);
+  assert.equal(r.state.seen, true);
+  assert.equal(linesOf.calls, 0);
+});
+
+test("revealTick (TC6.15, Q105 A): no team line waits; the line appears: keys once; then nothing", () => {
+  const seen = revealTick({}, sel("cao-A"), linesStub([])).state;
+  const r1 = revealTick(seen, sel("cao-N"), linesStub([caoLine("cao-A")]));
+  assert.deepEqual([r1.keys, r1.state.pending], [[], "cao-N"]);
+  const r2 = revealTick(r1.state, sel("cao-N"), linesStub([caoLine("cao-A"), caoLine("cao-N")]));
+  assert.deepEqual([r2.keys, r2.state.pending], [["cao:cao-N"], null]);
+  const linesOf = linesStub([caoLine("cao-N")]);
+  const r3 = revealTick(r2.state, sel("cao-N"), linesOf);
+  assert.deepEqual([r3.keys, linesOf.calls], [[], 0]);
+});
+
+test("revealTick (TC6.16, Q105 A): another selection cancels the wait", () => {
+  const seen = revealTick({}, sel("cao-A"), linesStub([])).state;
+  const r1 = revealTick(seen, sel("cao-N"), linesStub([]));
+  const r2 = revealTick(r1.state, sel("cao-M"), linesStub([]));
+  assert.equal(r2.state.pending, "cao-M");
+  const r3 = revealTick(r2.state, sel("cao-M"), linesStub([caoLine("cao-N")]));
+  assert.deepEqual([r3.keys, r3.state.pending], [[], "cao-M"]);
+});
+
+test("revealTick (TC6.19): an absent first value, then a good one reveals", () => {
+  const linesOf = linesStub([caoLine("cao-A")]);
+  const r1 = revealTick({}, undefined, linesOf);
+  assert.deepEqual([r1.keys, linesOf.calls], [[], 0]);
+  const r2 = revealTick(r1.state, sel("cao-A"), linesOf);
+  assert.deepEqual([r2.keys, r2.state.pending], [["cao:cao-A"], null]);
+});
+
+test("revealScrollStep (TC6.20): last team line, then the heading, then the probe, then done", () => {
+  const lines = u6Lines();
+  const { first, last } = teamRange(lines, "cao:cao-A");
+  const s1 = revealScrollStep({ key: "cao:cao-A", step: "last" }, lines);
+  assert.deepEqual(s1, { action: { scrollTo: last }, next: { key: "cao:cao-A", step: "first" } });
+  const s2 = revealScrollStep(s1.next, lines);
+  assert.deepEqual(s2, { action: { scrollTo: first }, next: { key: "cao:cao-A", step: "probe" } });
+  assert.deepEqual(revealScrollStep(s2.next, lines), { action: { probe: "cao:cao-A" }, next: null });
+});
+
+test("revealScrollStep (TC6.21): a gone line or a bad reveal ends it", () => {
+  const lines = u6Lines();
+  for (const step of ["last", "first", "probe"])
+    assert.deepEqual(revealScrollStep({ key: "cao:cao-Z", step }, lines), { action: null, next: null }, step);
+  for (const bad of [null, {}, { key: "cao:cao-A", step: "x" }, { key: 3, step: "last" }])
+    assert.deepEqual(revealScrollStep(bad, lines), { action: null, next: null }, JSON.stringify(bad));
+});
+
+test("revealScrollStep (TC6.22): a heading with nothing under it scrolls to itself twice", () => {
+  const lines = [...u6Lines(), caoLine("cao-Q")];
+  const i = lines.length - 1;
+  const s1 = revealScrollStep({ key: "cao:cao-Q", step: "last" }, lines);
+  assert.deepEqual(s1.action, { scrollTo: i });
+  assert.deepEqual(revealScrollStep(s1.next, lines).action, { scrollTo: i });
+});
+
+test("sessionsButtons (TC6.17, Q106 A): Schedules then Workflows, icons, selected while its list is open", () => {
+  const closed = sessionsButtons({ open: false, list: "flows" });
+  assert.deepEqual(
+    closed.map((b) => [b.id, b.list, b.tooltip, b.selected]),
+    [
+      ["cao-tree-flows", "flows", "Schedules", false],
+      ["cao-tree-workflows", "workflows", "Workflows", false],
+    ],
+  );
+  for (const b of closed) assert.match(b.icon, /\.svg$/);
+  assert.deepEqual(
+    sessionsButtons({ open: true, list: "flows" }).map((b) => b.selected),
+    [true, false],
+  );
+  assert.deepEqual(
+    sessionsButtons({ open: true, list: "workflows" }).map((b) => b.selected),
+    [false, true],
+  );
+  for (const bad of [null, "x"])
+    assert.deepEqual(
+      sessionsButtons(bad).map((b) => b.selected),
+      [false, false],
+    );
 });
