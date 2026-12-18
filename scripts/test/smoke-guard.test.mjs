@@ -29,6 +29,14 @@ test("every scripts/smoke/*.mjs passes the guard (home.mjs with its one git spaw
   );
 });
 
+// A throwaway probe (Code Generation's probes, scripts/smoke/probe-*.mjs) never reaches a commit: it is deleted first.
+test("no probe-*.mjs is left in scripts/smoke/", () => {
+  assert.deepEqual(
+    fs.readdirSync(smokeDir).filter((f) => /^probe-.*\.mjs$/.test(f)),
+    [],
+  );
+});
+
 test("scripts/window.mjs passes the guard, its one spawner runWindow; the same forbidden names fail there", () => {
   const file = path.join(smokeDir, "../window.mjs");
   const allowed = [...SPAWN_ALLOWED, "runWindow"];

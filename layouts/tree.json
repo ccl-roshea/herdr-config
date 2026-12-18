@@ -286,7 +286,8 @@
                     "claude_code"
                   ],
                   "contextPercentRegex": null,
-                  "section": "sessions"
+                  "section": "sessions",
+                  "treeSessions": true
                 }
               }
             },
