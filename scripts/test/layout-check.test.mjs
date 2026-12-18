@@ -323,8 +323,30 @@ test("TL6.2: tree.json without treeSessions true on cao-sessions fails", () => {
   ]);
 });
 
-test("TL6.3: treeSessions may differ per block, like section and host", () => {
-  assert.deepEqual(checkTree(treeWith((t) => (nodeOf(t, "status").content.props.treeSessions = false))), []);
+test("TL6.3: treeSessions false on status is the Q112 B problem only, no props-differ problem", () => {
+  assert.deepEqual(checkTree(treeWith((t) => (nodeOf(t, "status").content.props.treeSessions = false))), [
+    "status: treeSessions is set; only cao-sessions sets it",
+  ]);
+});
+
+// Q112 B: in tree.json only cao-sessions sets treeSessions; any other block with a content.mod that sets it, whatever
+// the value, fails. Rule 1 may also name a fixture block it changed; the Q112 B problem must be there each time.
+test("TL6.5: treeSessions true, false or null on any block but cao-sessions fails", () => {
+  const ids = modBlocks(readRepo("layouts/tree.json"))
+    .map((b) => b.id)
+    .filter((id) => id !== "cao-sessions");
+  assert.deepEqual(ids, ["sidebar-top", "spaces", "agents", "sidebar-footer", "tabs", "files", "changes", "cao-window-panel", "status"]);
+  for (const id of ids)
+    for (const value of [true, false, null]) {
+      const problems = checkTree(
+        treeWith((t) => {
+          const c = nodeOf(t, id).content;
+          c.props = { ...(c.props ?? {}), treeSessions: value };
+        }),
+      );
+      assert.ok(problems.includes(`${id}: treeSessions is set; only cao-sessions sets it`), `${id} ${value}: ${problems.join("\n")}`);
+    }
+  assert.deepEqual(checkTree(readRepo("layouts/tree.json")), []);
 });
 
 test("TL6.4: cao.json with treeSessions on any block fails", () => {

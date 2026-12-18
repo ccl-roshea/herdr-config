@@ -107,6 +107,10 @@ export function checkTreeLayout(tree, fixture, modExists) {
   if (!hiddenPanel(all)) problems.push(`no hidden block "${PANEL}" running ${PANEL}`);
   // U6 (CT4): in `tree` the Sessions block polls the lists and shows the panel, so it must have the prop.
   if (nodeById(tree, "cao-sessions")?.content?.props?.[TREE_SESSIONS] !== true) problems.push(`cao-sessions: ${TREE_SESSIONS} is not true`);
+  // Q112 B: a second block with the prop would poll the lists twice and fight over the panel, whatever its value.
+  for (const { id, content } of all)
+    if (id !== "cao-sessions" && Object.hasOwn(content.props ?? {}, TREE_SESSIONS))
+      problems.push(`${id}: ${TREE_SESSIONS} is set; only cao-sessions sets it`);
   return problems;
 }
 

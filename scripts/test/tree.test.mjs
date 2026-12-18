@@ -33,6 +33,7 @@ import {
   revealScrollStep,
   revealStep,
   revealTick,
+  sessionClickAction,
   sessionsButtons,
   teamRange,
   toAgentEntries,
@@ -2190,4 +2191,37 @@ test("sessionsButtons (TC6.17, Q106 A): Schedules then Workflows, icons, selecte
       sessionsButtons(bad).map((b) => b.selected),
       [false, false],
     );
+});
+
+// Q113 X (R6.12): a Sessions click in tree peeks a terminal with no pane; one in agents() or panes() is focused as
+// upstream. Shapes from probe P8: panes()[i].terminal and agents()[i].address are both "cao-local/tN".
+const PEEK_T = (terminal) => ({ kind: "peek", command: "terminal.peek", args: { terminal } });
+
+test("sessionClickAction (TC6.23, Q113 X): no pane, peek", () => {
+  const agentList = [{ address: "cao-local/x" }];
+  const paneList = [
+    { pane: "p1", terminal: "cao-local/y" },
+    { pane: "p2", terminal: null },
+  ];
+  assert.deepEqual(sessionClickAction("cao-local/s7", agentList, paneList), PEEK_T("cao-local/s7"));
+});
+
+test("sessionClickAction (TC6.24, Q113 X): in agents() or only in panes(), focus", () => {
+  const paneList = [{ pane: "p1", terminal: "cao-local/t3" }];
+  assert.deepEqual(sessionClickAction("cao-local/t3", [{ address: "cao-local/t3" }], []), { kind: "focus" });
+  assert.deepEqual(sessionClickAction("cao-local/t3", [], paneList), { kind: "focus" });
+});
+
+test("sessionClickAction (TC6.25, Q113 X): a bad address focuses (upstream path); a bad list counts as empty; inputs unchanged", () => {
+  for (const bad of [null, "", 5]) assert.deepEqual(sessionClickAction(bad, [], []), { kind: "focus" });
+  for (const list of [null, "x", [null, {}]]) {
+    assert.deepEqual(sessionClickAction("cao-local/s7", list, []), PEEK_T("cao-local/s7"));
+    assert.deepEqual(sessionClickAction("cao-local/s7", [], list), PEEK_T("cao-local/s7"));
+  }
+  const agentList = [{ address: "cao-local/x" }];
+  const paneList = [{ pane: "p1", terminal: "cao-local/y" }];
+  const before = JSON.stringify([agentList, paneList]);
+  sessionClickAction("cao-local/x", agentList, paneList);
+  sessionClickAction("cao-local/z", agentList, paneList);
+  assert.equal(JSON.stringify([agentList, paneList]), before);
 });

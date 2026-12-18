@@ -8,12 +8,15 @@ import {
   caoTeamProblems,
   downProblems,
   findWindow,
+  focusOf,
   folderProblems,
   foldProblems,
   orderProblems,
   agentsPx,
   panelProblems,
   panelShown,
+  PEEK_SETTLE_MS,
+  peekSettle,
   readShared,
   repoProblems,
   revealProblems,
@@ -23,6 +26,7 @@ import {
   sessionsProblems,
   statusProblems,
   subAgentProblems,
+  toastProblems,
   treeProblems,
   treeRowPoint,
 } from "../smoke/cases.mjs";
@@ -198,6 +202,46 @@ test("selectionProblems: {kind, name} only passes; an at stamp or a wrong name f
   ]);
   assert.match(selectionProblems({ "caowin.selection": { kind: "session", name: "cao-beta" } }, "cao-alpha").join(), /wanted cao-alpha/);
   assert.match(selectionProblems({}, "cao-alpha").join(), /is null, wanted cao-alpha/);
+});
+
+// Q113 X, probe P7: a toast shows in herdr-app status as an overlay "toast" (no text; one per toast); errors stays [].
+test("toastProblems: a toast overlay beyond T7's start baseline is a problem; one already there at the start is not", () => {
+  assert.deepEqual(toastProblems(["layout"], []), []);
+  assert.deepEqual(toastProblems(["toast"], []), ['1 new toast shown (overlays ["toast"])']);
+  assert.deepEqual(toastProblems(["toast", { id: "toast" }], ["frame-welcome"]), [
+    '2 new toasts shown (overlays ["toast",{"id":"toast"}])',
+  ]);
+  assert.deepEqual(toastProblems(["toast"], ["toast"]), [], "a toast from before T7");
+  assert.deepEqual(toastProblems(["toast", "toast"], ["toast"]), ['1 new toast shown (overlays ["toast","toast"])']);
+  assert.deepEqual(toastProblems(null, undefined), []);
+  assert.deepEqual(toastProblems(["toast"], "x"), ['1 new toast shown (overlays ["toast"])'], "a bad baseline counts as none");
+});
+
+// Q114 B: after overlay.close the next click waits until two status polls in a row show no peek and the focus fields
+// (space, tab, focused_pane, agent) back to what they were before the peek; a bounded wait fails with its own message.
+test("peekSettle: settled only after two consecutive polls with no peek and the focus back; else wait, then timeout", () => {
+  const before = focusOf({ space: null, tab: null, focused_pane: null, agent: null, overlays: ["frame-welcome"] });
+  assert.deepEqual(before, { space: null, tab: null, focused_pane: null, agent: null });
+  assert.deepEqual(focusOf(undefined), before, "a missing field reads as null");
+  const calm = { overlays: ["frame-welcome"], ...before };
+  const peek = { ...calm, overlays: ["frame-welcome", "layout"] };
+  const away = { ...calm, focused_pane: "p1" };
+  assert.deepEqual(peekSettle([calm], before, 0), { kind: "wait" }, "one calm poll is not enough");
+  assert.deepEqual(peekSettle([peek, calm, calm], before, 500), { kind: "settled" });
+  assert.deepEqual(peekSettle([calm, peek, calm], before, 500), { kind: "wait" }, "not consecutive");
+  assert.deepEqual(peekSettle([calm, away], before, 250), { kind: "wait" }, "focus not back");
+  assert.deepEqual(peekSettle([calm, null], before, 250), { kind: "wait" }, "a failed status read is not calm");
+  assert.deepEqual(peekSettle([away, away], { ...before, focused_pane: "p1" }, 250), { kind: "settled" }, "focus as before");
+  assert.deepEqual(peekSettle([calm, calm], before, 99_999), { kind: "settled" }, "settled wins over the time");
+  const late = peekSettle([peek, away], before, PEEK_SETTLE_MS);
+  assert.equal(late.kind, "timeout");
+  assert.equal(
+    late.reason,
+    `peek did not settle after overlay.close (${PEEK_SETTLE_MS} ms): overlays ["frame-welcome"], focus ` +
+      '{"space":null,"tab":null,"focused_pane":"p1","agent":null}, wanted {"space":null,"tab":null,"focused_pane":null,"agent":null}',
+  );
+  assert.equal(peekSettle([peek], before, PEEK_SETTLE_MS - 1).kind, "wait", "inside the bound");
+  assert.match(peekSettle([null], before, PEEK_SETTLE_MS).reason, /overlays null, focus/);
 });
 
 test("panelProblems and panelShown: the record open on its list with a read view; the block's saved state", () => {
@@ -449,7 +493,15 @@ function world(opts = {}) {
     t7Folded: false,
     scroll: null,
     resized: false,
+    // Q113 X (probe P7): toasts shown, {from, until} on the clock; a toast lasts TOAST_MS
+    toasts: [],
+    // Q114 B: when overlay.close last closed a peek (opts.peekLingers: a click within 250 ms of it is absorbed, as
+    // run 2 saw); opts.focusAway: from a close in T7 (agents resized) on, status reports focused_pane "p9" (never back)
+    closedAt: -Infinity,
+    paneAway: false,
   };
+  const TOAST_MS = 8_000;
+  const toast = (delay = 0) => ui.toasts.push({ from: clock + delay, until: clock + delay + TOAST_MS });
   const fake = { downed: false, requests: [], launched: [], down: async () => (fake.downed = true) };
   // the stand-ins space.new started; tree-side lists them while layout tree is shown (opts.treeDrops: all but the last).
   // One started in a folder of the scratch repository goes under r and its worktree (opts.noRepo: stays plain).
@@ -625,9 +677,14 @@ function world(opts = {}) {
   };
   // U6: a Sessions click selects (with the at stamp in tree); in tree a click on cao-t7 reveals it (opts.noReveal: no
   // scroll): unfolded, and tree-side.scroll puts its heading at the top of the 89 px view.
+  // Q113 X: every Sessions row here is a no-pane CAO session: in cao the click is upstream's pane.focus and its toast;
+  // in tree it opens a peek (opts.peekFixOff: the toast instead, at once or opts.lateToast 1 s later; opts.noPeek:
+  // neither).
   const SESSIONS = [...NAMES, "cao-c7-smoke", "cao-t5", "cao-t7"];
   const selectRow = (name) => {
     ui.selection = { kind: "session", name, ...(ui.layout === "tree" || opts.caoStamps ? { at: clock } : {}) };
+    if (ui.layout !== "tree" || opts.peekFixOff) toast(opts.lateToast ? 1_000 : 0);
+    else if (!opts.noPeek) ui.peek = true;
     if (ui.layout !== "tree" || name !== "cao-t7" || opts.noReveal) return;
     ui.t7Folded = false;
     const lines = treeLines();
@@ -643,6 +700,7 @@ function world(opts = {}) {
     for (const list of ["flows", "workflows"])
       if (near(list === "flows" ? AT.treeFlows : AT.treeWorkflows)) {
         if (opts.panelStuck) return true;
+        if (opts.panelToast) toast();
         const r = ui.rside ?? { open: false };
         ui.rside = r.open && r.list === list ? { ...r, open: false } : { ...r, open: true, list };
         return true;
@@ -664,6 +722,7 @@ function world(opts = {}) {
     ...(ui.welcome ? ["frame-welcome"] : []),
     ...(ui.form || ui.help ? ["cao-window-panel"] : []),
     ...(ui.peek ? ["layout"] : []),
+    ...ui.toasts.filter((t) => t.from <= clock && clock < t.until).map(() => "toast"),
   ];
   const leaseLive = () => ui.until > clock;
   const closeProperly = () => ((ui.form = null), (ui.help = false), (ui.until = 0));
@@ -677,6 +736,9 @@ function world(opts = {}) {
   const press = (at) => {
     if (opts.clickNothing) return;
     if (ui.welcome) return void (inBox(at, 1094, 1114, 217, 237) && !opts.welcomeSticks && (ui.welcome = false));
+    if (opts.peekLingers && clock - ui.closedAt < 250) return;
+    // P7 (f): an open peek is modal: a click anywhere closes it and lands nowhere else
+    if (ui.peek) return void (ui.peek = false);
     // a click on the keys heading's computed row folds or unfolds it (opts.foldIgnored: nothing happens)
     if (ui.layout === "tree" && !ui.form && !ui.help && pressT7(at)) return;
     if (ui.layout === "cao" && !ui.form && !ui.help && sessionAt(at, AT.caoSessionsTop)) return selectRow(sessionAt(at, AT.caoSessionsTop));
@@ -749,8 +811,10 @@ function world(opts = {}) {
       if (!opts.swapKeeps) Object.assign(ui, { form: null, help: false }); // a layout switch closes windows; the lease stays
     } else if (cmd === "herdr-app" && args[1] === "terminal.kill") {
       for (const t of [...hcRun, ...caoRun].filter((x) => x.address === args.at(-1))) t.killed = true;
-    } else if (cmd === "herdr-app" && args[1] === "overlay.close") ui.peek = false;
-    else if (cmd === "herdr-app" && args[1] === "layout.resize") ui.resized = args.includes("--px");
+    } else if (cmd === "herdr-app" && args[1] === "overlay.close") {
+      if (ui.peek) Object.assign(ui, { closedAt: clock, paneAway: ui.paneAway || (opts.focusAway === true && ui.resized) });
+      ui.peek = ui.peek && opts.peekStays === true;
+    } else if (cmd === "herdr-app" && args[1] === "layout.resize") ui.resized = args.includes("--px");
     // T6: hc run with no labels (a sub-agent or the quiet starter) prints its address; hc ls lists every terminal
     const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
     if (cmd === "hc" && args[0] === "run" && !args.includes("--label")) {
@@ -771,7 +835,19 @@ function world(opts = {}) {
       };
     }
     if (cmd === "herdr-app" && args[0] === "status")
-      out = { status: 0, stdout: JSON.stringify({ layout: ui.layout, overlays: overlays(), errors: [] }) };
+      out = {
+        status: 0,
+        // probe Q114 B: the focus fields are null before, during and after a peek in the scratch window
+        stdout: JSON.stringify({
+          space: null,
+          tab: null,
+          focused_pane: ui.paneAway ? "p9" : null,
+          layout: ui.layout,
+          agent: null,
+          overlays: overlays(),
+          errors: [],
+        }),
+      };
     if (cmd === "herdr-app" && args[0] === "shot") fs.writeFileSync(args[1], "png");
     if (cmd === "swaymsg") out = { status: 0, stdout: JSON.stringify(tree(opts.noWindow ? null : APP)) };
     if (cmd === "wtype") typeKeys(args);
@@ -851,6 +927,9 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   );
   assert.equal(w.ui.rside.open, false);
   assert.equal(w.ui.t7Folded, false);
+  // Q113 X: each T7 Sessions click peeks the no-pane cao-t7 and T7 closes it (T6 closes its own once)
+  assert.equal(w.calls.filter((c) => c[2] === "overlay.close").length, 3);
+  assert.equal(w.ui.peek, false);
   assert.deepEqual(w.ui.selection, { kind: "session", name: "cao-alpha" });
   for (const f of ["T7-reveal.png", "T7-panel.png", "T7.png", "C10.png"]) assert.ok(fs.existsSync(path.join(w.options.shotDir, f)), f);
   const firstDo = w.calls.findIndex((c) => c[1] === "do");
@@ -1307,6 +1386,72 @@ test("T7: buttons that do nothing fail T7; a stand-in that cannot start fails it
     "s7, started before the failure, is killed",
   );
   assert.equal(r2.C4.status, "ok");
+});
+
+// Q113 X: the negative control's path (no peek, pane.focus's toast) fails T7 on the toast check, not only on the
+// missing peek; a toast up to 2 s late is still caught; C10 keeps upstream's toast in cao and reads none.
+test("T7: a Sessions click that toasts fails T7 on the toast check (late too); C10 still passes", async () => {
+  for (const opts of [{ peekFixOff: true }, { peekFixOff: true, lateToast: true }]) {
+    const w = world(opts);
+    const r = byId(await runCases(w.run, w.options));
+    assert.deepEqual(
+      r.T7.problems.slice(0, 1),
+      ['after the Sessions click on cao-t7: 1 new toast shown (overlays ["toast"])'],
+      JSON.stringify(opts),
+    );
+    assert.ok(fs.existsSync(path.join(w.options.shotDir, "T7-reveal.png")), "the shot shows the toast");
+    t7Cleanup(w);
+    assert.equal(r.C10.status, "ok");
+  }
+});
+
+test("T7: no peek after the Sessions click, a peek overlay.close leaves open, a toast after a panel click, each fail T7", async () => {
+  const w = world({ noPeek: true });
+  assert.deepEqual(byId(await runCases(w.run, w.options)).T7.problems.slice(0, 1), ["no peek after the Sessions click on cao-t7"]);
+  t7Cleanup(w);
+  const w2 = world({ peekStays: true });
+  assert.match(byId(await runCases(w2.run, w2.options)).T7.problems.join("; "), /peek did not settle after overlay\.close.*"layout"/);
+  const w3 = world({ panelToast: true });
+  assert.match(byId(await runCases(w3.run, w3.options)).T7.problems.join("; "), /^after the panel clicks: 3 new toasts shown/);
+  t7Cleanup(w3);
+});
+
+// Q114 B (run 2: the heading click right after the peek's close landed nowhere): a closing peek that still absorbs a
+// click for 250 ms after status drops it passes T7, since every click after a close waits for two calm polls.
+test("T7: a peek that absorbs clicks briefly after overlay.close still passes T7 (the settle wait before each click)", async () => {
+  const w = world({ peekLingers: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.T7.problems, []);
+  assert.equal(w.ui.t7Folded, false);
+  assert.equal(w.ui.rside.open, false);
+  t7Cleanup(w);
+});
+
+test("T7: focus that never comes back after overlay.close fails T7 with the settle message and a screenshot", async () => {
+  const w = world({ focusAway: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(
+    r.T7.problems[0],
+    /^peek did not settle after overlay\.close \(\d+ ms\): .*"focused_pane":"p9".*; screenshot .*T7-peek-settle\.png$/,
+  );
+  assert.ok(fs.existsSync(path.join(w.options.shotDir, "T7-peek-settle.png")));
+  assert.deepEqual(
+    w.moves.filter((m) => m[0] === AT.treeRowX),
+    w.moves.filter((m) => m[0] === AT.treeRowX && m[1] !== 890),
+    "no heading click after a peek that never settled",
+  );
+  t7Cleanup(w);
+});
+
+test("T7: the finally closes a peek left open (a failed reveal) before it closes the panel and undoes the resize", async () => {
+  const w = world({ noReveal: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T7.problems.join("; "), /tree-side\.scroll is for undefined/);
+  const close = w.calls.findIndex((c) => c[2] === "overlay.close" && w.calls.indexOf(c) > w.calls.findIndex((d) => d.includes("--px")));
+  const undo = w.calls.findIndex((c) => c.includes("--weight"));
+  assert.ok(close !== -1 && close < undo, `overlay.close at ${close}, resize undone at ${undo}`);
+  assert.equal(w.ui.peek, false);
+  t7Cleanup(w);
 });
 
 test("C10: a click stamp in cao, or a row that selects nothing, fails C10", async () => {

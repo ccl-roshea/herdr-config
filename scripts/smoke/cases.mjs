@@ -196,6 +196,39 @@ export function panelProblems(shared, { open, list }) {
   return out;
 }
 
+// U6 (T7, Q113 X, probe P7): Herdr lists each toast shown as an overlay "toast" in `herdr-app status` (no text;
+// errors stays empty for a failed pane.focus). A toast beyond those of baseline (the overlays at T7's start) is a problem.
+const TOAST = "toast";
+const toastCount = (overlays) => (Array.isArray(overlays) ? overlays : []).filter((o) => o === TOAST || o?.id === TOAST).length;
+export function toastProblems(entries, baseline) {
+  const n = toastCount(entries) - toastCount(baseline);
+  return n > 0 ? [`${n} new toast${n === 1 ? "" : "s"} shown (overlays ${JSON.stringify(entries)})`] : [];
+}
+
+// Q114 B (T7 run 2: a click right after overlay.close landed nowhere): the next click waits until status shows no peek
+// in two consecutive polls and the focus back. Focus is status's space, tab, focused_pane and agent (probe 2026-12-18:
+// all four null before, during and after a peek in the scratch window; nothing else in status, nor sway's focused,
+// changes), compared with their values before the peek. Bounded by PEEK_SETTLE_MS of waiting.
+export const PEEK_SETTLE_MS = 15_000;
+const FOCUS_FIELDS = ["space", "tab", "focused_pane", "agent"];
+export const focusOf = (status) => Object.fromEntries(FOCUS_FIELDS.map((k) => [k, status?.[k] ?? null]));
+const settledPoll = (status, focus) =>
+  Boolean(status) &&
+  !JSON.stringify(status.overlays ?? []).includes(`"${PEEK}"`) &&
+  JSON.stringify(focusOf(status)) === JSON.stringify(focus);
+// polls: the statuses read since overlay.close (null for a failed read); waited: ms slept so far.
+export function peekSettle(polls, focus, waited) {
+  if (polls.length >= 2 && polls.slice(-2).every((s) => settledPoll(s, focus))) return { kind: "settled" };
+  if (waited < PEEK_SETTLE_MS) return { kind: "wait" };
+  const last = polls.at(-1);
+  return {
+    kind: "timeout",
+    reason:
+      `peek did not settle after overlay.close (${PEEK_SETTLE_MS} ms): overlays ${JSON.stringify(last?.overlays ?? null)}, ` +
+      `focus ${JSON.stringify(focusOf(last))}, wanted ${JSON.stringify(focus)}`,
+  };
+}
+
 // U6 (T7, probe P3): whether block cao-window-panel is shown in tree. Herdr saves a shown block in
 // app/layouts/.state/tree.json as nodes["cao-window-panel"] = {hidden: false} and drops the entry when it is hidden;
 // status has no such field. A missing or half-written file reads as hidden.
@@ -391,12 +424,13 @@ function readStatus(run, runIsoFn) {
   }
 }
 
-// The overlays shown (ids or records; matched by id text), or throws when status cannot be read.
-function overlays(ctx) {
+// The overlays shown (ids or records), or throws when status cannot be read; overlays() as text, matched by id text.
+function overlayList(ctx) {
   const s = readStatus(ctx.run, ctx.runIsoFn);
   if (s.problem) throw new Error(s.problem);
-  return JSON.stringify(s.status.overlays ?? []);
+  return s.status.overlays ?? [];
 }
+const overlays = (ctx) => JSON.stringify(overlayList(ctx));
 const isOpen = (ctx) => overlays(ctx).includes(PANEL);
 const leaseLive = (ctx) => (readShared(ctx.run.root)["caowin.dialog"]?.until ?? 0) > ctx.now();
 
@@ -849,13 +883,62 @@ const revealCheck = (ctx) => () => {
   return [...revealProblems(s["tree-side.lines"], s["tree-side.scroll"], T7_KEY), ...foldProblems(s["tree-side.lines"], T7_KEY, false)];
 };
 
+// Q113 X: the opposite of poll: checks for up to ms and returns the first problems seen (a late toast too), else [].
+const ERROR_WATCH_MS = 2_000;
+async function watch(check, sleep, ms = ERROR_WATCH_MS) {
+  for (let waited = 0; ; waited += STEP_MS) {
+    const problems = await check();
+    if (problems.length || waited >= ms) return problems;
+    await sleep(STEP_MS);
+  }
+}
+// T7's error check (P7): a toast beyond T7's start baseline, or any status error (statusProblems), named by where.
+const t7ErrorCheck = (ctx, baseline, where) =>
+  watch(() => {
+    const s = readStatus(ctx.run, ctx.runIsoFn);
+    const problems = s.problem ? [s.problem] : [...toastProblems(s.status.overlays, baseline), ...statusProblems(s.status, "tree")];
+    return problems.map((p) => `${where}: ${p}`);
+  }, ctx.sleep);
+// overlay.close (as T6), then the settle wait (Q114 B): status polled SETTLE_POLL_MS apart until peekSettle says
+// settled against focus (the focus fields before the peek); its timeout fails with its own message and a screenshot.
+const SETTLE_POLL_MS = 250;
+async function closePeek(ctx, focus) {
+  must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "overlay.close"]), "overlay.close");
+  const polls = [];
+  for (let waited = 0; ; waited += SETTLE_POLL_MS) {
+    polls.push(readStatus(ctx.run, ctx.runIsoFn).status ?? null);
+    const step = peekSettle(polls, focus, waited);
+    if (step.kind === "settled") return [];
+    if (step.kind === "timeout") {
+      const s = shot(ctx, "T7-peek-settle");
+      return [`${step.reason}; screenshot ${s.file}`, ...(s.problem ? [s.problem] : [])];
+    }
+    await ctx.sleep(SETTLE_POLL_MS);
+  }
+}
+// Q113 X: after a Sessions click on the no-pane cao-t7: no toast or error, a peek opened (P7 d), then closed (P7 e),
+// since an open peek is modal and the next click would only close it (P7 f).
+async function t7AfterSessionsClick(ctx, baseline, focus) {
+  const where = `after the Sessions click on ${T7.session}`;
+  const errors = await t7ErrorCheck(ctx, baseline, where);
+  if (errors.length) return errors;
+  const peek = await poll(() => (overlays(ctx).includes(PEEK) ? [] : [`no peek ${where}`]), ctx.sleep);
+  return peek.length ? peek : closePeek(ctx, focus);
+}
+
 // T7 after the stand-ins are up and tree is shown (Q109 A): agents resized to 120 px so the team is below the visible
 // list; a click on cao-t7's Sessions row reveals it (in view, marked, open, tree-side.scroll); a click on the now
 // visible heading (its point from tree-side.scroll) folds it; a second Sessions click unfolds and reveals it again;
 // then Schedules opens the panel, Workflows switches, Workflows again closes it. Screenshots revealed and panel open.
+// Q113 X: after each Sessions click no toast or error, then the peek of the no-pane cao-t7 opened and closed
+// (t7AfterSessionsClick); after the panel clicks the error check once more. The baseline is the overlays at T7's start.
 // shortcut: the second reveal's scroll check reads tree-side.scroll, which may still hold the first reveal's equal
 // value; add a per-reveal stamp to the probe if a regression ever hides behind it.
 async function t7Steps(ctx, state) {
+  const start = readStatus(ctx.run, ctx.runIsoFn);
+  if (start.problem) throw new Error(start.problem);
+  const baseline = start.status.overlays ?? [];
+  state.focus = focusOf(start.status); // Q114 B: "focus back" after each peek's close means these values again
   let problems = await poll(
     () => ((treeProbe(ctx).lines ?? []).some((l) => l?.key === T7_KEY) ? [] : [`tree-side.lines has no line ${T7_KEY}`]),
     ctx.sleep,
@@ -873,6 +956,8 @@ async function t7Steps(ctx, state) {
   problems = await poll(revealCheck(ctx), ctx.sleep);
   const revealed = shot(ctx, "T7-reveal"); // also on a failed reveal: where the click landed
   if (problems.length) return [...problems, `clicked (${row.point[0]}, ${row.point[1]})`];
+  problems = await t7AfterSessionsClick(ctx, baseline, state.focus);
+  if (problems.length) return problems;
   const s = readShared(ctx.run.root);
   const head = treeRowPoint(s["tree-side.lines"], T7_KEY, resizedGeometry(s["tree-side.scroll"].y));
   if (head.kind === "error") return [head.reason];
@@ -882,6 +967,8 @@ async function t7Steps(ctx, state) {
   await click(ctx, row.point);
   problems = await poll(revealCheck(ctx), ctx.sleep);
   if (problems.length) return [...problems.map((p) => `after the second Sessions click: ${p}`)];
+  problems = await t7AfterSessionsClick(ctx, baseline, state.focus);
+  if (problems.length) return problems;
   let panel = null;
   for (const [at, want] of [
     [AT.treeFlows, { open: true, list: "flows" }],
@@ -893,11 +980,13 @@ async function t7Steps(ctx, state) {
     if (problems.length) return problems;
     panel ??= shot(ctx, "T7-panel"); // Schedules open, the team revealed and marked, the two buttons
   }
-  return [revealed.problem, panel.problem].filter(Boolean);
+  problems = await t7ErrorCheck(ctx, baseline, "after the panel clicks");
+  return [...problems, revealed.problem, panel.problem].filter(Boolean);
 }
 
-// T7 (U6): every outcome after the first stand-in closes the panel first (its own button, while the points hold),
-// then undoes the resize, kills what it started (it may be gone) and switches back to cao; each step on its own.
+// T7 (U6): every outcome after the first stand-in closes an open peek first (Q113 X: it is modal and may cover the
+// panel buttons), then the panel (its own button, while the points hold), then undoes the resize, kills what it
+// started (it may be gone) and switches back to cao; each step on its own.
 async function t7(ctx) {
   const state = { started: [], resized: false };
   let problems;
@@ -911,6 +1000,12 @@ async function t7(ctx) {
     problems = await t7Steps(ctx, state);
   } catch (e) {
     problems = [e.message];
+  }
+  try {
+    // the same settle wait before the panel click below (focus as at T7's start; T7 opens a peek only after reading it)
+    if (overlays(ctx).includes(PEEK)) problems.push(...(await closePeek(ctx, state.focus)).map((p) => `closing the peek: ${p}`));
+  } catch (e) {
+    problems.push(`closing the peek: ${e.message}`);
   }
   try {
     const rside = readShared(ctx.run.root)["caowin.rside"];
