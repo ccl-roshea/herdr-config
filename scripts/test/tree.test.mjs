@@ -10,6 +10,7 @@ import {
   buildTree,
   caoInput,
   capFolds,
+  capHelpers,
   clickAction,
   contextLeft,
   dueLookups,
@@ -22,13 +23,18 @@ import {
   markOf,
   orderChanged,
   pendingCount,
+  placeSubAgents,
   publishOrder,
   readFolds,
+  readHelperFolds,
   repoKey,
   repoLabels,
   toAgentEntries,
+  toSubAgentEntries,
   toggleFold,
+  toggleHelpers,
 } from "../../lib/tree.js";
+import { termOf } from "../../lib/logic.js";
 
 const agent = (address, over = {}) => ({
   address,
@@ -1450,4 +1456,510 @@ test("contextLeft: the last text on the screen wins; none, not text, or out of r
   assert.equal(contextLeft("137% until auto-compact"), null);
   assert.equal(contextLeft("101% context used"), null);
   assert.equal(contextLeft("50% until auto-compact\n137% until auto-compact"), null, "the last one counts, even out of range");
+});
+
+// ---------- U9: sub-agents under their starter, the helpers line ----------
+// A terminals() record a starter made with `hc run --parent` (probe P1): named or not; a state in status (word) and
+// report ({app, state}) when it reports one (probe P2), null for both when it does not.
+const subRec = (address, parent, over = {}) => ({
+  address,
+  parent,
+  cwd: "/f",
+  name: address,
+  status: "idle",
+  report: null,
+  program: { name: "stand-in" },
+  labels: {},
+  ...over,
+});
+const named = (address, space = address, over = {}) => agent(address, { space_name: space, ...over });
+// What tree-side does each render (W1, NFR7.4): sub entries, the shown addresses, one placement, then buildTree.
+function subWorld({ agents = [], raw = [], ...more }) {
+  const entries = toAgentEntries(agents, raw);
+  const terms = caoInput(raw, {});
+  const subs = toSubAgentEntries(raw, agents);
+  const subAddrs = new Set(subs.map((s) => s.address));
+  const normal = normalEntries(
+    entries.filter((e) => !subAddrs.has(e.address)),
+    terms,
+  );
+  const shown = new Set([...normal, ...terms].map((e) => e.address));
+  const placement = placeSubAgents(normalEntries(subs, terms), shown);
+  return { ...buildTree({ agents: entries, caoTerms: terms, subAgents: placement, ...more }), placement, normal };
+}
+const helpersOf = (lines, starter) => lines.find((l) => l.key === `helpers:${starter}`);
+const noHidden = (lines) =>
+  assert.ok(
+    lines.every((l) => !("hidden" in l)),
+    "the internal hidden flag never leaves buildTree",
+  );
+// TC9.1: t6 in /f with sub-agents h1 (idle) and h2 (blocked)
+const W1 = () => ({
+  agents: [named("t6")],
+  raw: [terminal("t6", { cwd: "/f" }), subRec("h1", "t6"), subRec("h2", "t6", { status: "blocked" })],
+});
+
+test("toSubAgentEntries (TC9.19): records with a parent only; a kept one (in agents()) has a pane, state and since from agents()", () => {
+  const raw = [
+    terminal("t1"),
+    terminal("t2", { parent: "" }),
+    null,
+    subRec("t3", "t1", { cwd: "/w", name: "h3", status: "working", program: { name: "Claude Code" } }),
+    subRec("m2/t4", "m2/t1", { cwd: "/srv", status: "idle" }),
+  ];
+  const entries = toSubAgentEntries(raw, [named("m2/t4", "x", { status: "working", since: 5 })]);
+  assert.deepEqual(entries, [
+    {
+      address: "t3",
+      machine: null,
+      terminalId: "t3",
+      folder: "/w",
+      termName: "h3",
+      programName: "Claude Code",
+      state: "working",
+      since: null,
+      parent: "t1",
+      hasPane: false,
+      isSub: true,
+    },
+    {
+      address: "m2/t4",
+      machine: "m2",
+      terminalId: "t4",
+      folder: "/srv",
+      termName: "m2/t4",
+      programName: "stand-in",
+      state: "working",
+      since: 5,
+      parent: "m2/t1",
+      hasPane: true,
+      isSub: true,
+    },
+  ]);
+  assert.deepEqual(toSubAgentEntries(undefined, undefined), []);
+  assert.deepEqual(raw[3].status, "working", "the records given are left alone");
+});
+
+test("toSubAgentEntries (TC9.19b): the state without a pane is termOf's: word, object, report, none = unknown", () => {
+  const raw = [
+    subRec("s1", "t6", { status: "blocked" }),
+    subRec("s2", "t6", { status: { state: "blocked" } }),
+    subRec("s3", "t6", { status: undefined, report: { state: "done" } }),
+    subRec("s4", "t6", { status: undefined, report: undefined }),
+  ];
+  const states = toSubAgentEntries(raw, []).map((e) => e.state);
+  assert.deepEqual(states, ["blocked", "blocked", "done", "unknown"]);
+  assert.deepEqual(
+    states,
+    raw.map((r) => termOf(r).state),
+  );
+  const { lines } = subWorld({ agents: [named("t6")], raw: [terminal("t6", { cwd: "/f" }), ...raw], options: { helpers: "folded" } });
+  assert.deepEqual(shape(lines).slice(1), [
+    ["agent", 1, "t6", "t6"],
+    ["helpers", 2, "2 helpers", "helpers:t6"],
+    ["agent", 2, "s1", "s1"],
+    ["agent", 2, "s2", "s2"],
+  ]);
+  const shown = subWorld({ agents: [named("t6")], raw: [terminal("t6", { cwd: "/f" }), ...raw] }).lines;
+  assert.equal(shown.at(-1).target.address, "s4", "unknown sorts after idle and done");
+  assert.equal(shown.at(-1).mark, "none");
+});
+
+test("lineName (TC9.8): a sub-agent is its terminal name, else its program name, else its id; never a tab or space name", () => {
+  const sub = (over) => ({ isSub: true, terminalId: "t12", tabName: "fix", spaceName: "herdr-config", ...over });
+  assert.equal(lineName(sub({ termName: "h6a", programName: "Claude Code" })), "h6a");
+  assert.equal(lineName(sub({ termName: null, programName: "Claude Code" })), "Claude Code");
+  assert.equal(lineName(sub({ termName: null, programName: null })), "t12");
+  assert.equal(lineName({ isSub: true }), "");
+  const [entry] = toSubAgentEntries([subRec("t12", "t6", { name: null, program: { name: "sleep" } })], []);
+  assert.equal(lineName(entry), "sleep", "probe P5: an unnamed sh child is its program name");
+});
+
+test("placeSubAgents (TC9.18): a parent cycle is cut at its lowest member only; each address placed once", () => {
+  const e = (address, parent) => ({ address, parent, isSub: true });
+  const two = placeSubAgents([e("a", "b"), e("b", "a")], new Set());
+  assert.deepEqual(
+    two.orphans.map((o) => o.address),
+    ["a"],
+  );
+  assert.deepEqual(
+    two.nested.get("a").map((o) => o.address),
+    ["b"],
+  );
+  // x -> y -> x with a child a of x: the cut is min(x, y); a (lower than both, not on the cycle) stays under x
+  const three = placeSubAgents([e("a", "x"), e("x", "y"), e("y", "x")], []);
+  assert.deepEqual(
+    three.orphans.map((o) => o.address),
+    ["x"],
+  );
+  assert.deepEqual(
+    three.nested
+      .get("x")
+      .map((o) => o.address)
+      .sort(),
+    ["a", "y"],
+  );
+  const self = placeSubAgents([e("s", "s")], []);
+  assert.deepEqual(
+    self.orphans.map((o) => o.address),
+    ["s"],
+  );
+  assert.equal(self.nested.size, 0);
+  const { lines } = subWorld({ raw: [subRec("a", "b", { cwd: "/g" }), subRec("b", "a", { cwd: "/g" })] });
+  for (const a of ["a", "b"]) assert.equal(lines.filter((l) => l.target?.address === a).length, 1, `${a} drawn once`);
+  assert.deepEqual(placeSubAgents(undefined, undefined), { nested: new Map(), orphans: [] });
+});
+
+test("placeSubAgents: nested under a shown starter or another sub-agent; no shown starter: an orphan (TC9.4, TC9.5)", () => {
+  const e = (address, parent) => ({ address, parent, isSub: true });
+  const p = placeSubAgents([e("h1", "t6"), e("h3", "h1"), e("o", "t99"), e("q", "o")], new Set(["t6"]));
+  assert.deepEqual(
+    p.nested.get("t6").map((o) => o.address),
+    ["h1"],
+  );
+  assert.deepEqual(
+    p.nested.get("h1").map((o) => o.address),
+    ["h3"],
+  );
+  assert.deepEqual(
+    p.nested.get("o").map((o) => o.address),
+    ["q"],
+  );
+  assert.deepEqual(
+    p.orphans.map((o) => o.address),
+    ["o"],
+  );
+});
+
+test("buildTree (TC9.1, TC9.9): the helpers line first under the agent, then its sub-agents by urgency; no pane, no order", () => {
+  const { lines, order } = subWorld(W1());
+  assert.deepEqual(shape(lines), [
+    ["heading", 0, "f", "dir:|/f"],
+    ["agent", 1, "t6", "t6"],
+    ["helpers", 2, "2 helpers", "helpers:t6"],
+    ["agent", 2, "h2", "h2"],
+    ["agent", 2, "h1", "h1"],
+  ]);
+  assert.deepEqual(helpersOf(lines, "t6"), {
+    key: "helpers:t6",
+    kind: "helpers",
+    parts: ["2 helpers"],
+    count: 2,
+    depth: 2,
+    mark: "none",
+    folded: false,
+    starter: "t6",
+    target: null,
+  });
+  assert.deepEqual(lines[3], {
+    key: "agent:h2",
+    kind: "agent",
+    parts: ["h2"],
+    depth: 2,
+    mark: markOf("blocked"),
+    isSub: true,
+    target: { address: "h2", hasPane: false },
+  });
+  assert.deepEqual(order, ["t6"]);
+  const w = W1();
+  const both = subWorld({ ...w, raw: [...w.raw, subRec("o", "t99", { cwd: "/g" })] });
+  assert.deepEqual(both.order, ["t6"], "TC9.9: no h1, h2 or orphan o");
+  noHidden(both.lines);
+});
+
+test("buildTree (TC9.2): a sub-agent's own sub-agents nest again, one level deeper, with their own helpers line", () => {
+  const w = W1();
+  const { lines } = subWorld({ ...w, raw: [...w.raw, subRec("h3", "h1")] });
+  assert.deepEqual(shape(lines).slice(2), [
+    ["helpers", 2, "2 helpers", "helpers:t6"],
+    ["agent", 2, "h2", "h2"],
+    ["agent", 2, "h1", "h1"],
+    ["helpers", 3, "1 helper", "helpers:h1"],
+    ["agent", 3, "h3", "h3"],
+  ]);
+});
+
+test("buildTree (TC9.3, TC9.17): a CAO agent's sub-agent nests in its CAO block; a CAO term with a parent is only CAO", () => {
+  const { lines } = subWorld({ raw: [sup("w1"), subRec("cao-local/t9", "cao-local/w1", { name: "t9" })] });
+  assert.deepEqual(shape(lines), [
+    ["heading", 0, "cao-A", "cao:cao-A"],
+    ["agent", 1, "w1", "cao-local/w1"],
+    ["helpers", 2, "1 helper", "helpers:cao-local/w1"],
+    ["agent", 2, "t9", "cao-local/t9"],
+  ]);
+  const cao = subWorld({ agents: [named("t6")], raw: [terminal("t6", { cwd: "/f" }), { ...sup("x"), parent: "t6" }] });
+  assert.equal(helpersOf(cao.lines, "t6"), undefined);
+  assert.deepEqual(shape(cao.lines), [
+    ["heading", 0, "f", "dir:|/f"],
+    ["agent", 1, "t6", "t6"],
+    ["heading", 0, "cao-A", "cao:cao-A"],
+    ["agent", 1, "x", "cao-local/x"],
+  ]);
+});
+
+test("buildTree (TC9.30, Q101 A): under a CAO agent with workers, the helpers line and sub-agents come first, then the workers", () => {
+  const raw = [sup("s1"), wrk("w2", "s1"), subRec("cao-local/t9", "cao-local/s1", { name: "t9" })];
+  assert.deepEqual(shape(subWorld({ raw }).lines), [
+    ["heading", 0, "cao-A", "cao:cao-A"],
+    ["agent", 1, "s1", "cao-local/s1"],
+    ["helpers", 2, "1 helper", "helpers:cao-local/s1"],
+    ["agent", 2, "t9", "cao-local/t9"],
+    ["agent", 2, "w2", "cao-local/w2"],
+  ]);
+});
+
+test("buildTree (TC9.4, TC9.5, TC9.7): an orphan is an agent of its own folder, its sub-agents under it; no No agents line", () => {
+  const four = subWorld({ raw: [subRec("o", "t99", { cwd: "/g" })] });
+  assert.deepEqual(shape(four.lines), [
+    ["heading", 0, "g", "dir:|/g"],
+    ["agent", 1, "o", "o"],
+  ]);
+  const five = subWorld({ raw: [terminal("t5", { cwd: "/x", status: null }), subRec("o", "t5", { cwd: "/g" })] });
+  assert.deepEqual(shape(five.lines), shape(four.lines), "a starter with no status is not shown");
+  const seven = subWorld({ raw: [subRec("o", "t99", { cwd: "/g" }), subRec("p", "o")] });
+  assert.deepEqual(shape(seven.lines), [
+    ["heading", 0, "g", "dir:|/g"],
+    ["agent", 1, "o", "o"],
+    ["helpers", 2, "1 helper", "helpers:o"],
+    ["agent", 2, "p", "p"],
+  ]);
+});
+
+test("buildTree (TC9.6): an orphan in a checkout goes under its repository and worktree; only orphans get a lookup", () => {
+  const raw = [subRec("o", "t99", { cwd: "/r-feat" }), terminal("t6", { cwd: "/w" }), subRec("n", "t6", { cwd: "/n" })];
+  const repos = new Map([["|/r-feat", facts("/r/.git", "/r-feat", "feat-x")]]);
+  const { lines, placement, normal } = subWorld({ agents: [named("t6")], raw, repos });
+  assert.deepEqual(shape(lines).slice(0, 3), [
+    ["heading", 0, "r", "repo:/r/.git"],
+    ["heading", 1, "feat-x", "wt:/r-feat"],
+    ["agent", 2, "o", "o"],
+  ]);
+  assert.deepEqual(dueLookups(placement.orphans, new Map(), 0), ["|/r-feat"]);
+  assert.deepEqual(dueLookups([...normal, ...placement.orphans], new Map(), 0), ["|/w", "|/r-feat"], "nested n's /n: none");
+});
+
+test("buildTree (TC9.20, TC9.21, TC9.32): same state and name by address; a remote orphan is plain; a remote starter nests", () => {
+  const twenty = subWorld({
+    agents: [named("t6")],
+    raw: [terminal("t6", { cwd: "/f" }), subRec("t3", "t6", { name: "h" }), subRec("t20", "t6", { name: "h" })],
+  });
+  assert.deepEqual(
+    twenty.lines.filter((l) => l.isSub).map((l) => l.target.address),
+    ["t20", "t3"],
+  );
+  assert.deepEqual(shape(subWorld({ raw: [subRec("m2/t4", "m2/t1", { cwd: "/srv" })] }).lines), [["agent", 0, "m2/t4", "m2/t4"]]);
+  const remote = subWorld({ agents: [named("m2/t4", "app")], raw: [terminal("m2/t4"), subRec("m2/t8", "m2/t4", { name: "t8" })] });
+  assert.deepEqual(shape(remote.lines), [
+    ["agent", 0, "app", "m2/t4"],
+    ["helpers", 1, "1 helper", "helpers:m2/t4"],
+    ["agent", 1, "t8", "m2/t8"],
+  ]);
+});
+
+test("clickAction (TC9.10, TC9.15, TC9.22): a sub-agent with no pane peeks; the helpers line toggles in both states", () => {
+  const { lines } = subWorld(W1());
+  assert.deepEqual(clickAction(lines.find((l) => l.target?.address === "h1")), { command: "terminal.peek", args: { terminal: "h1" } });
+  assert.deepEqual(clickAction(helpersOf(lines, "t6")), { command: null, helpers: "t6", folded: true });
+  const folded = subWorld({ ...W1(), options: { helpers: "folded" } }).lines;
+  assert.deepEqual(clickAction(helpersOf(folded, "t6")), { command: null, helpers: "t6", folded: false });
+  assert.equal(clickAction({ kind: "helpers", starter: "", target: null }).kind, "error");
+});
+
+test("buildTree (TC9.11, TC9.13, TC9.14): folded shows the helpers line, then only blocked sub-agents; N counts the hidden", () => {
+  const w = W1();
+  const eleven = subWorld({ ...w, raw: [...w.raw, subRec("h3", "t6", { status: "working" })], options: { helpers: "folded" } });
+  assert.deepEqual(shape(eleven.lines).slice(1), [
+    ["agent", 1, "t6", "t6"],
+    ["helpers", 2, "2 helpers", "helpers:t6"],
+    ["agent", 2, "h2", "h2"],
+  ]);
+  assert.equal(helpersOf(eleven.lines, "t6").count, 2);
+  assert.equal(helpersOf(eleven.lines, "t6").folded, true);
+  noHidden(eleven.lines);
+  const one = subWorld({ agents: [named("t6")], raw: [terminal("t6", { cwd: "/f" }), subRec("h1", "t6")], options: { helpers: "folded" } });
+  assert.deepEqual(helpersOf(one.lines, "t6").parts, ["1 helper"]);
+  const blocked = subWorld({
+    agents: [named("t6")],
+    raw: [terminal("t6", { cwd: "/f" }), subRec("h1", "t6", { status: "blocked" }), subRec("h2", "t6", { status: "blocked" })],
+    options: { helpers: "folded" },
+  });
+  assert.deepEqual(shape(blocked.lines).slice(2), [
+    ["helpers", 2, "0 helpers", "helpers:t6"],
+    ["agent", 2, "h1", "h1"],
+    ["agent", 2, "h2", "h2"],
+  ]);
+  assert.equal(helpersOf(blocked.lines, "t6").folded, true);
+});
+
+test("buildTree (TC9.12): the own fold wins over the option; an unknown option or none is show", () => {
+  const foldedOf = (more) => helpersOf(subWorld({ ...W1(), ...more }).lines, "t6").folded;
+  assert.equal(foldedOf({ options: { helpers: "show" }, helperFolds: { t6: true } }), true);
+  assert.equal(foldedOf({ options: { helpers: "folded" }, helperFolds: { t6: false } }), false);
+  assert.equal(foldedOf({ options: { helpers: "zzz" } }), false);
+  assert.equal(foldedOf({}), false);
+  assert.equal(foldedOf({ options: { helpers: "folded" }, helperFolds: { t6: "yes" } }), true, "a non-boolean own fold is none");
+});
+
+test("buildTree: a starter address like __proto__ or constructor never reads a prototype value", () => {
+  const world = (a, helperFolds) => ({
+    agents: [named(a, "s")],
+    raw: [terminal(a, { cwd: "/f" }), subRec("h1", a)],
+    helperFolds,
+  });
+  assert.equal(helpersOf(subWorld(world("constructor", {})).lines, "constructor").folded, false);
+  assert.equal(helpersOf(subWorld(world("__proto__", readHelperFolds('{"__proto__": true}'))).lines, "__proto__").folded, true);
+  assert.equal(helpersOf(subWorld(world("toString", undefined)).lines, "toString").folded, false);
+});
+
+test("readHelperFolds, toggleHelpers, capHelpers (TC9.15): own boolean values only; a toggle moves the key last; 500 kept", () => {
+  assert.deepEqual(readHelperFolds("x"), {});
+  assert.deepEqual(readHelperFolds("[]"), {});
+  assert.deepEqual(readHelperFolds("null"), {});
+  assert.deepEqual(readHelperFolds(null), {});
+  assert.deepEqual(readHelperFolds('{"a":true,"b":1,"c":false}'), { a: true, c: false });
+  const proto = readHelperFolds('{"__proto__":true}');
+  assert.equal(Object.hasOwn(proto, "__proto__"), true);
+  assert.equal(Object.getPrototypeOf(proto), Object.prototype, "never the prototype");
+  const before = { t6: true, t7: true };
+  assert.deepEqual(toggleHelpers({}, "t6", false), { t6: false });
+  assert.deepEqual(Object.keys(toggleHelpers(before, "t6", false)), ["t7", "t6"]);
+  assert.deepEqual(before, { t6: true, t7: true }, "the object given is left alone");
+  assert.deepEqual(toggleHelpers("bad", "t1", true), { t1: true });
+  const many = Object.fromEntries(Array.from({ length: 501 }, (_, i) => [`t${i}`, i % 2 === 0]));
+  const capped = capHelpers(many);
+  assert.equal(Object.keys(capped).length, 500);
+  assert.equal(Object.keys(capped)[0], "t1");
+  assert.deepEqual(capHelpers({ a: true }, 5), { a: true });
+  assert.deepEqual(capHelpers(null), {});
+});
+
+test("buildTree (TC9.16): a folded heading hides the starter, its helpers line and its sub-agents, blocked ones too", () => {
+  const { lines, order } = subWorld({ ...W1(), folds: { "dir:|/f": true } });
+  assert.deepEqual(shape(lines), [["heading", 0, "f", "dir:|/f"]]);
+  assert.deepEqual(order, ["t6"]);
+});
+
+test("buildTree (TC9.22, TC9.23): the helpers line stays first under the agent shown and folded", () => {
+  for (const helperFolds of [undefined, { t6: true }]) {
+    const { lines } = subWorld({ ...W1(), helperFolds });
+    const at = lines.findIndex((l) => l.target?.address === "t6");
+    assert.equal(lines[at + 1].key, "helpers:t6");
+    assert.equal(lines[at + 1].folded, helperFolds !== undefined);
+    assert.equal(lines[at + 2].target.address, "h2");
+  }
+});
+
+// TC9.24: t6 and t7 in /f; kept k (pane, parent t6, idle); h1 (parent t6, blocked)
+const W24 = (over = {}) => ({
+  agents: [named("t6"), named("t7"), named("k", "k", { status: over.k ?? "idle" })],
+  raw: [
+    terminal("t6", { cwd: "/f" }),
+    terminal("t7", { cwd: "/f" }),
+    subRec("k", "t6", { status: over.k ?? "idle" }),
+    subRec("h1", "t6", over.h1),
+  ],
+});
+
+test("buildTree (TC9.24, TC9.25, Q99 A): a kept sub-agent is nested once, focuses, and keeps its tree place in order, folded too", () => {
+  const shown = subWorld({ ...W24({ h1: { status: "blocked" } }) });
+  assert.deepEqual(shape(shown.lines), [
+    ["heading", 0, "f", "dir:|/f"],
+    ["agent", 1, "t6", "t6"],
+    ["helpers", 2, "2 helpers", "helpers:t6"],
+    ["agent", 2, "h1", "h1"],
+    ["agent", 2, "k", "k"],
+    ["agent", 1, "t7", "t7"],
+  ]);
+  assert.deepEqual(clickAction(shown.lines.find((l) => l.target?.address === "k")), { command: "agent.focus", args: { terminal: "k" } });
+  assert.deepEqual(shown.order, ["t6", "k", "t7"]);
+  const folded = subWorld({ ...W24({ h1: { status: "blocked" } }), options: { helpers: "folded" } });
+  assert.equal(
+    folded.lines.some((l) => l.target?.address === "k"),
+    false,
+  );
+  assert.equal(helpersOf(folded.lines, "t6").count, 1);
+  assert.deepEqual(folded.order, ["t6", "k", "t7"]);
+  noHidden(folded.lines);
+});
+
+test("buildTree (TC9.26, TC9.31): a kept orphan sits under its folder and focuses; a kept blocked sub-agent shows while folded", () => {
+  const orphan = subWorld({ agents: [named("k")], raw: [subRec("k", "t99", { cwd: "/g" })] });
+  assert.deepEqual(shape(orphan.lines), [
+    ["heading", 0, "g", "dir:|/g"],
+    ["agent", 1, "k", "k"],
+  ]);
+  assert.equal(clickAction(orphan.lines[1]).command, "agent.focus");
+  assert.deepEqual(orphan.order, ["k"]);
+  const w = W24({ k: "blocked" });
+  const kept = subWorld({ agents: w.agents.filter((a) => a.address !== "t7"), raw: w.raw, options: { helpers: "folded" } });
+  assert.deepEqual(shape(kept.lines).slice(1, 4), [
+    ["agent", 1, "t6", "t6"],
+    ["helpers", 2, "1 helper", "helpers:t6"],
+    ["agent", 2, "k", "k"],
+  ]);
+  assert.deepEqual(kept.order, ["t6", "k"]);
+});
+
+// TC9.27: a started b (idle) and e (idle); b started c (blocked) and d (idle)
+const W27 = (more = {}) => ({
+  agents: [named("a")],
+  raw: [terminal("a", { cwd: "/f" }), subRec("b", "a"), subRec("c", "b", { status: "blocked" }), subRec("d", "b"), subRec("e", "a")],
+  options: { helpers: "folded" },
+  ...more,
+});
+
+test("buildTree (TC9.27, TC9.28, TC9.29, Q100 A): a deeper blocked one shows with those between, not counted; own folds per starter", () => {
+  const { lines } = subWorld(W27());
+  assert.deepEqual(shape(lines).slice(1), [
+    ["agent", 1, "a", "a"],
+    ["helpers", 2, "1 helper", "helpers:a"],
+    ["agent", 2, "b", "b"],
+    ["helpers", 3, "1 helper", "helpers:b"],
+    ["agent", 3, "c", "c"],
+  ]);
+  assert.equal(helpersOf(lines, "b").folded, true);
+  const own = subWorld(W27({ helperFolds: { a: true, b: false } })).lines;
+  assert.deepEqual(shape(own).slice(1), [
+    ["agent", 1, "a", "a"],
+    ["helpers", 2, "1 helper", "helpers:a"],
+    ["agent", 2, "b", "b"],
+    ["helpers", 3, "2 helpers", "helpers:b"],
+    ["agent", 3, "c", "c"],
+    ["agent", 3, "d", "d"],
+  ]);
+  const quiet = subWorld({
+    agents: [named("a")],
+    raw: [terminal("a", { cwd: "/f" }), subRec("b", "a"), subRec("c", "b")],
+    options: { helpers: "folded" },
+  });
+  assert.deepEqual(shape(quiet.lines).slice(1), [
+    ["agent", 1, "a", "a"],
+    ["helpers", 2, "1 helper", "helpers:a"],
+  ]);
+});
+
+test("buildTree: the placement given is used as is; an address listed twice is drawn once (R9.9)", () => {
+  const h = {
+    address: "h1",
+    machine: null,
+    terminalId: "h1",
+    folder: "/g",
+    termName: "h1",
+    state: "idle",
+    parent: "t6",
+    hasPane: false,
+    isSub: true,
+  };
+  const entries = toAgentEntries([named("t6")], [terminal("t6", { cwd: "/f" })]);
+  const asOrphan = buildTree({ agents: entries, subAgents: { nested: new Map(), orphans: [h] } });
+  assert.deepEqual(shape(asOrphan.lines), [
+    ["heading", 0, "/", "dir:|/"],
+    ["heading", 1, "f", "dir:|/f"],
+    ["agent", 2, "t6", "t6"],
+    ["heading", 1, "g", "dir:|/g"],
+    ["agent", 2, "h1", "h1"],
+  ]);
+  const twice = buildTree({ agents: entries, subAgents: { nested: new Map([["t6", [h, h]]]), orphans: [] } });
+  assert.equal(twice.lines.filter((l) => l.target?.address === "h1").length, 1);
+  assert.deepEqual(buildTree({ agents: entries, subAgents: "bad" }).lines.length, 2, "a bad placement is no sub-agents");
 });

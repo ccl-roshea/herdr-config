@@ -16,10 +16,11 @@ import {
   runCases,
   sessionsProblems,
   statusProblems,
+  subAgentProblems,
   treeProblems,
   treeRowPoint,
 } from "../smoke/cases.mjs";
-import { normalStandInArgs, standInArgs } from "../smoke/home.mjs";
+import { normalStandInArgs, quietArgs, standInArgs, subAgentArgs } from "../smoke/home.mjs";
 import { makeRoot, newRun } from "../smoke/iso.mjs";
 
 const made = [];
@@ -60,11 +61,62 @@ test("readShared reads the scratch shared.json and tolerates a missing or half-w
   assert.deepEqual(readShared(root), { layout: "cao" });
 });
 
-test("the cases run C1, C2, C5 to C9 on cao with the server up, then T1 to T5 (tree, server still up), then C3 (down), then C4", () => {
+test("the cases run C1, C2, C5 to C9 on cao with the server up, then T1 to T6 (tree, server still up), then C3 (down), then C4", () => {
   assert.deepEqual(
     CASES.map((c) => c.id),
-    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "T4", "T5", "C3", "C4"],
+    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "T4", "T5", "T6", "C3", "C4"],
   );
+});
+
+// U9 (T6): s6 (t40) in folder a6 with sub-agents h6b (t41, blocked) and h6a (t42, idle); orphan o6 (t44) under a6.
+const T6_WANT = { starter: "t40", blocked: "t41", idle: "t42", orphan: "t44", dir: "/x/folders/a6" };
+const sub = (name, depth, address) => ({ ...ag(address, depth), parts: [name], isSub: true, target: { address, hasPane: false } });
+const helpersRow = (text, folded) => ({
+  key: "helpers:t40",
+  kind: "helpers",
+  parts: [text],
+  depth: 4,
+  mark: "none",
+  folded,
+  starter: "t40",
+  target: null,
+});
+const t6Lines = (folded = false) => [
+  { ...hd("a6", 2), key: "dir:|/x/folders/a6" },
+  { ...ag("t40", 3), parts: ["s6"] },
+  helpersRow(folded ? "1 helper" : "2 helpers", folded),
+  sub("h6b", 4, "t41"),
+  ...(folded ? [] : [sub("h6a", 4, "t42")]),
+  sub("o6", 3, "t44"),
+  { ...hd("keys", 2), key: "dir:|/x/folders/keys" },
+];
+
+test("T6's check: helpers line right under s6, then h6b and h6a (shown) or h6b only (folded); o6 under a6; order", () => {
+  assert.deepEqual(subAgentProblems(t6Lines(), ["t40"], { ...T6_WANT, folded: false }), []);
+  assert.deepEqual(subAgentProblems(t6Lines(true), ["t40"], { ...T6_WANT, folded: true }), []);
+});
+
+test("T6's check: each wrong tree fails, naming what is wrong", () => {
+  const set = (lines, i, over) => lines.map((l, k) => (k === i ? { ...l, ...over } : l));
+  const shown = { ...T6_WANT, folded: false };
+  const cases = [
+    [t6Lines().slice(2), ["t40"], shown, /no agent line for s6 \(t40\)/],
+    [set(t6Lines(), 2, { key: "helpers:t9" }), ["t40"], shown, /right under s6 is not helpers:t40 at depth 4/],
+    [set(t6Lines(), 2, { parts: ["1 helper"] }), ["t40"], shown, /reads 1 helper, wanted 2 helpers/],
+    [set(t6Lines(), 2, { folded: true }), ["t40"], shown, /helpers:t40 is folded, wanted shown/],
+    [set(t6Lines(true), 2, { folded: false }), ["t40"], { ...shown, folded: true }, /is shown, wanted folded/],
+    [set(t6Lines(), 3, { parts: ["Claude Code"] }), ["t40"], shown, /h6b \(t41\) is not line 2 under s6/],
+    [set(t6Lines(), 4, { depth: 5 }), ["t40"], shown, /h6a \(t42\) is not line 3 under s6 at depth 4/],
+    [[...t6Lines(true), sub("h6a", 0, "t42")], ["t40"], { ...shown, folded: true }, /h6a still shows while folded/],
+    [t6Lines().filter((l) => l.target?.address !== "t44"), ["t40"], shown, /no line for o6 \(t44\)/],
+    [set(t6Lines(), 5, { depth: 4 }), ["t40"], shown, /o6 is not under dir:\|\/x\/folders\/a6/],
+    [set(t6Lines(), 5, { parts: ["t44"] }), ["t40"], shown, /o6 \(t44\) reads t44/],
+    [t6Lines(), [], shown, /tree-side.order has no s6/],
+    [t6Lines(), ["t40", "t42"], shown, /tree-side.order has h6a, which has no pane/],
+    [t6Lines(), "x", shown, /tree-side.order is not a list/],
+    [null, ["t40"], shown, /no agent line for s6/],
+  ];
+  for (const [lines, order, want, re] of cases) assert.match(subAgentProblems(lines, order, want).join("; "), re);
 });
 
 // U4 (NFR4.2): where a tree row is, from the fixed row heights (heading 22, agent 26) and the list's padding 6.
@@ -311,6 +363,55 @@ function world(opts = {}) {
   // U5 (T5): CAO stand-ins hc run started ({address, labels}) and the cao.* labels hc label gave a pane.
   const caoRun = [];
   const labelled = {};
+  // U9 (T6): terminals hc run started with no labels ({address, parent, name, state, cwd, killed}): sub-agents of s6,
+  // the quiet starter in a6 and its orphan o6. Their helpers fold: the own fold (a click) else settings.json's option.
+  const hcRun = [];
+  const a6 = () => path.join(run.root, "folders", "a6");
+  const s6 = () => started.find((a) => a.folder === a6());
+  const settingsHelpers = () => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(root, "app", "settings.json"), "utf8")).layouts.tree.helpers;
+    } catch {
+      return undefined;
+    }
+  };
+  const t6Folded = () => ui.helpersOwn ?? settingsHelpers() === "folded";
+  const subLine = (t, depth) => ({
+    key: `agent:${t.address}`,
+    kind: "agent",
+    depth,
+    parts: [t.name],
+    isSub: true,
+    target: { address: t.address, hasPane: false },
+  });
+  const t6Block = () => {
+    const s = s6();
+    if (!s) return [];
+    const live = hcRun.filter((t) => !t.killed);
+    const kids = live
+      .filter((t) => t.parent === s.address)
+      .sort((a, b) => (a.state === "blocked" ? 0 : 1) - (b.state === "blocked" ? 0 : 1));
+    const folded = t6Folded();
+    const showKids = folded ? kids.filter((k) => k.state === "blocked") : kids;
+    const n = folded ? kids.length - showKids.length : kids.length;
+    const quiet = live.filter((t) => t.parent === null && t.cwd === a6()).map((t) => t.address);
+    const helpers = {
+      key: `helpers:${s.address}`,
+      kind: "helpers",
+      depth: 4,
+      parts: [`${n} helper${n === 1 ? "" : "s"}`],
+      folded,
+      starter: s.address,
+      target: null,
+    };
+    return [
+      { key: `dir:|${a6()}`, kind: "heading", depth: 2, parts: ["a6"] },
+      { key: `agent:${s.address}`, kind: "agent", depth: 3, parts: ["s6"], target: { address: s.address, hasPane: true } },
+      ...(kids.length ? [helpers] : []),
+      ...showKids.map((k) => subLine(k, 4)),
+      ...live.filter((t) => quiet.includes(t.parent)).map((o) => subLine(o, 3)),
+    ];
+  };
   const caoLines = () => {
     const team = caoRun.filter((t) => t.labels["cao.session"] === "cao-t5");
     if (!team.length) return [];
@@ -368,12 +469,13 @@ function world(opts = {}) {
         ? [
             { kind: "heading", depth: 0, parts: [path.basename(root)] },
             { kind: "heading", depth: 1, parts: ["folders"] },
+            ...t6Block(),
             ...keys,
             ...(inNotes.length ? [{ kind: "heading", depth: 2, parts: ["notes"] }] : []),
             ...inNotes.flatMap((a) => [{ kind: "heading", depth: 3, parts: [path.basename(a.folder)] }, line(a, 4)]),
           ]
         : [];
-    const plain = shown.filter((a) => !inRepo.includes(a) && !inNotes.includes(a) && !inKeys.includes(a));
+    const plain = shown.filter((a) => !inRepo.includes(a) && !inNotes.includes(a) && !inKeys.includes(a) && a.folder !== a6());
     return [...grouped, ...folders, ...caoLines(), ...plain.map((a) => line(a, 0))];
   };
   const KEYS_KEY = () => `dir:|${path.join(run.root, "folders", "keys")}`;
@@ -395,7 +497,11 @@ function world(opts = {}) {
     fs.mkdirSync(path.join(root, "app/layouts"), { recursive: true });
     fs.writeFileSync(path.join(root, "app/layouts/tree.error"), "block agents: unknown mod");
   }
-  const overlays = () => [...(ui.welcome ? ["frame-welcome"] : []), ...(ui.form || ui.help ? ["cao-window-panel"] : [])];
+  const overlays = () => [
+    ...(ui.welcome ? ["frame-welcome"] : []),
+    ...(ui.form || ui.help ? ["cao-window-panel"] : []),
+    ...(ui.peek ? ["layout"] : []),
+  ];
   const leaseLive = () => ui.until > clock;
   const closeProperly = () => ((ui.form = null), (ui.help = false), (ui.until = 0));
   const open = (what) => {
@@ -413,6 +519,14 @@ function world(opts = {}) {
       const row = treeRowPoint(treeLines(), KEYS_KEY(), { top: AT.treeListTop, x: AT.treeRowX, maxY: AT.treeListBottom });
       if (row.kind === "point" && inBox(at, row.point[0] - 2, row.point[0] + 2, row.point[1] - 2, row.point[1] + 2))
         return void (opts.foldIgnored || (ui.keysFolded = !ui.keysFolded));
+      // T6: a click on s6's helpers line flips its own fold (opts.t6NoFold: nothing); one on h6a peeks
+      const hit = (key) => {
+        const p = treeRowPoint(treeLines(), key, { top: AT.treeListTop, x: AT.treeRowX, maxY: AT.treeListBottom });
+        return p.kind === "point" && inBox(at, p.point[0] - 2, p.point[0] + 2, p.point[1] - 2, p.point[1] + 2);
+      };
+      if (s6() && hit(`helpers:${s6().address}`)) return void (opts.t6NoFold || (ui.helpersOwn = !t6Folded()));
+      const h6a = hcRun.find((t) => t.name === "h6a");
+      if (h6a && hit(`agent:${h6a.address}`)) return void (opts.noPeek || (ui.peek = true));
     }
     if (inBox(at, 234, 254, 53, 73) && !ui.form && !ui.help) return open("form");
     if (inBox(at, 1571, 1591, 976, 996) && !ui.form && !ui.help) return open("help");
@@ -465,9 +579,30 @@ function world(opts = {}) {
       const address = `${spec.machine ? `${spec.machine}/` : ""}t${10 + started.length}`;
       started.push({ address, folder: spec.folder, state: spec.argv.at(-1), machine: spec.machine });
       out = { status: 0, stdout: JSON.stringify({ space: "s", tab: "b", terminal: started.at(-1).address }) };
-    } else if (cmd === "herdr-app" && args[0] === "do") {
+    } else if (cmd === "herdr-app" && args[0] === "do" && args[1] === "layout.switch") {
       ui.layout = args.at(-1);
       if (!opts.swapKeeps) Object.assign(ui, { form: null, help: false }); // a layout switch closes windows; the lease stays
+    } else if (cmd === "herdr-app" && args[1] === "terminal.kill") {
+      for (const t of hcRun.filter((x) => x.address === args.at(-1))) t.killed = true;
+    } else if (cmd === "herdr-app" && args[1] === "overlay.close") ui.peek = false;
+    // T6: hc run with no labels (a sub-agent or the quiet starter) prints its address; hc ls lists every terminal
+    const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
+    if (cmd === "hc" && args[0] === "run" && !args.includes("--label")) {
+      hcRun.push({
+        address: `t${50 + hcRun.length}`,
+        parent: flag("--parent"),
+        name: flag("--name"),
+        state: args.at(-1),
+        cwd: flag("--cwd"),
+      });
+      out = { status: 0, stdout: JSON.stringify({ address: hcRun.at(-1).address, parent: hcRun.at(-1).parent }) };
+    }
+    if (cmd === "hc" && args[0] === "ls") {
+      const parentOf = (a) => (opts.t6Parent && a.folder === a6() ? { parent: "t1" } : {});
+      out = {
+        status: 0,
+        stdout: JSON.stringify({ terminals: [...started.map((a) => ({ address: a.address, ...parentOf(a) })), ...hcRun] }),
+      };
     }
     if (cmd === "herdr-app" && args[0] === "status")
       out = { status: 0, stdout: JSON.stringify({ layout: ui.layout, overlays: overlays(), errors: [] }) };
@@ -475,9 +610,10 @@ function world(opts = {}) {
     if (cmd === "swaymsg") out = { status: 0, stdout: JSON.stringify(tree(opts.noWindow ? null : APP)) };
     if (cmd === "wtype") typeKeys(args);
     // a labelled stand-in terminal makes its CAO session appear in the Sessions list
-    if (cmd === "hc" && args[0] === "run") ui.colors[args[args.indexOf("--label") + 1].split("=")[1]] = "c";
+    const caoStandIn = cmd === "hc" && args[0] === "run" && args.includes("--label");
+    if (caoStandIn) ui.colors[args[args.indexOf("--label") + 1].split("=")[1]] = "c";
     const labels = (words) => Object.fromEntries(words.map((w) => w.split("=")));
-    if (cmd === "hc" && args[0] === "run")
+    if (caoStandIn)
       caoRun.push({ address: `cao-local/s${caoRun.length}`, labels: labels(args.filter((a, i) => args[i - 1] === "--label")) });
     if (cmd === "hc" && args[0] === "label") labelled[args[1]] = labels(args.slice(2));
     write();
@@ -506,7 +642,7 @@ function world(opts = {}) {
     now: () => clock,
     runGit: (args, o) => (gitCalls.push([args, o.cwd]), { status: 0 }),
   };
-  return { run, calls, moves, ui, fake, lines, options, gitCalls };
+  return { run, calls, moves, ui, fake, lines, options, gitCalls, hcRun, settingsHelpers };
 }
 
 const byId = (results) => Object.fromEntries(results.map((r) => [r.id, r]));
@@ -516,7 +652,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   const results = await runCases(w.run, w.options);
   assert.deepEqual(
     results.map((r) => [r.id, r.status, r.problems.join("; ")]),
-    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "T4", "T5", "C3", "C4"].map((id) => [id, "ok", ""]),
+    ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "T4", "T5", "T6", "C3", "C4"].map((id) => [id, "ok", ""]),
   );
   assert.deepEqual(w.moves[0], AT.welcomeClose);
   const firstDo = w.calls.findIndex((c) => c[1] === "do");
@@ -539,7 +675,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   for (const c of wtypes) assert.deepEqual(c.slice(1, 3), ["-s", "400"], c.join(" "));
   assert.deepEqual(
     w.calls.filter((c) => c[1] === "do" && c[2] === "layout.switch").map((c) => c.at(-1)),
-    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
+    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
   );
   // T1 started the two normal stand-ins before it showed tree, and screenshot tree before it switched back; T2 made
   // the scratch repository, then started one stand-in in its main checkout and one in its worktree; T3 made the
@@ -559,8 +695,31 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
       ["herdr-app", ...normalStandInArgs("k-blocked", "blocked", path.join(w.run.root, "folders", "keys"))],
       ["herdr-app", ...normalStandInArgs("w5", "working", path.join(repo, "r5-feat-x"), { machine: "cao-local" })],
       ["herdr-app", ...normalStandInArgs("n5", "idle", path.join(repo, "r5"))],
+      ["herdr-app", ...normalStandInArgs("s6", "idle", path.join(w.run.root, "folders", "a6"))],
     ],
   );
+  // T6 (U9): s6 (t20) checked for a parent first, then h6a and h6b as its sub-agents, a quiet starter in a6 and o6
+  // under it; helpers folded through settings.json and back to show at the end; every started terminal killed
+  const a6 = path.join(w.run.root, "folders", "a6");
+  const firstHc = w.calls.findIndex((c) => c[0] === "hc" && (c[1] === "ls" || c.includes("--parent") || c.includes("--cwd")));
+  assert.deepEqual(w.calls[firstHc], ["hc", "ls", "--json"]);
+  assert.deepEqual(
+    w.calls.filter((c) => c[0] === "hc" && c[1] === "run" && !c.includes("--label")),
+    [
+      ["hc", ...subAgentArgs("t20", "idle", { name: "h6a" })],
+      ["hc", ...subAgentArgs("t20", "blocked", { name: "h6b" })],
+      ["hc", ...quietArgs(a6)],
+      ["hc", ...subAgentArgs("t52", "idle", { name: "o6", folder: a6 })],
+    ],
+  );
+  assert.deepEqual(
+    w.calls.filter((c) => c[2] === "terminal.kill").map((c) => c.at(-1)),
+    ["t50", "t51", "t52", "t53"],
+  );
+  assert.equal(w.settingsHelpers(), "show");
+  assert.ok(w.calls.some((c) => c[2] === "overlay.close"));
+  assert.equal(w.ui.peek, false);
+  for (const f of ["T6-tree.png", "T6-folded.png"]) assert.ok(fs.existsSync(path.join(w.options.shotDir, f)), f);
   // T5: s5 and w6 as no-pane CAO stand-ins (w6: one working-to-done turn printing Claude Code's context text), then
   // w5's cao.* labels on its cao-local pane
   const caoLabels = (id, more) => ({ "cao.caller": "s5", "cao.profile": "developer", "cao.window": id, ...more });
@@ -586,9 +745,12 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   );
   assert.ok(fs.statSync(path.join(notes, "b")).isDirectory());
   // T4 clicked the keys heading twice at its computed row (fold, unfold) and left it open; screenshot while folded
-  const keysRow = w.moves.filter((m) => m[0] === AT.treeRowX);
-  assert.equal(keysRow.length, 2);
+  // (T6 then clicks h6a once and its helpers line twice, at the same x)
+  const treeClicks = w.moves.filter((m) => m[0] === AT.treeRowX);
+  assert.equal(treeClicks.length, 5);
+  const keysRow = treeClicks.slice(0, 2);
   assert.deepEqual(keysRow[0], keysRow[1]);
+  assert.deepEqual(treeClicks[3], treeClicks[4], "T6 clicks its helpers line twice at one place");
   assert.equal(w.ui.keysFolded, false);
   assert.ok(fs.existsSync(path.join(w.options.shotDir, "T4-folded.png")));
   assert.ok(fs.existsSync(path.join(w.options.shotDir, "T3-tree.png")));
@@ -677,7 +839,7 @@ test("a case whose state never comes is a FAIL with its reason after the poll ti
   assert.equal(c2.status, "fail");
   assert.match(c2.problems.join(), /cao-beta/);
   assert.ok(w.lines.includes("FAIL C2 CAO sessions appear"));
-  assert.equal(results.length, 14);
+  assert.equal(results.length, 15);
 });
 
 test("a tree that never groups the repository fails T2 with what is missing; C3 and C4 still run", async () => {
@@ -699,7 +861,7 @@ test("a tree that never groups the scratch folders fails T3 with what is missing
   assert.ok(w.lines.includes("FAIL T3 tree groups folders not in git"));
   assert.deepEqual(
     w.calls.filter((c) => c[1] === "do" && c[2] === "layout.switch").map((c) => c.at(-1)),
-    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
+    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
     "T3 switches back to cao after it fails",
   );
 });
@@ -734,7 +896,7 @@ test("a tree that keeps first-seen order fails T4 on the order, before any click
   const r = byId(await runCases(w.run, w.options));
   assert.equal(r.T4.status, "fail");
   assert.deepEqual(r.T4.problems, ["tree-side.lines has t17 after t16", "tree-side.order has t17 after t16"]);
-  assert.equal(w.moves.filter((m) => m[0] === AT.treeRowX).length, 0, "no fold click");
+  assert.equal(w.moves.filter((m) => m[0] === AT.treeRowX).length, 3, "no fold click in T4; only T6's three");
   assert.equal(r.C3.status, "ok");
   assert.equal(r.C4.status, "ok");
 });
@@ -747,7 +909,7 @@ test("a click that folds nothing fails T4 naming the point clicked, and T4 still
   assert.match(r.T4.problems.join("; "), new RegExp(`clicked \\(${AT.treeRowX}, \\d+\\)`));
   assert.deepEqual(
     w.calls.filter((c) => c[1] === "do" && c[2] === "layout.switch").map((c) => c.at(-1)),
-    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
+    ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
   );
   assert.equal(r.C4.status, "ok");
 });
@@ -777,7 +939,7 @@ test("T5: a context left that never shows, or workers out of urgency order, fail
     assert.match(r.T5.problems.join("; "), want);
     assert.deepEqual(
       w.calls.filter((c) => c[1] === "do" && c[2] === "layout.switch").map((c) => c.at(-1)),
-      ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
+      ["cao", "main", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "tree", "cao", "main"],
     );
     assert.equal(r.C3.status, "ok");
     assert.ok(w.lines.includes("FAIL T5 tree shows CAO teams"));
@@ -804,9 +966,57 @@ test("T5: a stand-in that cannot start fails T5 with its reason before tree is s
   assert.equal(
     w2.calls
       .filter((c) => c[1] === "do" && c[2] === "layout.switch")
-      .at(-2)
+      .at(-4)
       .at(-1),
     "cao",
-    "T5 switched back to cao after the throw",
+    "T5 switched back to cao after the throw (then T6 tree, cao, C4 main)",
   );
+});
+
+test("T6: helpers that never fold fail T6 naming the click; it still puts helpers back to show, kills its terminals, switches to cao", async () => {
+  const w = world({ t6NoFold: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.equal(r.T6.status, "fail");
+  assert.match(r.T6.problems.join("; "), /helpers:t20 is folded, wanted shown/);
+  assert.match(r.T6.problems.join("; "), new RegExp(`clicked helpers:t20 at \\(${AT.treeRowX}, \\d+\\)`));
+  assert.equal(w.settingsHelpers(), "show");
+  assert.deepEqual(
+    w.hcRun.map((t) => t.killed),
+    [true, true, true, true],
+  );
+  assert.deepEqual(
+    w.calls
+      .filter((c) => c[1] === "do" && c[2] === "layout.switch")
+      .map((c) => c.at(-1))
+      .slice(-3),
+    ["tree", "cao", "main"],
+  );
+  assert.equal(r.C3.status, "ok");
+  assert.ok(w.lines.includes("FAIL T6 tree nests sub-agents"));
+});
+
+test("T6: a space.new stand-in with a parent (P7) fails T6 before any sub-agent starts; a stand-in that cannot start fails it", async () => {
+  const w = world({ t6Parent: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.T6.problems, ["s6 (t20) has parent t1: a space.new stand-in would be a sub-agent (P7)"]);
+  assert.equal(w.hcRun.length, 0);
+  const w2 = world();
+  const inner = w2.options.runIsoFn;
+  w2.options.runIsoFn = (run, cmd, args) => (args.includes("h6b") ? { status: 1, stderr: "no core" } : inner(run, cmd, args));
+  const r2 = byId(await runCases(w2.run, w2.options));
+  assert.match(r2.T6.problems.join("; "), /hc run.*no core/);
+  assert.deepEqual(
+    w2.hcRun.map((t) => t.killed),
+    [true],
+    "h6a, started before the failure, is killed",
+  );
+  assert.equal(w2.settingsHelpers(), "show");
+  assert.equal(r2.C4.status, "ok");
+});
+
+test("T6: a click on h6a that opens no peek fails T6 with the overlays it saw", async () => {
+  const w = world({ noPeek: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T6.problems.join("; "), /no peek after a click on h6a \(overlays \[\]\)/);
+  assert.equal(w.settingsHelpers(), "show", "finally sets it on every outcome");
 });

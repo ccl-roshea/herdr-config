@@ -11,11 +11,15 @@ import {
   makeScratchRepo,
   normalStandInArgs,
   prepareHome,
+  quietArgs,
   scratchLayout,
+  setLayoutOption,
   setupCao,
   standInArgs,
   startCaoPane,
   startNormalAgents,
+  startTerminal,
+  subAgentArgs,
   writeSwayConfig,
 } from "../smoke/home.mjs";
 import { isoEnv, makeRoot, newRun } from "../smoke/iso.mjs";
@@ -296,6 +300,103 @@ test("setupCao adds the machine, then one stand-in per fixture terminal, and sto
 
   const failing = (r, cmd, args) => (args[1] === "add" ? { status: 1, stdout: "", stderr: "cannot reach cao" } : { status: 0 });
   assert.throws(() => setupCao(run, fx.sessions, { runIsoFn: failing }), /machine add.*cannot reach cao/);
+});
+
+// U9 (T6, probes P1, P3)
+test("subAgentArgs: hc run --bg --parent <starter>, then --name and --cwd when given, the state a positional argument", () => {
+  const args = subAgentArgs("t1", "blocked", { name: "h6b", folder: "/tmp/hs-x/folders/a6" });
+  assert.deepEqual(args.slice(0, 8), ["run", "--bg", "--parent", "t1", "--name", "h6b", "--cwd", "/tmp/hs-x/folders/a6"]);
+  assert.deepEqual(args.slice(8, 11), ["--", "sh", "-c"]);
+  assert.deepEqual(args.slice(-2), ["stand-in", "blocked"]);
+  assert.match(args[11], /^printf '\\033\]7501;state=%s:app=stand-in\\007' "\$1"; exec sleep 3600$/);
+  assert.deepEqual(subAgentArgs("m2/t4", "idle").slice(0, 5), ["run", "--bg", "--parent", "m2/t4", "--"]);
+  assert.deepEqual(JSON.parse(normalStandInArgs("x", "idle")[2]).argv[2], args[11], "the same report program as the normal stand-ins");
+});
+
+test("subAgentArgs: a bad starter address, name, state or folder is refused before any hc call", () => {
+  for (const parent of ["", "-x", "t1 t2", "t1;rm", undefined, "a/b/c"]) assert.throws(() => subAgentArgs(parent, "idle"), /starter/);
+  for (const name of ["H6", "a b", "-x", "x".repeat(33)]) assert.throws(() => subAgentArgs("t1", "idle", { name }), /name/);
+  assert.throws(() => subAgentArgs("t1", "busy"), /state/);
+  assert.throws(() => subAgentArgs("t1", "idle", { folder: "rel/dir" }), /folder/);
+});
+
+test("quietArgs: a plain sh terminal with no parent and no status report, in the folder (P3's starter for o6)", () => {
+  assert.deepEqual(quietArgs("/tmp/hs-x/folders/a6"), [
+    "run",
+    "--bg",
+    "--no-parent",
+    "--cwd",
+    "/tmp/hs-x/folders/a6",
+    "--",
+    "sh",
+    "-c",
+    "sleep 3600",
+  ]);
+  assert.throws(() => quietArgs("a6"), /folder/);
+});
+
+test("startTerminal: runs hc with the args and returns the address hc run prints; a failure or no address stops it", () => {
+  const run = { ...newRun(scratch()), gatePassed: true };
+  const calls = [];
+  const ok = (r, cmd, args) => (calls.push([cmd, ...args]), { status: 0, stdout: JSON.stringify({ address: "t4", parent: "t1" }) });
+  assert.equal(startTerminal(run, ["run", "--bg"], { runIsoFn: ok }), "t4");
+  assert.deepEqual(calls, [["hc", "run", "--bg"]]);
+  assert.throws(() => startTerminal(run, ["run"], { runIsoFn: () => ({ status: 1, stderr: "no core" }) }), /hc run.*no core/);
+  assert.throws(() => startTerminal(run, ["run"], { runIsoFn: () => ({ status: 0, stdout: "x" }) }), /printed no address/);
+});
+
+test("setLayoutOption: sets layouts.<layout>.<key> in the scratch settings.json, keeping every other key, by temp file and rename", () => {
+  const root = scratch();
+  const file = path.join(root, "app", "settings.json");
+  assert.deepEqual(setLayoutOption(root, "tree", "helpers", "folded"), { kind: "set", file });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { layouts: { tree: { helpers: "folded" } } });
+  fs.writeFileSync(file, JSON.stringify({ zoom: 1, layouts: { main: { helpers: "show" }, tree: { pane_gaps: "off" } } }));
+  assert.equal(setLayoutOption(root, "tree", "helpers", "show").kind, "set");
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), {
+    zoom: 1,
+    layouts: { main: { helpers: "show" }, tree: { pane_gaps: "off", helpers: "show" } },
+  });
+  assert.deepEqual(
+    fs.readdirSync(path.join(root, "app")).filter((f) => f.startsWith("settings")),
+    ["settings.json"],
+    "no temp file left",
+  );
+});
+
+test("setLayoutOption: refuses a root not under /tmp/hs-, a symlink, a bad name, a prototype name or bad JSON, writing nothing", () => {
+  const root = scratch();
+  const file = path.join(root, "app", "settings.json");
+  for (const bad of ["/tmp/x", "/tmp/hs-x/../y", "/home/x/hs-a", undefined])
+    assert.match(setLayoutOption(bad, "tree", "helpers", "folded").reason, /scratch root/);
+  for (const [layout, key, value] of [
+    ["Tree", "helpers", "folded"],
+    ["tree", "__proto__", "folded"],
+    ["tree", "constructor", "folded"],
+    ["tree", "helpers", "toString"],
+    ["tree", "helpers", 1],
+    ["../x", "helpers", "folded"],
+  ])
+    assert.match(setLayoutOption(root, layout, key, value).reason, /name/);
+  assert.equal(fs.existsSync(file), false);
+  fs.writeFileSync(file, "{bad");
+  assert.match(setLayoutOption(root, "tree", "helpers", "folded").reason, /settings\.json/);
+  assert.equal(fs.readFileSync(file, "utf8"), "{bad", "bad JSON left as it was");
+  fs.writeFileSync(file, "[]");
+  assert.match(setLayoutOption(root, "tree", "helpers", "folded").reason, /settings\.json/);
+  fs.rmSync(file);
+  const other = scratch();
+  fs.symlinkSync(path.join(other, "app", "x.json"), file);
+  assert.match(setLayoutOption(root, "tree", "helpers", "folded").reason, /symlink/);
+  assert.equal(fs.existsSync(path.join(other, "app", "x.json")), false);
+  const linked = scratch();
+  fs.rmSync(path.join(linked, "app"), { recursive: true });
+  fs.symlinkSync(path.join(other, "app"), path.join(linked, "app"));
+  assert.match(setLayoutOption(linked, "tree", "helpers", "folded").reason, /symlink/);
+  const linkRoot = `/tmp/hs-link-${process.pid}`;
+  fs.symlinkSync(other, linkRoot);
+  made.push(linkRoot);
+  assert.match(setLayoutOption(linkRoot, "tree", "helpers", "folded").reason, /symlink/);
+  assert.match(setLayoutOption("/tmp/hs-none-x", "tree", "helpers", "folded").reason, /hs-none-x/);
 });
 
 test("the sway config the run writes is headless-only: no Xwayland, one 1600x1000 output, no borders, no focus by pointer", () => {

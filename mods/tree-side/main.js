@@ -22,25 +22,45 @@
 // below; a Herdr agent at a CAO agent's address is drawn only as that CAO agent and gets no git lookup. A CAO line
 // shows the context left (`37%`) after its mark, read with `hc read <address>` once per finished turn, at most 4 at
 // once, in cx.spawn, never while checking(); render never awaits one, and a failed read keeps the last value.
+// U9: sub-agents (terminals() records with a parent) nested under their starter, one level deeper, at any depth; one
+// with no shown starter is an orphan, placed under its folder like an agent (with a git lookup). Each starter gets a
+// helpers line first under it (`v N helpers` shown, `> N helpers` folded; blocked sub-agents always shown); a click on
+// it flips that starter's helpers, kept in localStorage "tree-side.helpers" ({address: boolean}, read in each render,
+// read again before a click writes, at most 500); the start state is the layout option helpers (layoutOptions(), read
+// in render). A sub-agent with no pane is peeked at and stays out of the agent order; a kept one (pane) focuses and
+// keeps its tree place in the order, also while folded.
 // It never runs fetch, writes a file, or writes a caowin.* key; hc only as ["read", address]. Props: machine and
 // caoPort (unused yet), hiddenRootProfiles and talkableProfiles (as cao.json, for classify).
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, run, theme, setShared, setAgentOrder, exec, hc, checking, window, home, props, shared } from "herdr";
+import {
+  agents, terminals, run, theme, setShared, setAgentOrder, exec, hc, checking, window, home, props, shared, layoutOptions,
+} from "herdr";
 import { shapeMark } from "./ui.js";
 import {
-  REFRESH_MS, buildTree, caoInput, capFolds, clickAction, contextLeft, dueLookups, dueReads, lookupRepo, lookupStep,
-  normalEntries, orderChanged, publishOrder, readFolds, readStep, refreshTick, repoKey, toAgentEntries, toggleFold,
+  REFRESH_MS, buildTree, caoInput, capFolds, capHelpers, clickAction, contextLeft, dueLookups, dueReads, lookupRepo,
+  lookupStep, normalEntries, orderChanged, placeSubAgents, publishOrder, readFolds, readHelperFolds, readStep, refreshTick,
+  repoKey, toAgentEntries, toSubAgentEntries, toggleFold, toggleHelpers,
 } from "./tree.js";
 
 const LINES_KEY = "tree-side.lines";
 const FOLDS_KEY = "tree-side.folds";
+const HELPERS_KEY = "tree-side.helpers";
 const GIT_TIMEOUT_MS = 5000;
 
 // A storage error reads as no folds; a failed write keeps the folds as they were (the click does nothing).
 function loadFolds() {
   try {
     return readFolds(localStorage.getItem(FOLDS_KEY));
+  } catch {
+    return {};
+  }
+}
+
+// U9: the same for helper folds.
+function loadHelperFolds() {
+  try {
+    return readHelperFolds(localStorage.getItem(HELPERS_KEY));
   } catch {
     return {};
   }
@@ -111,12 +131,24 @@ export default class TreeSide extends View {
     cx.notify();
   }
 
+  // U9: the same read-modify-write for one starter's helpers.
+  toggleHelper(starter, folded, cx) {
+    try {
+      localStorage.setItem(HELPERS_KEY, JSON.stringify(capHelpers(toggleHelpers(loadHelperFolds(), starter, folded))));
+    } catch {
+      return;
+    }
+    cx.notify();
+  }
+
+  // Headings and (U9) helpers lines: a marker, the label, a click that folds or unfolds.
   headingView(t, line) {
     return h_flex().id(`tree-${line.key}`).h(22).pr(8).pl(8 + line.depth * 14).gap(6).items_center().text_size(12).rounded(6)
       .text_color(t.muted).cursor_pointer().hover((st) => st.bg(t.hover))
       .on_click((_e, cx) => {
         const action = clickAction(line);
         if (action.fold) this.toggle(action.fold, cx);
+        else if (action.helpers) this.toggleHelper(action.helpers, action.folded, cx);
       })
       .child(div().flex_none().w(8).child(line.folded ? ">" : "v"))
       .child(div().flex_1().min_w(0).truncate().child(line.parts.join(" ")));
@@ -129,7 +161,7 @@ export default class TreeSide extends View {
   }
 
   lineView(t, line) {
-    if (line.kind === "heading") return this.headingView(t, line);
+    if (line.kind === "heading" || line.kind === "helpers") return this.headingView(t, line);
     if (line.kind === "empty") return this.emptyView(t, line);
     return h_flex().id(`tree-${line.key}`).h(26).pr(8).pl(8 + line.depth * 14).gap(6).items_center().text_size(12.5).rounded(6)
       .cursor_pointer().hover((st) => st.bg(t.hover))
@@ -147,10 +179,16 @@ export default class TreeSide extends View {
   render(cx) {
     const t = theme();
     const raw = terminals();
-    const entries = toAgentEntries(agents(), raw);
+    const agentList = agents();
+    const entries = toAgentEntries(agentList, raw);
     const terms = caoInput(raw, shared("caowin.cache"));
+    // U9: sub-agents placed once (W1), so the git lookups and the tree agree; a CAO term with a parent is only CAO
+    const subs = toSubAgentEntries(raw, agentList);
+    const subAddrs = new Set(subs.map((s) => s.address));
+    const normal = normalEntries(entries.filter((e) => !subAddrs.has(e.address)), terms);
+    const placement = placeSubAgents(normalEntries(subs, terms), [...normal, ...terms].map((e) => e.address));
     if (!checking()) {
-      this.lookups(normalEntries(entries, terms), cx);   // a CAO agent gets no git lookup (NFR7.4)
+      this.lookups([...normal, ...placement.orphans], cx);   // no lookup for a CAO agent or a nested sub-agent (NFR7.4)
       this.contextReads(terms, cx);
     }
     const h = home();
@@ -161,6 +199,7 @@ export default class TreeSide extends View {
     const tree = buildTree({
       agents: entries, caoTerms: terms, context, repos: this.repos, home: typeof h === "string" && h !== "" ? h : null, folds: loadFolds(),
       props: { hiddenRootProfiles: p.hiddenRootProfiles, talkableProfiles: p.talkableProfiles },
+      subAgents: placement, options: { helpers: typeof layoutOptions === "function" ? layoutOptions()?.helpers : undefined }, helperFolds: loadHelperFolds(),
     });
     const lines = tree.lines ?? [];
     this.publish(lines);
