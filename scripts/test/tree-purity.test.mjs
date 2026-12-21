@@ -1,5 +1,5 @@
 // U6 (NFR7.1): a source scan, since the mods import Herdr's host modules and node cannot load them. The eight U6
-// functions in lib/tree.js (sessionClickAction for Q113 X) are pure and synchronous (not async, no await, no cx, exec, hc, run or fetch), lib/tree.js
+// functions in lib/tree.js (sessionClickAction for Q113 X), and U7's added or changed ones (compression), are pure and synchronous (not async, no await, no cx, exec, hc, run or fetch), lib/tree.js
 // imports nothing of Herdr, and mods/tree-side/main.js keeps exactly one timer (`*.timer.every`) and two starters
 // (`*.spawn`), counted by callee shape whatever the object is named. It has exactly one `*.timer.after` site: the
 // one-shot redraw after a reveal's scroll step, since cx.notify() throws during render [Q111 A]. Reads two source
@@ -25,6 +25,8 @@ const U6_FUNCTIONS = [
   "sessionsButtons",
   "sessionClickAction",
 ];
+// U7 (NFR7.1): the functions U7 adds or changes, as top-level function declarations.
+const U7_FUNCTIONS = ["compressLines", "lineHas", "trMergedHeading", "trMergedAgent", "buildTree", "trFold", "clickAction"];
 const IMPURE = new Set(["cx", "exec", "hc", "run", "fetch"]);
 
 // Every node under node, depth first.
@@ -90,8 +92,8 @@ const starterProblems = (source) => {
   ];
 };
 
-test("lib/tree.js: the eight U6 functions are pure and synchronous; no Herdr import", () => {
-  assert.deepEqual(purityProblems(read("lib/tree.js"), U6_FUNCTIONS), []);
+test("lib/tree.js: the U6 and U7 functions are pure and synchronous; no Herdr import", () => {
+  assert.deepEqual(purityProblems(read("lib/tree.js"), [...U6_FUNCTIONS, ...U7_FUNCTIONS]), []);
 });
 
 test("mods/tree-side/main.js keeps one timer.every and two spawn calls, and has one timer.after", () => {
