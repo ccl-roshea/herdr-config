@@ -1007,6 +1007,8 @@ function world(opts = {}) {
       const spec = JSON.parse(args[2]);
       const address = `${spec.machine ? `${spec.machine}/` : ""}t${10 + started.length}`;
       started.push({ address, name: spec.name, folder: spec.folder, state: spec.argv.at(-1), machine: spec.machine });
+      // opts.toastStays: T8's first start shows a toast that never ends
+      if (opts.toastStays && spec.name === "m8") ui.toasts.push({ from: clock, until: Infinity });
       out = { status: 0, stdout: JSON.stringify({ space: "s", tab: "b", terminal: started.at(-1).address }) };
     } else if (cmd === "herdr-app" && args[0] === "do" && args[1] === "layout.switch") {
       ui.layout = args.at(-1);
@@ -1735,6 +1737,24 @@ test("T8: a toast after each of its clicks fails T8 naming the click (focus, fol
     assert.equal(r.T7.status, "ok", toastOn);
     t8Cleanup(w, { resized });
   }
+});
+
+// U7 review (negative control 2026-12-21T13-59-49-082Z): T7's toast still showed at T8's start, so a start baseline of
+// one toast hid the toast of T8's own Sessions click (Herdr's status gives toasts no identity). T8 now starts only
+// once no toast shows, so the negative control's path fails T8 on the toast check too.
+test("T8: the negative control's path (no peek, a toast) fails T8 on the toast check while T7's toast lingers", async () => {
+  const w = world({ peekFixOff: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T7.problems[0] ?? "", /^after the Sessions click on cao-t7: 1 new toast shown/);
+  assert.deepEqual(r.T8.problems.slice(0, 1), ['after the Sessions click on cao-t8: 1 new toast shown (overlays ["toast"])']);
+  t8Cleanup(w, { resized: true });
+});
+
+test("T8: a toast that never clears before T8's first click fails T8 before any click", async () => {
+  const w = world({ toastStays: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T8.problems[0] ?? "", /^a toast still shown before T8's first click after 15000 ms/);
+  t8Cleanup(w, { resized: false });
 });
 
 test("T8: no merged line (compression off) fails T8 at its first check; the finally kills and switches back", async () => {

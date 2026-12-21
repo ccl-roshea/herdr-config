@@ -975,6 +975,27 @@ async function watch(check, sleep, ms = ERROR_WATCH_MS) {
     await sleep(STEP_MS);
   }
 }
+// U7 review (negative control 2026-12-21T13-59-49-082Z): status gives a toast no identity, so a toast still shown at a
+// case's start (T7's, at T8's) would hide a new one in its place. T7 and T8 start once no toast shows (bounded): their
+// baseline then holds none. Returns that status read, or throws.
+const TOAST_CLEAR_MS = 15_000;
+async function toastFreeStatus(ctx, who) {
+  let s;
+  const problems = await poll(
+    () => {
+      s = readStatus(ctx.run, ctx.runIsoFn);
+      if (s.problem) return [s.problem];
+      const shown = JSON.stringify(s.status.overlays);
+      return toastCount(s.status.overlays)
+        ? [`a toast still shown before ${who}'s first click after ${TOAST_CLEAR_MS} ms (overlays ${shown})`]
+        : [];
+    },
+    ctx.sleep,
+    TOAST_CLEAR_MS,
+  );
+  if (problems.length) throw new Error(problems[0]);
+  return s.status;
+}
 // T7's error check (P7): a toast beyond T7's start baseline, or any status error (statusProblems), named by where.
 const t7ErrorCheck = (ctx, baseline, where) =>
   watch(() => {
@@ -1021,10 +1042,9 @@ async function t7AfterSessionsClick(ctx, baseline, focus, where = `after the Ses
 // shortcut: the second reveal's scroll check reads tree-side.scroll, which may still hold the first reveal's equal
 // value; add a per-reveal stamp to the probe if a regression ever hides behind it.
 async function t7Steps(ctx, state) {
-  const start = readStatus(ctx.run, ctx.runIsoFn);
-  if (start.problem) throw new Error(start.problem);
-  const baseline = start.status.overlays ?? [];
-  state.focus = focusOf(start.status); // Q114 B: "focus back" after each peek's close means these values again
+  const start = await toastFreeStatus(ctx, "T7");
+  const baseline = start.overlays ?? [];
+  state.focus = focusOf(start); // Q114 B: "focus back" after each peek's close means these values again
   const size = AT.agents131;
   // the whole team drawn (each stand-in a line), then its height against the size
   let problems = await poll(() => {
@@ -1178,9 +1198,7 @@ async function t8Steps(ctx, state) {
   const caoWorker = { "cao.caller": T8.supervisor, "cao.profile": "developer", "cao.window": T8.worker };
   const w8c = term(standInArgs(T8.session, T8.worker, { labels: caoWorker }));
   layoutSwitch(ctx, "tree");
-  const start = readStatus(ctx.run, ctx.runIsoFn);
-  if (start.problem) throw new Error(start.problem);
-  const baseline = start.status.overlays ?? [];
+  const baseline = (await toastFreeStatus(ctx, "T8")).overlays ?? [];
   // the keys tree-side gives T8's headings (git's common dir and top level, absolute; the folder's path)
   const repoKey = `repo:${path.join(main, ".git")}`;
   const mainKey = `wt:${main}`;
