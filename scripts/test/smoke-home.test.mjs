@@ -264,6 +264,25 @@ test("standInArgs opts: one state reports it twice with no text; a bad state is 
   assert.throws(() => standInArgs("s", "t", { state: ["working", "idle;rm"] }), /state/);
 });
 
+// U8 (T9): until: the stand-in reports from, waits (every 0.2 s) until the file exists, then reports to; the file a
+// positional argument under a /tmp/hs- scratch root, never spliced into the program.
+test("standInArgs opts: until reports from, waits for the file under the scratch root, then reports to", () => {
+  const flag = "/tmp/hs-AbC123/t9-flag";
+  const args = standInArgs("cao-t9", "w9c", { state: ["working", "idle"], until: flag });
+  assert.deepEqual(args.slice(0, -8), standInArgs("cao-t9", "w9c").slice(0, -4));
+  const program = args.at(-5);
+  assert.deepEqual(args.slice(-8), ["--", "sh", "-c", program, "stand-in", "working", "idle", flag]);
+  assert.match(program, /^printf '\\033\]7501;state=%s:app=stand-in\\007' "\$1"; while \[ ! -e "\$3" \]; do sleep 0\.2; done; /);
+  assert.match(program, /"\$2"; exec sleep 3600$/);
+  assert.ok(!program.includes("hs-AbC123"), "the file is never spliced into the program");
+});
+
+test("standInArgs opts: until outside a /tmp/hs- scratch root, relative, with .., or with no state pair is refused", () => {
+  for (const bad of ["/tmp/other/flag", "/home/x/flag", "t9-flag", "/tmp/hs-AbC123/../flag", "/tmp/hs-AbC123", "/tmp/hs-a/b c", 5])
+    assert.throws(() => standInArgs("s", "t", { state: ["working", "idle"], until: bad }), /until/, String(bad));
+  assert.throws(() => standInArgs("s", "t", { until: "/tmp/hs-AbC123/f" }), /until/);
+});
+
 test("startCaoPane: a space on cao-local running a normal stand-in, then hc label with its cao.* labels; returns its address", () => {
   const run = { ...newRun(scratch()), gatePassed: true };
   const calls = [];

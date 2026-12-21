@@ -43,6 +43,14 @@
 // cut. A click on an open merged heading folds its deepest heading [Q116 A]; on a folded one it removes all its keys
 // from "tree-side.folds" (read-modify-write). A merged agent line has no fold [Q117 A]: a click focuses or peeks its
 // agent. No new key, timer, spawn or command.
+// U8: time in state. Each agent and merged agent row draws, after its mark and before the context left, how long the
+// agent has been in its state (`12s`, `5m`, `2h`, `3d`) in a fixed 28 px column: from Herdr's since, else from when this
+// copy first saw a new status (first-seen memory in this.seen, never stored, so a restart shows no time until the next
+// change). The lines carry the start (timeAt), never the drawn text, so a tick writes no shared key. The one timer
+// (setTick, the only cx.timer.every: cancelled and re-created only when its period must change) runs at 1 s while a
+// row shows a seconds time, else at 15 s, also on a hidden window; a hidden tick re-reads agents() and terminals() and
+// stamps first-seen changes, since render does not run while hidden (probe P2). It writes the probe "tree-side.tick"
+// (the period in ms) in render, only when the period changed.
 // It never runs fetch, writes a file, or writes a caowin.* key; hc only as ["read", address]. Props: machine and
 // caoPort (unused yet), hiddenRootProfiles and talkableProfiles (as cao.json, for classify).
 import { View, div } from "gpui-kit";
@@ -53,12 +61,14 @@ import {
 import { shapeMark } from "./ui.js";
 import { sessionSelection } from "./agents.js";
 import {
-  PART_SEP, REFRESH_MS, buildTree, caoInput, capFolds, capHelpers, clickAction, contextLeft, dueLookups, dueReads, lookupRepo,
-  lookupStep, normalEntries, orderChanged, placeSubAgents, publishOrder, readFolds, readHelperFolds, readStep, refreshTick,
-  repoKey, revealScrollStep, revealTick, toAgentEntries, toSubAgentEntries, toggleFold, toggleHelpers, unfoldKeys,
+  PART_SEP, REFRESH_MS, buildTree, caoInput, capFolds, capHelpers, clickAction, contextLeft, dueLookups, dueReads, formatAge,
+  hasSeconds, lookupRepo, lookupStep, normalEntries, orderChanged, placeSubAgents, publishOrder, readFolds, readHelperFolds,
+  readStep, refreshTick, repoKey, revealScrollStep, revealTick, seenStep, tickPeriod, toAgentEntries, toSubAgentEntries,
+  toggleFold, toggleHelpers, unfoldKeys,
 } from "./tree.js";
 
 const LINES_KEY = "tree-side.lines";
+const TICK_KEY = "tree-side.tick";
 const FOLDS_KEY = "tree-side.folds";
 const HELPERS_KEY = "tree-side.helpers";
 const SCROLL_KEY = "tree-side.scroll";
@@ -92,10 +102,43 @@ export default class TreeSide extends View {
     this.scroll = ScrollHandle.new();   // U6: the lines' scroll area (Herdr: create it in init, not in render)
     this.sel = {};            // U6: revealTick's state; the first selection read is only recorded
     this.reveal = null;       // U6: {key, step} while a reveal scrolls, advanced by revealScrollStep
+    this.seen = new Map();    // U8: first-seen memory, changed only through seenStep; memory only
+    this.seconds = false;     // U8: whether the last render drew a seconds time (hasSeconds)
+    this.tick = null;         // U8: the one timer's Task
+    this.tickMs = null;       // U8: its period
+    this.sentTick = null;     // U8: the period last written to tree-side.tick
     if (checking()) return;
-    cx.timer.every(REFRESH_MS, (cx) => {
-      if (refreshTick({ visible: window()?.visible })) cx.notify();
-    });
+    this.setTick(REFRESH_MS, cx);
+  }
+
+  // U8 (W5, Q126 B): the only cx.timer.every. Switches the period by cancelling the held task and starting a new one,
+  // only when the period must change (probe P6: works from render's cx and from the timer's own callback).
+  setTick(ms, cx) {
+    if (ms === this.tickMs) return;
+    this.tick?.cancel();
+    this.tickMs = ms;
+    this.tick = cx.timer.every(ms, (cx) => this.onTick(cx));
+  }
+
+  // U8 (W5): a hidden tick stamps first-seen changes from a fresh read (render does not run while hidden, probe P2);
+  // a shown or unknown window redraws (U2), before the period is set again.
+  onTick(cx) {
+    const visible = window()?.visible;
+    if (visible === false) this.seen = seenStep(this.seen, this.readHerdr().records, Date.now());
+    if (refreshTick({ visible })) cx.notify();
+    this.setTick(tickPeriod({ visible, seconds: this.seconds }), cx);
+  }
+
+  // U8 (W1 steps 1-2): Herdr's live lists and the entries render builds from them, plus seenStep's records: CAO terms,
+  // then sub-agents, then agent entries, so the first record of an address is the one it is drawn as.
+  readHerdr() {
+    const raw = terminals();
+    const agentList = agents();
+    const entries = toAgentEntries(agentList, raw);
+    const terms = caoInput(raw, shared("caowin.cache"));
+    const subs = toSubAgentEntries(raw, agentList);
+    const records = [...terms, ...subs, ...entries].map((e) => ({ address: e.address, state: e.state }));
+    return { entries, terms, subs, records };
   }
 
   // shared() re-renders every mod, so the lines are written only when they differ from the last ones written.
@@ -220,10 +263,14 @@ export default class TreeSide extends View {
       .child(this.lineText(line));
   }
 
-  // The agent row's trailing part, for agent and merged-agent lines: the mark, then on a CAO line the context left.
-  agentTail(t, line) {
+  // The agent row's trailing part, for agent and merged-agent lines: the mark, the time in state (U8), then on a CAO
+  // line the context left. now: the render's one clock read.
+  agentTail(t, line, now) {
     return [
       shapeMark(line.mark, t),
+      // U8: fixed width, always drawn, so marks and context keep their columns; nothing when there is no time
+      div().flex_none().w(28).text_size(11).text_color(t.muted)
+        .child(Number.isFinite(line.timeAt) ? formatAge(now - line.timeAt) : ""),
       // U5 (M2): fixed width so marks keep one column; nothing when unknown
       ...(line.isCao ? [div().flex_none().w(30).text_size(11).text_color(t.muted)
         .child(Number.isFinite(line.contextPercent) ? `${line.contextPercent}%` : "")] : []),
@@ -239,7 +286,7 @@ export default class TreeSide extends View {
   // Agent and (U7) merged agent lines: the text, the mark, the context column; a click focuses or peeks. A merged agent
   // line has no fold [Q117 A]. U6/U7: a marked one (`cao-A \u00b7 supervisor`, the selected CAO session) has the selected
   // background, as a heading.
-  lineView(t, line) {
+  lineView(t, line, now) {
     if (line.kind === "heading" || line.kind === "merged-heading" || line.kind === "helpers") return this.headingView(t, line);
     if (line.kind === "empty") return this.emptyView(t, line);
     return h_flex().id(`tree-${line.key}`).h(26).pr(8).pl(8 + line.depth * 14).gap(6).items_center().text_size(12.5).rounded(6)
@@ -250,17 +297,16 @@ export default class TreeSide extends View {
         if (action.command) run(action.command, action.args);   // fire-and-forget: run() returns nothing
       })
       .child(this.lineText(line))
-      .children(this.agentTail(t, line));
+      .children(this.agentTail(t, line, now));
   }
 
   render(cx) {
     const t = theme();
-    const raw = terminals();
-    const agentList = agents();
-    const entries = toAgentEntries(agentList, raw);
-    const terms = caoInput(raw, shared("caowin.cache"));
+    const { entries, terms, subs, records } = this.readHerdr();
+    // U8 (W1): one clock read per render, for the first-seen stamps, the drawn times and the seconds check
+    const now = Date.now();
+    this.seen = seenStep(this.seen, records, now);
     // U9: sub-agents placed once (W1), so the git lookups and the tree agree; a CAO term with a parent is only CAO
-    const subs = toSubAgentEntries(raw, agentList);
     const subAddrs = new Set(subs.map((s) => s.address));
     const normal = normalEntries(entries.filter((e) => !subAddrs.has(e.address)), terms);
     const placement = placeSubAgents(normalEntries(subs, terms), [...normal, ...terms].map((e) => e.address));
@@ -278,6 +324,7 @@ export default class TreeSide extends View {
       agents: entries, caoTerms: terms, context, repos: this.repos, home: typeof h === "string" && h !== "" ? h : null,
       props: { hiddenRootProfiles: p.hiddenRootProfiles, talkableProfiles: p.talkableProfiles },
       subAgents: placement, helperFolds: loadHelperFolds(),
+      seen: this.seen,   // U8: agent lines get timeAt (also in the reveal's build, which spreads input)
       options: {
         compress: true,   // U7: one-child chains on one line, also in the reveal's build (it spreads input)
         helpers: typeof layoutOptions === "function" ? layoutOptions()?.helpers : undefined,
@@ -293,12 +340,21 @@ export default class TreeSide extends View {
     if (!checking() && Array.isArray(tree.order) && orderChanged(this.sentOrder, tree.order)) {
       if (publishOrder(tree.order, { setAgentOrder, setShared }).kind === "published") this.sentOrder = tree.order;
     }
+    // U8 (W1 step 7, Q126 B): 1 s while a row shows a seconds time, else 15 s; the probe only when the period changed
+    this.seconds = hasSeconds(lines, now);
+    if (!checking()) {
+      this.setTick(tickPeriod({ visible: window()?.visible, seconds: this.seconds }), cx);
+      if (this.tickMs !== this.sentTick) {
+        this.sentTick = this.tickMs;
+        setShared(TICK_KEY, this.tickMs);
+      }
+    }
     // U6 (W3): the header stays fixed; the lines are the direct children of one bounded scroll area (flex_1, min_h 0),
     // so scroll_to_item(index) reaches line index. Unscrolled, every row is where it was.
     return v_flex().id("tree-side").size_full().min_h(0).bg(t.chrome)
       .border_t(1).border_color(t.border).text_color(t.foreground).text_size(13)
       .child(h_flex().h(30).px(12).flex_none().items_center().text_size(12).font_bold().text_color(t.muted).child("Agents"))
       .child(v_flex().id("tree-lines").flex_1().min_h(0).p(6).gap(0).overflow_y_scrollbar().track_scroll(this.scroll)
-        .children(lines.map((line) => this.lineView(t, line))));
+        .children(lines.map((line) => this.lineView(t, line, now))));
   }
 }
