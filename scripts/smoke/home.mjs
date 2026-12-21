@@ -62,13 +62,22 @@ function caoLabelWords(labels) {
 // opts (U5, T5): labels (more cao.* labels); state (one of STATES, or a pair [from, to]): the stand-in reports from,
 // 2 s later prints text (when given), then reports to, so a working-to-done pair is one finished turn (Herdr's turn
 // goes up when the state leaves working, probe P1). No opts: the bytes T1-T4 always used.
-export function standInArgs(session, terminalId, { labels, state, text = "" } = {}) {
+// U8 (T9): until (a file under a /tmp/hs- scratch root) with a state pair: reports from, waits until the file exists,
+// then reports to, so the case decides when the state changes (probe P5: a cao-local stand-in sees the run's root).
+export function standInArgs(session, terminalId, { labels, state, text = "", until } = {}) {
   if (!NAME.test(session) || !NAME.test(terminalId))
     throw new Error(`stand-in: bad CAO session name or terminal id ${session} ${terminalId}`);
   const extra = caoLabelWords(labels).flatMap((w) => ["--label", w]);
   const pair = state === undefined ? null : [state].flat();
   if (pair && !(pair.length <= 2 && pair.every((s) => STATES.has(s)))) throw new Error(`stand-in: bad state ${state}`);
-  const program = pair ? ["sh", "-c", TURN, "stand-in", pair[0], pair.at(-1), String(text)] : ["sh", "-c", "sleep 3600"];
+  if (until !== undefined && !(pair && typeof until === "string" && UNTIL_FILE.test(until) && !until.split("/").includes("..")))
+    throw new Error(`stand-in: until ${until} is not a file under a /tmp/hs- scratch root, or there is no state pair`);
+  const program =
+    until !== undefined
+      ? ["sh", "-c", UNTIL, "stand-in", pair[0], pair.at(-1), until]
+      : pair
+        ? ["sh", "-c", TURN, "stand-in", pair[0], pair.at(-1), String(text)]
+        : ["sh", "-c", "sleep 3600"];
   return [
     "run",
     "--bg",
@@ -96,6 +105,9 @@ const OSC_STATE = "printf '\\033]7501;state=%s:app=stand-in\\007'";
 const REPORT = `${OSC_STATE} "$1"; exec sleep 3600`;
 // U5: $1 from-state, $2 to-state, $3 text (empty: none), never spliced into the program.
 const TURN = `${OSC_STATE} "$1"; sleep 2; [ -n "$3" ] && printf '%s\\n' "$3"; ${OSC_STATE} "$2"; exec sleep 3600`;
+// U8: $1 from-state, $2 to-state, $3 the file waited for (every 0.2 s), never spliced into the program.
+const UNTIL = `${OSC_STATE} "$1"; while [ ! -e "$3" ]; do sleep 0.2; done; ${OSC_STATE} "$2"; exec sleep 3600`;
+const UNTIL_FILE = /^\/tmp\/hs-[^/]+(\/[A-Za-z0-9_.-]+)+$/;
 
 // folder (optional, absolute): the space starts there (space.new's folder). machine (U5): the space lives there.
 export function normalStandInArgs(name, state, folder, { machine } = {}) {

@@ -8,7 +8,13 @@ import {
   MAX_READS,
   PART_SEP,
   READ_TTL_MS,
+  REFRESH_MS,
+  TREE_TICK_MS,
   buildTree,
+  formatAge,
+  hasSeconds,
+  seenStep,
+  tickPeriod,
   compressLines,
   lineHas,
   caoInput,
@@ -2504,4 +2510,206 @@ test("buildTree compress (TC7.19): an orphan sub-agent alone in its folder is a 
   assert.deepEqual(cut(lines), [["merged-agent", 0, "g", "o"]]);
   assert.equal(lines[0].agentName, "helper-o");
   assert.equal(lines[0].isSub, true);
+});
+
+// ---------- U8: time in state ----------
+const NOW = 1797500000000;
+const lineOf = (lines, address) => lines.find((l) => (l.kind === "agent" || l.kind === "merged-agent") && l.target?.address === address);
+// "shows X at t": the line's timeAt drawn at t, as tree-side draws it
+const shows = (line, t) => formatAge(t - line.timeAt);
+const W = "cao-local/w";
+const workerTerms = (state) => team(sup("s"), wrk("w", "s", { state }));
+
+test("formatAge (TC8.1, AC6.2.1): 12 s, 5 min, 2 h, 3 d", () => {
+  assert.deepEqual([12_000, 300_000, 7_200_000, 259_200_000].map(formatAge), ["12s", "5m", "2h", "3d"]);
+});
+
+test("formatAge (TC8.2): the largest whole unit, rounded down, at each edge", () => {
+  assert.deepEqual([59_999, 60_000, 119_999, 0, 3_599_999, 3_600_000, 86_399_999, 86_400_000, 120 * 86_400_000].map(formatAge), [
+    "59s",
+    "1m",
+    "1m",
+    "0s",
+    "59m",
+    "1h",
+    "23h",
+    "1d",
+    "120d",
+  ]);
+});
+
+test("formatAge (TC8.3): not a finite number is null; a negative time is 0s", () => {
+  for (const bad of [null, undefined, NaN, Infinity, "5"]) assert.equal(formatAge(bad), null, String(bad));
+  assert.equal(formatAge(-5_000), "0s");
+});
+
+test("buildTree (TC8.4, AC6.2.2): an agent with since counts from since", () => {
+  const since = NOW - 300_000;
+  const { lines } = buildTree({ agents: [local("t1", "/f", { since })], home: HOME, seen: new Map() });
+  assert.equal(lineOf(lines, "t1").timeAt, since);
+  assert.equal(shows(lineOf(lines, "t1"), NOW), "5m");
+});
+
+test("seenStep and buildTree (TC8.5, AC6.2.2): a no-pane CAO worker at load has no time", () => {
+  const seen = seenStep(new Map(), [{ address: W, state: "working" }], NOW);
+  assert.deepEqual(seen.get(W), { state: "working", at: null });
+  const { lines } = caoTree(workerTerms("working"), { seen });
+  assert.equal(lineOf(lines, W).timeAt, null);
+});
+
+test("seenStep and buildTree (TC8.6, AC6.2.2): the worker's next status starts its time at 0s, counting up", () => {
+  const t1 = NOW + 7_000;
+  const seen = seenStep(seenStep(new Map(), [{ address: W, state: "working" }], NOW), [{ address: W, state: "idle" }], t1);
+  assert.deepEqual(seen.get(W), { state: "idle", at: t1 });
+  const line = lineOf(caoTree(workerTerms("idle"), { seen }).lines, W);
+  assert.equal(line.timeAt, t1);
+  assert.equal(shows(line, t1), "0s");
+  assert.equal(shows(line, t1 + 42_000), "42s");
+});
+
+test("seenStep and buildTree (TC8.7, AC6.2.3): after a restart the worker has no time; an agent with since keeps its time", () => {
+  const since = NOW - 90_000;
+  const records = [
+    { address: W, state: "idle" },
+    { address: "t1", state: "idle" },
+  ];
+  const seen = seenStep(new Map(), records, NOW);
+  const { lines } = caoTree(workerTerms("idle"), { agents: [local("t1", "/f", { since })], seen });
+  assert.equal(lineOf(lines, W).timeAt, null);
+  assert.equal(lineOf(lines, "t1").timeAt, since);
+});
+
+test("seenStep (TC8.8): same state keeps the entry; unknown is no status; a gone address drops; the first record wins; no mutation", () => {
+  const a = seenStep(new Map(), [{ address: "x", state: "idle" }], 1);
+  const b = seenStep(a, [{ address: "x", state: "idle" }], 2);
+  assert.equal(b.get("x"), a.get("x"), "the same entry object");
+  assert.notEqual(b, a, "a new Map");
+  const u = seenStep(seenStep(new Map(), [{ address: "x", state: "unknown" }], 1), [{ address: "x", state: "working" }], 2);
+  assert.deepEqual(u.get("x"), { state: "working", at: null }, "unknown then working: first sight");
+  assert.equal(seenStep(new Map(), [{ address: "x", state: "unknown" }], 1).has("x"), false);
+  const w1 = seenStep(new Map(), [{ address: "x", state: "working" }], 1);
+  const w2 = seenStep(w1, [{ address: "x", state: "unknown" }], 2);
+  const w3 = seenStep(w2, [{ address: "x", state: "working" }], 3);
+  assert.equal(w2.get("x"), w1.get("x"));
+  assert.equal(w3.get("x"), w1.get("x"), "working, unknown, working: unchanged");
+  const gone = seenStep(a, [{ address: "y", state: "idle" }], 3);
+  assert.equal(gone.has("x"), false);
+  const two = seenStep(
+    new Map(),
+    [
+      { address: "x", state: "idle" },
+      { address: "x", state: "working" },
+    ],
+    1,
+  );
+  assert.deepEqual(two.get("x"), { state: "idle", at: null });
+  const before = [...a.entries()].map(([k, v]) => [k, { ...v }]);
+  const recs = [{ address: "x", state: "done" }];
+  const recsText = JSON.stringify(recs);
+  const changed = seenStep(a, recs, 9);
+  assert.deepEqual(changed.get("x"), { state: "done", at: 9 });
+  assert.deepEqual([...a.entries()], before, "seen untouched");
+  assert.equal(JSON.stringify(recs), recsText, "records untouched");
+});
+
+test("seenStep (TC8.9): bad input: seen not a Map is empty; records not a list is an empty Map; now not a number stamps nothing", () => {
+  assert.deepEqual(seenStep(null, [{ address: "x", state: "idle" }], 1).get("x"), { state: "idle", at: null });
+  assert.equal(seenStep(new Map([["x", { state: "idle", at: null }]]), "x", 1).size, 0);
+  const old = new Map([["x", { state: "idle", at: null }]]);
+  assert.equal(seenStep(old, [{ address: "x", state: "working" }], NaN).get("x"), old.get("x"));
+  assert.equal(seenStep(old, [null, { state: "idle" }], 1).size, 0);
+});
+
+test("buildTree compress (TC8.10, FR13.10): a merged agent line has its agent's time; heading and helpers lines have none", () => {
+  const since = NOW - 20_000;
+  const sub = { address: "t9", parent: "t1", machine: null, terminalId: "t9", folder: "/f", state: "idle", hasPane: false, isSub: true };
+  const subAgents = { nested: new Map([["t1", [sub]]]), orphans: [] };
+  const { lines } = squeezed([inMain("t1", { since })], { caoTerms: workerTerms("idle"), seen: new Map(), subAgents });
+  const repo = lines.find((l) => lineHas(l, REPO_KEY));
+  assert.equal(repo.kind, "merged-agent");
+  assert.equal(repo.timeAt, since);
+  const supLine = lines.find((l) => lineHas(l, "cao:cao-A"));
+  assert.equal(supLine.kind, "merged-agent");
+  assert.equal(supLine.timeAt, null);
+  assert.ok(lines.some((l) => l.kind === "helpers"));
+  for (const l of lines.filter((x) => x.kind !== "agent" && x.kind !== "merged-agent")) assert.ok(!Object.hasOwn(l, "timeAt"), l.key);
+});
+
+test("buildTree (TC8.11): a future since draws 0s; since null takes a seen change", () => {
+  const t1 = NOW - 4_000;
+  const seen = new Map([["t2", { state: "idle", at: t1 }]]);
+  const agents = [local("t1", "/f", { since: NOW + 10_000 }), local("t2", "/f", { since: null })];
+  const { lines } = buildTree({ agents, home: HOME, seen });
+  assert.equal(shows(lineOf(lines, "t1"), NOW), "0s");
+  assert.equal(lineOf(lines, "t2").timeAt, t1);
+});
+
+test("buildTree (TC8.12): a CAO agent with a pane takes its since from agents()", () => {
+  const since = NOW - 3_600_000;
+  const { lines } = caoTree(workerTerms("idle"), { agents: [local(W, "/f", { machine: "cao-local", since })], seen: new Map() });
+  assert.equal(lineOf(lines, W).timeAt, since);
+  assert.equal(shows(lineOf(lines, W), NOW), "1h");
+});
+
+test("buildTree (TC8.13): without a seen Map no line has timeAt; with one, only timeAt is added", () => {
+  const strip = (lines) => lines.map((l) => Object.fromEntries(Object.entries(l).filter(([k]) => k !== "timeAt")));
+  const builds = [
+    (more) => squeezed([inMain("t1"), inMain("t2")], more),
+    (more) => t74(more),
+    (more) => subWorld({ agents: [named("t1")], raw: [terminal("t1"), subRec("t9", "t1")], ...more }),
+    (more) => buildTree({ agents: [local("t1", "/f"), { ...local("m2/t3", null), machine: "m2" }], home: HOME, ...more }),
+  ];
+  for (const build of builds) {
+    const plain = build({}).lines;
+    for (const l of plain) assert.ok(!Object.hasOwn(l, "timeAt"), l.key);
+    assert.deepEqual(strip(build({ seen: new Map() }).lines), plain);
+  }
+});
+
+test("buildTree (TC8.14, Q127 A): a no-pane sub-agent counts from first seen; status_ms is not read", () => {
+  const raw = (status) => [terminal("t1"), subRec("t9", "t1", { status, status_ms: NOW - 50_000 })];
+  const seen0 = seenStep(new Map(), [{ address: "t9", state: "working" }], NOW);
+  const at0 = lineOf(subWorld({ agents: [named("t1")], raw: raw("working"), seen: seen0 }).lines, "t9");
+  assert.equal(at0.timeAt, null);
+  const t1 = NOW + 9_000;
+  const seen1 = seenStep(seen0, [{ address: "t9", state: "idle" }], t1);
+  const at1 = lineOf(subWorld({ agents: [named("t1")], raw: raw("idle"), seen: seen1 }).lines, "t9");
+  assert.equal(at1.timeAt, t1);
+  assert.equal(shows(at1, t1 + 3_000), "3s");
+});
+
+test("tickPeriod (TC8.15, Q126 B): 1 s while a seconds time shows on a window not known hidden, else 15 s", () => {
+  assert.equal(TREE_TICK_MS, 1_000);
+  assert.equal(REFRESH_MS, 15_000);
+  assert.equal(tickPeriod({ visible: true, seconds: true }), 1_000);
+  assert.equal(tickPeriod({ visible: true, seconds: false }), 15_000);
+  assert.equal(tickPeriod({ visible: false, seconds: true }), 15_000);
+  assert.equal(tickPeriod({ visible: undefined, seconds: true }), 1_000);
+  assert.equal(tickPeriod({}), 15_000);
+  assert.equal(tickPeriod(undefined), 15_000);
+});
+
+test("hasSeconds (TC8.16): an agent or merged agent line drawing a seconds time; a future timeAt does not count", () => {
+  const ln = (kind, timeAt) => ({ key: `k${timeAt}`, kind, depth: 0, mark: "dot", target: { address: "a", hasPane: true }, timeAt });
+  assert.equal(hasSeconds([ln("agent", NOW - 12_000)], NOW), true);
+  assert.equal(hasSeconds([ln("merged-agent", NOW - 30_000)], NOW), true);
+  assert.equal(hasSeconds([ln("agent", null), ln("agent", NOW - 60_000), heading("h:x", "x", 0)], NOW), false);
+  assert.equal(hasSeconds([ln("agent", NOW + 5_000)], NOW), false, "a future timeAt draws 0s but is no seconds time");
+  assert.equal(hasSeconds(null, NOW), false);
+  assert.equal(hasSeconds([ln("agent", NOW - 12_000)], NaN), false);
+});
+
+test("buildTree (TC8.17, R8.12): the published lines stay the same text across ticks; a new state changes them", () => {
+  const t1 = NOW + 1_000;
+  let seen = seenStep(seenStep(new Map(), [{ address: W, state: "working" }], NOW), [{ address: W, state: "idle" }], t1);
+  const text = (s, state = "idle") => JSON.stringify(caoTree(workerTerms(state), { seen: s, options: { compress: true } }).lines);
+  const first = text(seen);
+  for (const t of [t1 + 1_000, t1 + 5_000]) {
+    seen = seenStep(seen, [{ address: W, state: "idle" }], t);
+    assert.equal(text(seen), first);
+  }
+  const t2 = t1 + 9_000;
+  seen = seenStep(seen, [{ address: W, state: "working" }], t2);
+  assert.notEqual(text(seen, "working"), first);
+  assert.equal(lineOf(JSON.parse(text(seen, "working")), W).timeAt, t2);
 });

@@ -1343,6 +1343,122 @@ async function t8(ctx) {
   return [...problems, ...statusCheck("cao")(ctx)];
 }
 
+// ---------- U8 (T9): time in state ----------
+
+// T9: the line holding key (lineHas), or the agent line whose target is that address. want "none": its timeAt is null
+// (no time drawn). Else {minAt, maxS}: timeAt a number, not before minAt (when given), at most 1 s after now (clock
+// jitter), and the seconds the row draws (floor((now - timeAt) / 1000)) at most maxS. The smoke modules import nothing
+// from lib/, so the seconds are computed here.
+const TIME_SKEW_MS = 1_000;
+export function timeProblems(lines, key, want, now) {
+  const list = Array.isArray(lines) ? lines : [];
+  const l = list.find((x) => lineHas(x, key)) ?? list.find((x) => isAgentLine(x) && x.target?.address === key);
+  if (!l) return [`tree-side.lines has no line ${key}`];
+  if (want === "none") return l.timeAt === null ? [] : [`${key} has timeAt ${JSON.stringify(l.timeAt)}, wanted none`];
+  if (!Number.isFinite(l.timeAt)) return [`${key} has no time (timeAt ${JSON.stringify(l.timeAt)})`];
+  if (want.minAt !== undefined && l.timeAt < want.minAt) return [`${key} timeAt ${l.timeAt} is before ${want.minAt}`];
+  if (l.timeAt > now + TIME_SKEW_MS) return [`${key} timeAt ${l.timeAt} is more than 1 s after now ${now}`];
+  const s = Math.floor((now - l.timeAt) / 1000);
+  return s <= want.maxS ? [] : [`${key} shows ${s}s, wanted at most ${want.maxS}s`];
+}
+
+// T9 (Q126 B, Q128 A): the probe tree-side.tick (the one timer's period) is ms.
+export function tickProblems(shared, ms) {
+  const v = shared?.["tree-side.tick"] ?? null;
+  return v === ms ? [] : [`tree-side.tick is ${JSON.stringify(v)}, wanted ${ms}`];
+}
+
+// T9: folder a9f with normal agent n9 (idle, a pane: Herdr's since); CAO session cao-t9 with supervisor s9c and worker
+// w9c (caller s9c), no pane, w9c working until the flag file under the run's root exists, then idle. a9f sorts first
+// among T9's folders, so n9's merged line a9f is the folder's one-child chain.
+export const T9 = { folder: "a9f", agent: "n9", session: "cao-t9", supervisor: "s9c", worker: "w9c" };
+const T9_KEY = `cao:${T9.session}`;
+const T9_SLACK_S = 20; // seconds a time may run past the moment it was looked for (polls, renders, a slow core)
+const T9_STILL_MS = 3_000;
+
+// T9 steps 1-4 (functional-spec.md, Smoke case T9): load (n9 has a time, s9c and w9c none), the flag (w9c counts from
+// it, the timer at 1 s, the shared lines the same text 3 s apart), then a mod restart (w9c none again, n9 the same).
+async function t9Steps(ctx, state) {
+  const made = makeScratchFolders(ctx.run.root, [T9.folder]);
+  if (made.kind !== "folders") return [made.reason];
+  const dirKey = `dir:|${made.paths[0]}`;
+  const startedAt = ctx.now();
+  const add = (address) => (state.started.push(address), address);
+  const n9 = add(startNormalAgents(ctx.run, { runIsoFn: ctx.runIsoFn, list: [[T9.agent, "idle", made.paths[0]]] })[0]);
+  const supLabels = { "cao.profile": "supervisor", "cao.window": T9.supervisor };
+  add(startTerminal(ctx.run, standInArgs(T9.session, T9.supervisor, { labels: supLabels }), { runIsoFn: ctx.runIsoFn }));
+  const workerLabels = { "cao.caller": T9.supervisor, "cao.profile": "developer", "cao.window": T9.worker };
+  const workerOpts = { labels: workerLabels, state: ["working", "idle"], until: state.flag };
+  const w9c = add(startTerminal(ctx.run, standInArgs(T9.session, T9.worker, workerOpts), { runIsoFn: ctx.runIsoFn }));
+  layoutSwitch(ctx, "tree");
+  const lines = () => treeProbe(ctx).lines;
+  // step 2 (AC6.2.2, FR13.10): n9's merged line a9f counts from since; the no-pane supervisor and worker show none
+  let problems = await poll(() => {
+    const now = ctx.now();
+    return [
+      ...statusCheck("tree")(ctx),
+      ...mergedProblems(lines(), { key: dirKey, kind: "merged-agent", parts: [T9.folder], address: n9 }),
+      ...timeProblems(lines(), dirKey, { minAt: startedAt - TIME_SKEW_MS, maxS: Math.floor((now - startedAt) / 1000) + T9_SLACK_S }, now),
+      ...timeProblems(lines(), T9_KEY, "none", now),
+      ...timeProblems(lines(), w9c, "none", now),
+    ];
+  }, ctx.sleep);
+  const loaded = shot(ctx, "T9-load");
+  if (problems.length) return problems;
+  const n9At = (lines() ?? []).find((l) => lineHas(l, dirKey)).timeAt;
+  // step 3 (AC6.2.2, Q126 B, R8.12): the flag turns w9c idle: its time starts then, the timer runs at 1 s
+  const flagAt = ctx.now();
+  fs.writeFileSync(state.flag, "");
+  problems = await poll(() => {
+    const now = ctx.now();
+    return [
+      ...timeProblems(lines(), w9c, { minAt: flagAt - TIME_SKEW_MS, maxS: T9_SLACK_S }, now),
+      ...tickProblems(readShared(ctx.run.root), 1000),
+    ];
+  }, ctx.sleep);
+  if (problems.length) return problems;
+  const before = JSON.stringify(lines());
+  await ctx.sleep(T9_STILL_MS);
+  const counting = shot(ctx, "T9-counting"); // a seconds time on w9c and times on the rows, checked by eye
+  if (JSON.stringify(lines()) !== before) return ["tree-side.lines changed in 3 s with no state change (R8.12)"];
+  // step 4 (AC6.2.3): another layout and back starts tree-side fresh: w9c no time until its next change, n9 its since
+  layoutSwitch(ctx, "cao");
+  await ctx.sleep(SETTLE_MS);
+  layoutSwitch(ctx, "tree");
+  problems = await poll(() => {
+    const l = (lines() ?? []).find((x) => lineHas(x, dirKey));
+    return [
+      ...timeProblems(lines(), w9c, "none", ctx.now()),
+      ...(l?.timeAt === n9At ? [] : [`${T9.folder} timeAt ${l?.timeAt}, wanted ${n9At} (its since) after the mod restart`]),
+    ];
+  }, ctx.sleep);
+  return [...problems.map((p) => `after the mod restart: ${p}`), loaded.problem, counting.problem].filter(Boolean);
+}
+
+// T9: every outcome after the folder removes the flag, kills what T9 started and switches back to cao; each on its own.
+async function t9(ctx) {
+  const state = { started: [], flag: path.join(ctx.run.root, "t9-flag") };
+  let problems;
+  try {
+    problems = await t9Steps(ctx, state);
+  } catch (e) {
+    problems = [e.message];
+  }
+  try {
+    fs.rmSync(state.flag, { force: true });
+  } catch (e) {
+    problems.push(e.message);
+  }
+  killAll(ctx, state.started);
+  try {
+    layoutSwitch(ctx, "cao");
+  } catch (e) {
+    problems.push(e.message);
+  }
+  await ctx.sleep(SETTLE_MS);
+  return [...problems, ...statusCheck("cao")(ctx)];
+}
+
 // C10 (U6, NFR4.3): in cao, a click on the first fixture CAO session's row, found by name, writes {kind, name} only.
 async function c10(ctx) {
   const geometry = { top: AT.caoSessionsTop, pitch: AT.sessionPitch, x: AT.sessionX, maxY: AT.caoSessionsBottom };
@@ -1374,6 +1490,7 @@ export const CASES = [
   { id: "T6", title: "tree nests sub-agents", run: t6 },
   { id: "T7", title: "tree reveals a CAO session and opens the panel", run: t7 },
   { id: "T8", title: "tree compresses one-child chains", run: t8 },
+  { id: "T9", title: "tree shows time in state", run: t9 },
   { id: "C10", title: "cao Sessions click writes no click stamp", run: c10 },
   {
     id: "C3",

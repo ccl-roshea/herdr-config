@@ -4,6 +4,9 @@
 // (`*.spawn`), counted by callee shape whatever the object is named. It has exactly one `*.timer.after` site: the
 // one-shot redraw after a reveal's scroll step, since cx.notify() throws during render [Q111 A]. Reads two source
 // files; never runs them.
+// U8 (NFR7.1, NFR7.2): the time functions are pure and synchronous too; they and buildTree read no clock (no `Date`,
+// `performance` or `now(`; a plain `now` parameter is fine). The one timer.every sits in tree-side's setTick, after a
+// `.cancel()` of the held task, so the period switch never leaves two timers running.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -27,6 +30,8 @@ const U6_FUNCTIONS = [
 ];
 // U7 (NFR7.1): the functions U7 adds or changes, as top-level function declarations.
 const U7_FUNCTIONS = ["compressLines", "lineHas", "trMergedHeading", "trMergedAgent", "buildTree", "trFold", "clickAction"];
+// U8 (NFR7.1): time in state.
+const U8_FUNCTIONS = ["formatAge", "seenStep", "trTimes", "hasSeconds", "tickPeriod"];
 const IMPURE = new Set(["cx", "exec", "hc", "run", "fetch"]);
 
 // Every node under node, depth first.
@@ -92,8 +97,84 @@ const starterProblems = (source) => {
   ];
 };
 
-test("lib/tree.js: the U6 and U7 functions are pure and synchronous; no Herdr import", () => {
-  assert.deepEqual(purityProblems(read("lib/tree.js"), [...U6_FUNCTIONS, ...U7_FUNCTIONS]), []);
+// U8: the top-level function declarations named, exported or not.
+const declsOf = (source) =>
+  parse(source)
+    .body.map((n) => (n.type === "ExportNamedDeclaration" ? n.declaration : n))
+    .filter((n) => n?.type === "FunctionDeclaration");
+
+// U8 (NFR7.1): a clock read in a named function: `Date`, `performance`, or a call to `now(...)` / `x.now(...)`.
+function clockProblems(source, names) {
+  const decls = declsOf(source);
+  const problems = [];
+  for (const name of names) {
+    const fn = decls.find((d) => d.id?.name === name);
+    if (!fn) {
+      problems.push(`${name}: not found`);
+      continue;
+    }
+    for (const n of nodes(fn.body)) {
+      if (n.type === "Identifier" && (n.name === "Date" || n.name === "performance")) problems.push(`${name}: names ${n.name}`);
+      const callee = n.type === "CallExpression" ? n.callee : null;
+      if (callee?.type === "Identifier" && callee.name === "now") problems.push(`${name}: calls now()`);
+      if (callee?.type === "MemberExpression" && callee.property?.name === "now") problems.push(`${name}: calls .now()`);
+    }
+  }
+  return problems;
+}
+
+// U8 (NFR7.2): exactly one `*.timer.every` call, inside the method setTick, after a `.cancel()` call there.
+const isTimerEvery = (n) =>
+  n.type === "CallExpression" &&
+  n.callee?.type === "MemberExpression" &&
+  n.callee.property?.name === "every" &&
+  n.callee.object?.type === "MemberExpression" &&
+  n.callee.object.property?.name === "timer";
+function setTickProblems(source) {
+  const all = [...nodes(parse(source))];
+  const everys = all.filter(isTimerEvery);
+  if (everys.length !== 1) return [`${everys.length} timer.every calls, want 1`];
+  const [every] = everys;
+  const setTick = all.find((n) => (n.type === "MethodDefinition" || n.type === "Property") && n.key?.name === "setTick");
+  if (!setTick) return ["no setTick method"];
+  if (every.start < setTick.start || every.end > setTick.end) return ["timer.every is outside setTick"];
+  const cancels = [...nodes(setTick)].filter(
+    (n) => n.type === "CallExpression" && n.callee?.type === "MemberExpression" && n.callee.property?.name === "cancel",
+  );
+  return cancels.some((c) => c.start < every.start) ? [] : ["no .cancel() before timer.every in setTick"];
+}
+
+test("lib/tree.js: the U6, U7 and U8 functions are pure and synchronous; no Herdr import", () => {
+  assert.deepEqual(purityProblems(read("lib/tree.js"), [...U6_FUNCTIONS, ...U7_FUNCTIONS, ...U8_FUNCTIONS]), []);
+});
+
+test("lib/tree.js: the U8 functions and buildTree read no clock", () => {
+  assert.deepEqual(clockProblems(read("lib/tree.js"), [...U8_FUNCTIONS, "buildTree"]), []);
+});
+
+test("mods/tree-side/main.js: its one timer.every is in setTick, after a .cancel() of the held task", () => {
+  assert.deepEqual(setTickProblems(read("mods/tree-side/main.js")), []);
+});
+
+test("failing samples (U8): Date, performance.now(), now(); timer.every before cancel, in init, with no cancel", () => {
+  assert.deepEqual(clockProblems("function f(){ return Date.now() }", ["f"]), ["f: calls .now()", "f: names Date"]);
+  assert.deepEqual(clockProblems("function f(){ return performance.now() }", ["f"]), ["f: calls .now()", "f: names performance"]);
+  assert.deepEqual(clockProblems("function f(now){ return now() }", ["f"]), ["f: calls now()"]);
+  assert.deepEqual(clockProblems("export function f(now){ return now + 1 }", ["f"]), []);
+  assert.deepEqual(clockProblems("const x = 1;", ["f"]), ["f: not found"]);
+  const ok = "class A { setTick(ms, cx) { if (ms === this.ms) return; this.tick?.cancel(); this.tick = cx.timer.every(ms, f); } }";
+  assert.deepEqual(setTickProblems(ok), []);
+  assert.deepEqual(setTickProblems("class A { setTick(ms, cx) { this.tick = cx.timer.every(ms, f); this.tick?.cancel(); } }"), [
+    "no .cancel() before timer.every in setTick",
+  ]);
+  assert.deepEqual(setTickProblems("class A { init(p, cx) { cx.timer.every(1, f); } setTick() { this.tick?.cancel(); } }"), [
+    "timer.every is outside setTick",
+  ]);
+  assert.deepEqual(setTickProblems("class A { setTick(ms, cx) { this.tick = cx.timer.every(ms, f); } }"), [
+    "no .cancel() before timer.every in setTick",
+  ]);
+  assert.deepEqual(setTickProblems("class A { init(p, cx) { cx.timer.every(1, f); } }"), ["no setTick method"]);
+  assert.deepEqual(setTickProblems(`${ok} cx.timer.every(2, g);`), ["2 timer.every calls, want 1"]);
 });
 
 test("mods/tree-side/main.js keeps one timer.every and two spawn calls, and has one timer.after", () => {

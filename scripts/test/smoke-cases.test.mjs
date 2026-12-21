@@ -29,7 +29,10 @@ import {
   statusProblems,
   subAgentProblems,
   T8,
+  T9,
   teamHeight,
+  tickProblems,
+  timeProblems,
   toastProblems,
   treeProblems,
   treeRowPoint,
@@ -42,10 +45,14 @@ import {
   caoInput,
   clickAction,
   contextLeft,
+  formatAge,
+  hasSeconds,
   normalEntries,
   placeSubAgents,
   revealKeys,
+  seenStep,
   teamRange,
+  tickPeriod,
   toAgentEntries,
   toSubAgentEntries,
   toggleFold,
@@ -91,8 +98,8 @@ test("readShared reads the scratch shared.json and tolerates a missing or half-w
   assert.deepEqual(readShared(root), { layout: "cao" });
 });
 
-const IDS = ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "C10", "C3", "C4"];
-test("the cases run C1, C2, C5 to C9 on cao with the server up, then T1 to T8 (tree, server still up), C10 (cao), then C3 (down), then C4", () => {
+const IDS = ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "C10", "C3", "C4"];
+test("the cases run C1, C2, C5 to C9 on cao with the server up, then T1 to T9 (tree, server still up), C10 (cao), then C3 (down), then C4", () => {
   assert.deepEqual(
     CASES.map((c) => c.id),
     IDS,
@@ -119,6 +126,45 @@ const mhd = (parts, depth, keys, folded = false) => ({
   mark: "none",
   target: null,
   folded,
+});
+
+// ---------- U8 (T9): time in state ----------
+const T9_NOW = 2_000_000;
+const timed = (address, timeAt, more = {}) => ({ ...ag(address, 1), timeAt, ...more });
+const T9_LINES = () => [
+  mag(["a9f"], 0, "t30", ["dir:|/x/folders/a9f"], { timeAt: T9_NOW - 40_000 }),
+  mag(["cao-t9", "supervisor"], 0, "cao-local/s8", ["cao:cao-t9"], { timeAt: null }),
+  timed("cao-local/s9", T9_NOW - 3_000),
+];
+
+test("timeProblems: the line holding the key (or the target address) has no time, or a time not before minAt, not in the future, at most maxS", () => {
+  assert.deepEqual(timeProblems(T9_LINES(), "cao:cao-t9", "none", T9_NOW), []);
+  assert.deepEqual(timeProblems(T9_LINES(), "dir:|/x/folders/a9f", { maxS: 40 }, T9_NOW), []);
+  assert.deepEqual(timeProblems(T9_LINES(), "cao-local/s9", { minAt: T9_NOW - 4_000, maxS: 20 }, T9_NOW), []);
+  assert.deepEqual(timeProblems([timed("x", T9_NOW + 900)], "x", { maxS: 0 }, T9_NOW), [], "under 1 s ahead is the clock's jitter");
+});
+
+test("timeProblems: no line, a time when none is wanted, no time, too early, in the future, too old: each named", () => {
+  assert.deepEqual(timeProblems(T9_LINES(), "cao:cao-x", "none", T9_NOW), ["tree-side.lines has no line cao:cao-x"]);
+  assert.deepEqual(timeProblems(T9_LINES(), "cao-local/s9", "none", T9_NOW), [`cao-local/s9 has timeAt ${T9_NOW - 3_000}, wanted none`]);
+  assert.deepEqual(timeProblems([ag("x", 0)], "x", "none", T9_NOW), ["x has timeAt undefined, wanted none"]);
+  assert.deepEqual(timeProblems(T9_LINES(), "cao:cao-t9", { maxS: 20 }, T9_NOW), ["cao:cao-t9 has no time (timeAt null)"]);
+  assert.deepEqual(timeProblems(T9_LINES(), "cao-local/s9", { minAt: T9_NOW - 1_000, maxS: 20 }, T9_NOW), [
+    `cao-local/s9 timeAt ${T9_NOW - 3_000} is before ${T9_NOW - 1_000}`,
+  ]);
+  assert.deepEqual(timeProblems([timed("x", T9_NOW + 1_001)], "x", { maxS: 20 }, T9_NOW), [
+    `x timeAt ${T9_NOW + 1_001} is more than 1 s after now ${T9_NOW}`,
+  ]);
+  assert.deepEqual(timeProblems(T9_LINES(), "dir:|/x/folders/a9f", { maxS: 39 }, T9_NOW), [
+    "dir:|/x/folders/a9f shows 40s, wanted at most 39s",
+  ]);
+  assert.deepEqual(timeProblems(null, "x", "none", T9_NOW), ["tree-side.lines has no line x"]);
+});
+
+test("tickProblems: shared tree-side.tick is the period wanted; another, or none, is named", () => {
+  assert.deepEqual(tickProblems({ "tree-side.tick": 1000 }, 1000), []);
+  assert.deepEqual(tickProblems({ "tree-side.tick": 15000 }, 1000), ["tree-side.tick is 15000, wanted 1000"]);
+  assert.deepEqual(tickProblems({}, 1000), ["tree-side.tick is null, wanted 1000"]);
 });
 
 test("lineHas: a line holds a key as its key or in its keys; anything else holds none", () => {
@@ -706,6 +752,8 @@ function world(opts = {}) {
     // run 2 saw); opts.focusAway: from a close in T7 (agents resized) on, status reports focused_pane "p9" (never back)
     closedAt: -Infinity,
     paneAway: false,
+    // U8 (T9): tree-side's first-seen memory, empty again each time tree is shown (Herdr starts its mods fresh)
+    seen: new Map(),
   };
   const TOAST_MS = 8_000;
   const toast = (delay = 0) => ui.toasts.push({ from: clock + delay, until: clock + delay + TOAST_MS });
@@ -733,8 +781,16 @@ function world(opts = {}) {
   const KEYS_KEY = () => `dir:|${path.join(run.root, "folders", "keys")}`;
   // Herdr's agents(): every space.new stand-in (a pane). terminals(): those, the CAO stand-ins (with cao-alpha's fixture
   // terminal once T5 has started, as before U7) and the hc run terminals. opts.noFolders: T3's stand-ins have no cwd.
+  // U8: since is when space.new started it (P1: Herdr's since, epoch ms)
   const herdrAgents = () =>
-    live(opts.treeDrops ? started.slice(0, -1) : started).map((a) => ({ address: a.address, status: a.state, space_name: a.name }));
+    live(opts.treeDrops ? started.slice(0, -1) : started).map((a) => ({
+      address: a.address,
+      status: a.state,
+      space_name: a.name,
+      since: a.since,
+    }));
+  // U8 (T9, until): a CAO stand-in reports from until its flag file exists (opts.flagIgnored: never), then to
+  const caoState = (t) => (t.until ? (fs.existsSync(t.until) && !opts.flagIgnored ? t.to : t.state) : t.state);
   const herdrTerminals = () => [
     ...live(started).map((a) => ({
       address: a.address,
@@ -745,7 +801,7 @@ function world(opts = {}) {
     ...(caoRun.some((t) => t.labels["cao.session"] === "cao-t5")
       ? [{ address: "cao-local/a1", labels: { "cao.session": "cao-alpha", "cao.terminal_id": "a1" } }]
       : []),
-    ...live(caoRun).map((t) => ({ address: t.address, labels: t.labels, ...(t.state ? { status: t.state } : {}) })),
+    ...live(caoRun).map((t) => ({ address: t.address, labels: t.labels, ...(caoState(t) ? { status: caoState(t) } : {}) })),
     ...live(hcRun).map((t) => ({ address: t.address, cwd: t.cwd, parent: t.parent, name: t.name, status: t.state })),
   ];
   // the git facts tree-side's lookup would find: <root>/repos/<repo> is main, <root>/repos/<repo>-feat-x is feat-x
@@ -805,6 +861,12 @@ function world(opts = {}) {
       helpers: settingsHelpers(),
       selection: opts.noMark ? null : (ui.selection?.name ?? null),
     };
+    // U8 (W1): first-seen stamps at this render's clock from the CAO terms, sub-agents and entries (opts.noSeen: U8 off)
+    ui.seen = seenStep(
+      ui.seen,
+      [...terms, ...subs, ...entries].map((e) => ({ address: e.address, state: e.state })),
+      clock,
+    );
     const tree = buildTree({
       agents: entries,
       caoTerms: terms,
@@ -816,9 +878,16 @@ function world(opts = {}) {
       helperFolds: ui.helperFolds,
       folds,
       options,
+      ...(opts.noSeen ? {} : { seen: ui.seen }),
     });
-    return opts.unsorted ? unsort(tree) : tree;
+    // opts.timeText (the negative control's path): the drawn text published on each line, so the lines move with time
+    const shown = opts.timeText
+      ? { ...tree, lines: tree.lines.map((l) => (Number.isFinite(l.timeAt) ? { ...l, time: formatAge(clock - l.timeAt) } : l)) }
+      : tree;
+    return opts.unsorted ? unsort(shown) : shown;
   };
+  // U8: tree-side.tick as tree-side writes it (opts.slowTick: stuck at 15 s)
+  const tickOf = (lines) => (opts.slowTick ? 15_000 : tickPeriod({ visible: true, seconds: hasSeconds(lines, clock) }));
   const write = () => {
     const tree = ui.layout === "tree" ? build() : null;
     fs.writeFileSync(
@@ -827,7 +896,7 @@ function world(opts = {}) {
         "caowin.colors": ui.colors,
         "caowin.cao": { auth: false, unreachable: fake.downed },
         "caowin.dialog": ui.until ? { name: "d", until: ui.until } : null,
-        ...(tree ? { "tree-side.lines": tree.lines, "tree-side.order": tree.order } : {}),
+        ...(tree ? { "tree-side.lines": tree.lines, "tree-side.order": tree.order, "tree-side.tick": tickOf(tree.lines) } : {}),
         "caowin.selection": ui.selection,
         "caowin.rside": ui.rside,
         "caowin.flowsView": { rows: [], at: 1 },
@@ -1006,11 +1075,13 @@ function world(opts = {}) {
     if (cmd === "herdr-app" && args[0] === "do" && args[1] === "space.new") {
       const spec = JSON.parse(args[2]);
       const address = `${spec.machine ? `${spec.machine}/` : ""}t${10 + started.length}`;
-      started.push({ address, name: spec.name, folder: spec.folder, state: spec.argv.at(-1), machine: spec.machine });
+      started.push({ address, name: spec.name, folder: spec.folder, state: spec.argv.at(-1), machine: spec.machine, since: clock });
       // opts.toastStays: T8's first start shows a toast that never ends
       if (opts.toastStays && spec.name === "m8") ui.toasts.push({ from: clock, until: Infinity });
       out = { status: 0, stdout: JSON.stringify({ space: "s", tab: "b", terminal: started.at(-1).address }) };
     } else if (cmd === "herdr-app" && args[0] === "do" && args[1] === "layout.switch") {
+      // U8: shown again, tree's mods start fresh: no first-seen memory (opts.seenKept: kept, as a stored one would be)
+      if (args.at(-1) === "tree" && ui.layout !== "tree" && !opts.seenKept) ui.seen = new Map();
       ui.layout = args.at(-1);
       if (!opts.swapKeeps) Object.assign(ui, { form: null, help: false }); // a layout switch closes windows; the lease stays
     } else if (cmd === "herdr-app" && args[1] === "terminal.kill") {
@@ -1063,12 +1134,15 @@ function world(opts = {}) {
       // a turn stand-in (sh -c TURN stand-in <from> <to> <text>) ends in <to> with its text on screen (opts.t5Unsorted:
       // idle, so w6 sorts below w5); the others report nothing
       const prog = args.slice(args.indexOf("--") + 1);
-      const state = prog.length > 3 ? (opts.t5Unsorted ? "idle" : prog[5]) : undefined;
+      // U8: an until stand-in (sh -c UNTIL stand-in <from> <to> <file>) reports <from> until <file> exists
+      const until = prog.length > 3 && prog[2].includes("while [ ! -e") ? prog[6] : null;
+      const state = prog.length > 3 ? (until ? prog[4] : opts.t5Unsorted ? "idle" : prog[5]) : undefined;
       caoRun.push({
         address: `cao-local/s${caoRun.length}`,
         labels: labels(args.filter((a, i) => args[i - 1] === "--label")),
         state,
-        text: prog[6] || null,
+        text: until ? null : prog[6] || null,
+        ...(until ? { until, to: prog[5] } : {}),
       });
       out = { status: 0, stdout: JSON.stringify({ address: caoRun.at(-1).address }) };
     }
@@ -1095,7 +1169,8 @@ function world(opts = {}) {
     pointer,
     shotDir: path.join(root, "shots"),
     log: (l) => lines.push(l),
-    sleep: async (ms) => (clock += ms),
+    // U8: time passes for tree-side too: each sleep is followed by a render (shared.json written at the new clock)
+    sleep: async (ms) => ((clock += ms), write()),
     now: () => clock,
     runGit: (args, o) => (gitCalls.push([args, o.cwd]), { status: 0 }),
   };
@@ -1103,8 +1178,9 @@ function world(opts = {}) {
 }
 
 const byId = (results) => Object.fromEntries(results.map((r) => [r.id, r]));
-// the layout switches of a run: C1, C8 (main, cao), then T1 to T8 each tree and back to cao, then C4
-const SWITCHES = ["cao", "main", "cao", ...Array.from({ length: 8 }, () => ["tree", "cao"]).flat(), "main"];
+// the layout switches of a run: C1, C8 (main, cao), then T1 to T8 each tree and back to cao, T9 tree, cao and tree (its
+// mod restart), cao, then C4
+const SWITCHES = ["cao", "main", "cao", ...Array.from({ length: 9 }, () => ["tree", "cao"]).flat(), "tree", "cao", "main"];
 const keysFolded = (w) => Object.keys(w.ui.folds).some((k) => k.endsWith("/folders/keys"));
 
 test("a good run: the welcome closed by one click on its x, then every case ok with a screenshot, its notes printed", async () => {
@@ -1159,7 +1235,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   // T8: m8 and m8b in the long-named repository's main, s8 in a8f, f8 in its feat-x; h8 under s8; cao-t8's s8c and w8c
   const a8 = path.join(w.run.root, "repos", T8.repo);
   const a8f = path.join(w.run.root, "folders", "a8f");
-  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").slice(-4), [
+  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").slice(-5, -1), [
     ["herdr-app", ...normalStandInArgs("m8", "idle", a8)],
     ["herdr-app", ...normalStandInArgs("s8", "idle", a8f)],
     ["herdr-app", ...normalStandInArgs("m8b", "idle", a8)],
@@ -1236,14 +1312,38 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
       ["hc", ...subAgentArgs("t22", "idle", { name: "h8" })],
     ],
   );
-  // T6, T7, then T8: f8 when it merges the line again, then in its finally everything it started (f8 again)
+  // T6, T7, then T8: f8 when it merges the line again, then in its finally everything it started (f8 again); T9 last
   assert.deepEqual(
     w.calls.filter((c) => c[2] === "terminal.kill").map((c) => c.at(-1)),
     [
       ...["t50", "t51", "t52", "t53", "cao-local/s3", "cao-local/s4", "cao-local/s5"],
       ...["t24", "t21", "t22", "t54", "cao-local/s6", "cao-local/s7", "t23", "t24"],
+      ...["t25", "cao-local/s8", "cao-local/s9"],
     ],
   );
+  // T9 (U8): n9 (idle, a pane) in a9f; cao-t9's s9c and w9c (no pane), w9c working until <root>/t9-flag, then idle;
+  // the flag removed in the finally; its two screenshots
+  const flag = path.join(w.run.root, "t9-flag");
+  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").at(-1), [
+    "herdr-app",
+    ...normalStandInArgs(T9.agent, "idle", path.join(w.run.root, "folders", T9.folder)),
+  ]);
+  assert.deepEqual(
+    w.calls.filter((c) => c[0] === "hc" && c.includes("cao.session=cao-t9")),
+    [
+      ["hc", ...standInArgs("cao-t9", "s9c", { labels: { "cao.profile": "supervisor", "cao.window": "s9c" } })],
+      [
+        "hc",
+        ...standInArgs("cao-t9", "w9c", {
+          labels: { "cao.caller": "s9c", "cao.profile": "developer", "cao.window": "w9c" },
+          state: ["working", "idle"],
+          until: flag,
+        }),
+      ],
+    ],
+  );
+  assert.equal(fs.existsSync(flag), false, "T9's finally removed its flag");
+  for (const f of ["T9-load.png", "T9-counting.png", "T9.png"]) assert.ok(fs.existsSync(path.join(w.options.shotDir, f)), f);
   assert.equal(w.settingsHelpers(), "show");
   assert.ok(w.calls.some((c) => c[2] === "overlay.close"));
   assert.equal(w.ui.peek, false);
@@ -1369,7 +1469,7 @@ test("a case whose state never comes is a FAIL with its reason after the poll ti
   assert.equal(c2.status, "fail");
   assert.match(c2.problems.join(), /cao-beta/);
   assert.ok(w.lines.includes("FAIL C2 CAO sessions appear"));
-  assert.equal(results.length, 18);
+  assert.equal(results.length, IDS.length);
 });
 
 test("a tree that never groups the repository fails T2 with what is missing; C3 and C4 still run", async () => {
@@ -1790,6 +1890,64 @@ test("T8: a Sessions click that marks nothing fails T8 (Q119 B); the 120 px resi
   assert.match(r.T8.problems.join("; "), /cao:cao-t8 is not marked/);
   assert.ok(fs.existsSync(path.join(w.options.shotDir, "T8-marked.png")), "the shot is taken on a failed mark too");
   t8Cleanup(w, { resized: true });
+});
+
+// ---------- U8 (T9): time in state in the real window ----------
+// T9's finally on every outcome: its flag removed, n9, s9c and w9c killed, back to cao; C10, C3 and C4 still run.
+const t9Cleanup = (w) => {
+  assert.equal(fs.existsSync(path.join(w.run.root, "t9-flag")), false, "flag removed");
+  const kills = w.calls.filter((c) => c[2] === "terminal.kill").map((c) => c.at(-1));
+  assert.deepEqual(kills.slice(-3), ["t25", "cao-local/s8", "cao-local/s9"]);
+  assert.equal(w.ui.layout, "main", "C10, C3 and C4 still ran");
+};
+
+test("T9: lines with no timeAt (U8 off) fail T9 at load, naming n9's line; the finally runs", async () => {
+  const w = world({ noSeen: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T9.problems.join("; "), /dir:\|.*\/folders\/a9f has no time \(timeAt undefined\)/);
+  t9Cleanup(w);
+  assert.equal(r.C10.status, "ok");
+});
+
+test("T9: a worker that never sees its flag fails T9 with no time on w9c", async () => {
+  const w = world({ flagIgnored: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.T9.problems.slice(0, 1), ["cao-local/s9 has no time (timeAt null)"]);
+  t9Cleanup(w);
+});
+
+test("T9: a timer stuck at 15 s fails T9 on tree-side.tick (Q126 B)", async () => {
+  const w = world({ slowTick: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.T9.problems.slice(0, 1), ["tree-side.tick is 15000, wanted 1000"]);
+  t9Cleanup(w);
+});
+
+test("T9: the drawn text in the published lines (the negative control's path) fails T9 on the equal-lines read (R8.12)", async () => {
+  const w = world({ timeText: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.T9.problems.slice(0, 1), ["tree-side.lines changed in 3 s with no state change (R8.12)"]);
+  assert.ok(fs.existsSync(path.join(w.options.shotDir, "T9-counting.png")));
+  t9Cleanup(w);
+});
+
+test("T9: first-seen times kept over a mod restart fail T9 on w9c after the switch back (AC6.2.3)", async () => {
+  const w = world({ seenKept: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T9.problems.join("; "), /^after the mod restart: cao-local\/s9 has timeAt \d+, wanted none/);
+  t9Cleanup(w);
+});
+
+test("T9: a stand-in that cannot start fails T9 before tree is shown; the finally kills what started and removes the flag", async () => {
+  const w = world();
+  const inner = w.options.runIsoFn;
+  w.options.runIsoFn = (run, cmd, args) => (args.includes("cao.window=w9c") ? { status: 1, stderr: "no core" } : inner(run, cmd, args));
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T9.problems.join("; "), /hc run.*no core/);
+  const kills = w.calls.filter((c) => c[2] === "terminal.kill").map((c) => c.at(-1));
+  assert.deepEqual(kills.slice(-2), ["t25", "cao-local/s8"], "n9 and s9c, started before the failure");
+  assert.equal(fs.existsSync(path.join(w.run.root, "t9-flag")), false);
+  assert.equal(r.C4.status, "ok");
 });
 
 test("C10: a click stamp in cao, or a row that selects nothing, fails C10", async () => {
