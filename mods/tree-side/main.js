@@ -36,6 +36,13 @@
 // ({key, y, height}) once. A click with no team line yet waits until the line appears; another selection cancels it.
 // The lines sit in their own bounded scroll area under the fixed "Agents" header. No fetch of its own; no timer or spawn
 // beyond one one-shot `cx.timer.after(0)` redraw per scroll step (2 per reveal), as notify throws in render [Q111 A].
+// U7: path compression (buildTree's options.compress, always on): a heading with exactly one child shares its line with
+// it, down the chain, parts joined by " \u00b7 " (PART_SEP); a chain ending in one agent is a merged agent line (its mark
+// and CAO context left, no name; a CAO one says `supervisor`), with its helpers, sub-agents and workers below. A merged
+// line too long for its row is cut in the middle by Herdr's text_ellipsis_middle [Q118 A]; other lines keep the end
+// cut. A click on an open merged heading folds its deepest heading [Q116 A]; on a folded one it removes all its keys
+// from "tree-side.folds" (read-modify-write). A merged agent line has no fold [Q117 A]: a click focuses or peeks its
+// agent. No new key, timer, spawn or command.
 // It never runs fetch, writes a file, or writes a caowin.* key; hc only as ["read", address]. Props: machine and
 // caoPort (unused yet), hiddenRootProfiles and talkableProfiles (as cao.json, for classify).
 import { View, div } from "gpui-kit";
@@ -46,7 +53,7 @@ import {
 import { shapeMark } from "./ui.js";
 import { sessionSelection } from "./agents.js";
 import {
-  REFRESH_MS, buildTree, caoInput, capFolds, capHelpers, clickAction, contextLeft, dueLookups, dueReads, lookupRepo,
+  PART_SEP, REFRESH_MS, buildTree, caoInput, capFolds, capHelpers, clickAction, contextLeft, dueLookups, dueReads, lookupRepo,
   lookupStep, normalEntries, orderChanged, placeSubAgents, publishOrder, readFolds, readHelperFolds, readStep, refreshTick,
   repoKey, revealScrollStep, revealTick, toAgentEntries, toSubAgentEntries, toggleFold, toggleHelpers, unfoldKeys,
 } from "./tree.js";
@@ -144,6 +151,16 @@ export default class TreeSide extends View {
     cx.notify();
   }
 
+  // U7 (W3): a folded merged heading's click removes all its keys, the same read-modify-write as toggle.
+  unfold(keys, cx) {
+    try {
+      localStorage.setItem(FOLDS_KEY, JSON.stringify(capFolds(unfoldKeys(loadFolds(), keys))));
+    } catch {
+      return;
+    }
+    cx.notify();
+  }
+
   // U9: the same read-modify-write for one starter's helpers.
   toggleHelper(starter, folded, cx) {
     try {
@@ -179,8 +196,16 @@ export default class TreeSide extends View {
     }
   }
 
-  // Headings and (U9) helpers lines: a marker, the label, a click that folds or unfolds. U6: a marked heading (the
-  // selected CAO session's) has the selected background.
+  // U7 (W2, W6): a line's text, its parts joined by PART_SEP. A merged line too long for its row is cut in the middle by
+  // Herdr (text_ellipsis_middle; probe P1: no companion needed) [Q118 A]; other lines keep the end cut.
+  lineText(line) {
+    const text = div().flex_1().min_w(0);
+    const merged = line.kind === "merged-heading" || line.kind === "merged-agent";
+    return (merged ? text.text_ellipsis_middle() : text.truncate()).child(line.parts.join(PART_SEP));
+  }
+
+  // Headings, (U7) merged headings and (U9) helpers lines: a marker, the label, a click that folds or unfolds. U6: a
+  // marked heading (the selected CAO session's) has the selected background.
   headingView(t, line) {
     return h_flex().id(`tree-${line.key}`).h(22).pr(8).pl(8 + line.depth * 14).gap(6).items_center().text_size(12).rounded(6)
       .when(line.marked === true, (e) => e.bg(t.selected))
@@ -188,10 +213,21 @@ export default class TreeSide extends View {
       .on_click((_e, cx) => {
         const action = clickAction(line);
         if (action.fold) this.toggle(action.fold, cx);
+        else if (action.unfold) this.unfold(action.unfold, cx);
         else if (action.helpers) this.toggleHelper(action.helpers, action.folded, cx);
       })
       .child(div().flex_none().w(8).child(line.folded ? ">" : "v"))
-      .child(div().flex_1().min_w(0).truncate().child(line.parts.join(" ")));
+      .child(this.lineText(line));
+  }
+
+  // The agent row's trailing part, for agent and merged-agent lines: the mark, then on a CAO line the context left.
+  agentTail(t, line) {
+    return [
+      shapeMark(line.mark, t),
+      // U5 (M2): fixed width so marks keep one column; nothing when unknown
+      ...(line.isCao ? [div().flex_none().w(30).text_size(11).text_color(t.muted)
+        .child(Number.isFinite(line.contextPercent) ? `${line.contextPercent}%` : "")] : []),
+    ];
   }
 
   // "No agents" (U11): dim, the height of a heading line, no click.
@@ -200,20 +236,21 @@ export default class TreeSide extends View {
       .child(div().flex_1().min_w(0).truncate().child(line.parts.join(" ")));
   }
 
+  // Agent and (U7) merged agent lines: the text, the mark, the context column; a click focuses or peeks. A merged agent
+  // line has no fold [Q117 A]. U6/U7: a marked one (`cao-A \u00b7 supervisor`, the selected CAO session) has the selected
+  // background, as a heading.
   lineView(t, line) {
-    if (line.kind === "heading" || line.kind === "helpers") return this.headingView(t, line);
+    if (line.kind === "heading" || line.kind === "merged-heading" || line.kind === "helpers") return this.headingView(t, line);
     if (line.kind === "empty") return this.emptyView(t, line);
     return h_flex().id(`tree-${line.key}`).h(26).pr(8).pl(8 + line.depth * 14).gap(6).items_center().text_size(12.5).rounded(6)
+      .when(line.marked === true, (e) => e.bg(t.selected))
       .cursor_pointer().hover((st) => st.bg(t.hover))
       .on_click(() => {
         const action = clickAction(line);
         if (action.command) run(action.command, action.args);   // fire-and-forget: run() returns nothing
       })
-      .child(div().flex_1().min_w(0).truncate().child(line.parts.join(" ")))   // truncates: the agent's name
-      .child(shapeMark(line.mark, t))
-      // U5 (M2): the context left after the mark, fixed width so marks keep one column; nothing when unknown
-      .children(line.isCao ? [div().flex_none().w(30).text_size(11).text_color(t.muted)
-        .child(Number.isFinite(line.contextPercent) ? `${line.contextPercent}%` : "")] : []);
+      .child(this.lineText(line))
+      .children(this.agentTail(t, line));
   }
 
   render(cx) {
@@ -242,6 +279,7 @@ export default class TreeSide extends View {
       props: { hiddenRootProfiles: p.hiddenRootProfiles, talkableProfiles: p.talkableProfiles },
       subAgents: placement, helperFolds: loadHelperFolds(),
       options: {
+        compress: true,   // U7: one-child chains on one line, also in the reveal's build (it spreads input)
         helpers: typeof layoutOptions === "function" ? layoutOptions()?.helpers : undefined,
         selection: sessionSelection(shared(SELECTION_KEY))?.name ?? null,
       },

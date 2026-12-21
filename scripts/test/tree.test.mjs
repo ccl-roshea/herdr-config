@@ -6,8 +6,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   MAX_READS,
+  PART_SEP,
   READ_TTL_MS,
   buildTree,
+  compressLines,
+  lineHas,
   caoInput,
   capFolds,
   capHelpers,
@@ -2224,4 +2227,281 @@ test("sessionClickAction (TC6.25, Q113 X): a bad address focuses (upstream path)
   sessionClickAction("cao-local/x", agentList, paneList);
   sessionClickAction("cao-local/z", agentList, paneList);
   assert.equal(JSON.stringify([agentList, paneList]), before);
+});
+
+// ---------- U7: path compression (one-child chains on one line) ----------
+// Repository herdr-config (/w/herdr-config/.git) with worktrees main (/w/herdr-config) and feat-x.
+const HC_DIR = "/w/herdr-config/.git";
+const REPO_KEY = `repo:${HC_DIR}`;
+const MAIN_KEY = "wt:/w/herdr-config";
+const FEAT = "/w/herdr-config-feat-x";
+const hcRepos = () =>
+  new Map([
+    ["|/w/herdr-config", facts(HC_DIR, "/w/herdr-config", "main")],
+    [`|${FEAT}`, facts(HC_DIR, FEAT, "feat-x")],
+  ]);
+const inMain = (address, over = {}) => local(address, "/w/herdr-config", { spaceName: address, ...over });
+const squeezed = (agents, more = {}) =>
+  buildTree({ agents, repos: hcRepos(), home: HOME, ...more, options: { compress: true, ...more.options } });
+const cut = (lines) => lines.map((l) => [l.kind, l.depth, l.parts.join(PART_SEP), l.target?.address ?? l.key]);
+// TC7.4: CAO session cao-A, supervisor s (no pane) with workers w1 (idle) and w2 (blocked).
+const t74Terms = (sOver = {}) => team(sup("s", sOver), wrk("w1", "s"), wrk("w2", "s", { state: "blocked" }));
+const t74 = (more = {}) =>
+  caoTree(t74Terms(), { context: new Map([["cao-local/s", 42]]), ...more, options: { compress: true, ...more.options } });
+
+test("PART_SEP (TC7.18): space, middle dot, space", () => {
+  assert.equal(PART_SEP, " \u00b7 ");
+});
+
+test("buildTree compress (TC7.1): one worktree, one agent: one merged-agent line, keys top first, no name in parts", () => {
+  const { lines } = squeezed([inMain("t1")]);
+  assert.deepEqual(lines, [
+    {
+      key: REPO_KEY,
+      keys: [REPO_KEY, MAIN_KEY],
+      kind: "merged-agent",
+      parts: ["herdr-config", "main"],
+      agentName: "t1",
+      depth: 0,
+      mark: "ring",
+      target: { address: "t1", hasPane: true },
+    },
+  ]);
+});
+
+test("buildTree compress (TC7.2): a repository with two worktrees keeps its line; each worktree is a merged-agent at depth 1", () => {
+  const repos = new Map([...hcRepos(), ["|/a/herdr-config", facts("/a/herdr-config/.git", "/a/herdr-config", "main")]]);
+  const agents = [inMain("t1"), local("t2", FEAT, { spaceName: "t2" }), local("t3", "/a/herdr-config", { spaceName: "t3" })];
+  assert.deepEqual(cut(squeezed(agents, { repos }).lines), [
+    ["merged-agent", 0, "herdr-config \u00b7 main", "t3"],
+    ["heading", 0, "w/herdr-config", REPO_KEY],
+    ["merged-agent", 1, "feat-x", "t2"],
+    ["merged-agent", 1, "main", "t1"],
+  ]);
+});
+
+test("buildTree compress (TC7.3): notes with a and b: notes keeps its line; a and b are merged-agent lines at depth 1", () => {
+  const agents = [local("t1", "/home/x/notes/a", { spaceName: "t1" }), local("t2", "/home/x/notes/b", { spaceName: "t2" })];
+  assert.deepEqual(cut(squeezed(agents).lines), [
+    ["heading", 0, "notes", "dir:|/home/x/notes"],
+    ["merged-agent", 1, "a", "t1"],
+    ["merged-agent", 1, "b", "t2"],
+  ]);
+});
+
+test("buildTree compress (TC7.4): cao-A with only its supervisor on top is `cao-A \u00b7 supervisor`; workers right under it", () => {
+  const { lines } = t74();
+  assert.deepEqual(cut(lines), [
+    ["merged-agent", 0, "cao-A \u00b7 supervisor", "cao-local/s"],
+    ["agent", 1, "w2", "cao-local/w2"],
+    ["agent", 1, "w1", "cao-local/w1"],
+  ]);
+  assert.equal(lines[0].key, "cao:cao-A");
+  assert.deepEqual(lines[0].keys, ["cao:cao-A"]);
+  assert.equal(lines[0].isCao, true);
+  assert.equal(lines[0].contextPercent, 42);
+});
+
+test("buildTree compress (TC7.5): the CAO line says supervisor whatever the tab; agentName keeps the dropped name", () => {
+  const cao = caoTree(team(sup("s", { window: "conductor-774e" })), { options: { compress: true } }).lines[0];
+  assert.deepEqual([cao.parts, cao.agentName], [["cao-A", "supervisor"], "conductor-774e"]);
+  const tabbed = squeezed([inMain("t1", { tabName: "fixer" })]).lines[0];
+  assert.deepEqual([tabbed.parts, tabbed.agentName], [["herdr-config", "main"], "fixer"]);
+});
+
+test("buildTree compress (TC7.6): an agent never merges with its helpers line or sub-agents; with a sibling it stays an agent", () => {
+  const raw = [terminal("t6", { cwd: "/w/herdr-config" }), subRec("h1", "t6", { cwd: "/w/herdr-config" })];
+  const more = { repos: hcRepos(), options: { compress: true } };
+  assert.deepEqual(cut(subWorld({ agents: [named("t6")], raw, ...more }).lines), [
+    ["merged-agent", 0, "herdr-config \u00b7 main", "t6"],
+    ["helpers", 1, "1 helper", "helpers:t6"],
+    ["agent", 1, "h1", "h1"],
+  ]);
+  const two = subWorld({ agents: [named("t6"), named("t7")], raw: [...raw, terminal("t7", { cwd: "/w/herdr-config" })], ...more });
+  assert.deepEqual(cut(two.lines), [
+    ["merged-heading", 0, "herdr-config \u00b7 main", REPO_KEY],
+    ["agent", 1, "t6", "t6"],
+    ["helpers", 2, "1 helper", "helpers:t6"],
+    ["agent", 2, "h1", "h1"],
+    ["agent", 1, "t7", "t7"],
+  ]);
+});
+
+// TC7.7: one mixed input: two repositories (one split), folders with a sub-agent and an orphan, a CAO team, a remote agent.
+function mixed(compress) {
+  const repos = new Map([
+    ["|/w/r1", facts("/w/r1/.git", "/w/r1", "main")],
+    ["|/w/r1-feat", facts("/w/r1/.git", "/w/r1-feat", "feat")],
+    ["|/w/r2", facts("/w/r2/.git", "/w/r2", "main")],
+  ]);
+  const cwd = { t1: "/w/r1", t2: "/w/r1-feat", t3: "/w/r2", t4: "/f/a", t5: "/f/b", t6: "/f/b", "m2/t9": "/x" };
+  const raw = [
+    ...Object.entries(cwd).map(([a, c]) => terminal(a, { cwd: c })),
+    subRec("h1", "t4", { cwd: "/f/a" }),
+    subRec("o1", "t99", { cwd: "/g" }),
+    caoRaw("s", { profile: "supervisor", window: "s" }),
+    caoRaw("w1", { profile: "developer", window: "w1", caller: "Ts" }),
+  ];
+  const agents = Object.keys(cwd).map((a) => named(a));
+  return subWorld({ agents, raw, repos, ...(compress ? { options: { compress: true } } : {}) });
+}
+const agentRows = (lines) => lines.filter((l) => l.kind === "agent" || l.kind === "merged-agent").map((l) => l.target.address);
+
+test("buildTree compress (TC7.7): same order, same agents in the same relative order, every heading key on exactly one line", () => {
+  const plain = mixed(false);
+  const packed = mixed(true);
+  assert.deepEqual(packed.order, plain.order);
+  assert.deepEqual(agentRows(packed.lines), agentRows(plain.lines));
+  const headingKeys = plain.lines.filter((l) => l.kind === "heading").map((l) => l.key);
+  for (const k of headingKeys) assert.equal(packed.lines.filter((l) => lineHas(l, k)).length, 1, k);
+  const mergedAway = (l) => (l.kind === "merged-heading" ? l.keys.length - 1 : l.kind === "merged-agent" ? l.keys.length : 0);
+  const away = packed.lines.reduce((n, l) => n + mergedAway(l), 0);
+  assert.ok(away > 0);
+  assert.equal(packed.lines.length, plain.lines.length - away);
+});
+
+test("buildTree compress (TC7.8): one worktree, two agents: a merged-heading, open, both agents at depth 1", () => {
+  const { lines } = squeezed([inMain("t1"), inMain("t2")]);
+  assert.deepEqual(cut(lines), [
+    ["merged-heading", 0, "herdr-config \u00b7 main", REPO_KEY],
+    ["agent", 1, "t1", "t1"],
+    ["agent", 1, "t2", "t2"],
+  ]);
+  assert.deepEqual([lines[0].keys, lines[0].folded, lines[0].mark, lines[0].target], [[REPO_KEY, MAIN_KEY], false, "none", null]);
+});
+
+test("clickAction (TC7.9, Q116 A): an open merged-heading folds its deepest key; folded it hides its agents, order keeps them", () => {
+  const two = [inMain("t1"), inMain("t2")];
+  const action = clickAction(squeezed(two).lines[0]);
+  assert.deepEqual(action, { command: null, fold: MAIN_KEY });
+  const shut = squeezed(two, { folds: { [action.fold]: true } });
+  assert.deepEqual(cut(shut.lines), [["merged-heading", 0, "herdr-config \u00b7 main", REPO_KEY]]);
+  assert.equal(shut.lines[0].folded, true);
+  assert.deepEqual(shut.order, ["t1", "t2"]);
+});
+
+test("clickAction (TC7.10): folded by any of its keys; the click unfolds every key of the line; inputs unchanged", () => {
+  const folds = { [REPO_KEY]: true };
+  const before = JSON.stringify(folds);
+  const line = squeezed([inMain("t1"), inMain("t2")], { folds }).lines[0];
+  assert.equal(line.folded, true);
+  const action = clickAction(line);
+  assert.deepEqual(action, { command: null, unfold: [REPO_KEY, MAIN_KEY] });
+  assert.deepEqual(unfoldKeys(folds, action.unfold), {});
+  assert.equal(JSON.stringify(folds), before);
+  assert.deepEqual(line.keys, [REPO_KEY, MAIN_KEY]);
+});
+
+test("clickAction (TC7.11): a merged-agent line runs its agent's command: focus with a pane, peek without", () => {
+  assert.deepEqual(clickAction(squeezed([inMain("t1")]).lines[0]), { command: "agent.focus", args: { terminal: "t1" } });
+  assert.deepEqual(clickAction(t74().lines[0]), { command: "terminal.peek", args: { terminal: "cao-local/s" } });
+});
+
+test("buildTree compress (TC7.12): the merged-agent line keeps the agent's mark; context only on a CAO line, null when unknown", () => {
+  const cao = t74({ context: new Map() }).lines[0];
+  assert.equal(cao.contextPercent, null);
+  assert.equal(cao.mark, "ring");
+  const plain = squeezed([inMain("t1", { state: "blocked" })]).lines[0];
+  assert.equal("contextPercent" in plain, false);
+  assert.equal(plain.mark, "bang");
+});
+
+test("buildTree compress (TC7.13, Q116 A): a fold on the deepest key survives a split and shows again after the merge", () => {
+  const F = { [MAIN_KEY]: true };
+  const before = JSON.stringify(F);
+  const merged = [inMain("t1"), inMain("t2")];
+  const shut = squeezed(merged, { folds: F }).lines;
+  assert.deepEqual(cut(shut), [["merged-heading", 0, "herdr-config \u00b7 main", REPO_KEY]]);
+  assert.equal(shut[0].folded, true);
+  const split = squeezed([...merged, local("t3", FEAT, { spaceName: "t3" })], { folds: F }).lines;
+  assert.deepEqual(cut(split), [
+    ["heading", 0, "herdr-config", REPO_KEY],
+    ["merged-agent", 1, "feat-x", "t3"],
+    ["heading", 1, "main", MAIN_KEY],
+  ]);
+  assert.deepEqual([split[0].folded, split[2].folded], [false, true]);
+  assert.equal(squeezed(merged, { folds: F }).lines[0].folded, true);
+  assert.equal(JSON.stringify(F), before);
+});
+
+const agentAt = (address) => ({ key: `agent:${address}`, kind: "agent", mark: "ring", target: { address, hasPane: true } });
+
+test("compressLines (TC7.14): a depth-3 chain to an agent is one line; its children move up; a gap in depth never merges", () => {
+  const h = (key, depth) => ({ ...heading(key, key, depth) });
+  const a = (address, depth) => ({ ...agentAt(address), parts: [address], depth });
+  const helpers = { key: "helpers:a", kind: "helpers", parts: ["1 helper"], depth: 4, mark: "none", folded: false, starter: "a" };
+  const chain = [h("h0", 0), h("h1", 1), h("h2", 2), a("a", 3), { ...helpers, target: null }, a("s", 4)];
+  const input = [...chain, h("h3", 0), a("b", 1), a("c", 1), h("h4", 0), a("e", 2)];
+  const out = compressLines(input);
+  assert.deepEqual(cut(out), [
+    ["merged-agent", 0, "h0 \u00b7 h1 \u00b7 h2", "a"],
+    ["helpers", 1, "1 helper", "helpers:a"],
+    ["agent", 1, "s", "s"],
+    ["heading", 0, "h3", "h3"],
+    ["agent", 1, "b", "b"],
+    ["agent", 1, "c", "c"],
+    ["heading", 0, "h4", "h4"],
+    ["agent", 2, "e", "e"],
+  ]);
+  assert.deepEqual(out[0].keys, ["h0", "h1", "h2"]);
+});
+
+test("compressLines (TC7.15): empty, No agents, an empty heading, plain lines unchanged; not a list is an error; input untouched", () => {
+  assert.deepEqual(compressLines([]), []);
+  assert.deepEqual(compressLines([EMPTY]), [EMPTY]);
+  const lone = heading("cao:cao-local", "cao-local", 0);
+  const remote = { key: "agent:m2/t1", kind: "agent", parts: ["x"], depth: 0, mark: "ring", target: { address: "m2/t1", hasPane: true } };
+  const plain = [lone, remote];
+  const before = JSON.stringify(plain);
+  const out = compressLines(plain);
+  assert.deepEqual(out, plain);
+  assert.notEqual(out[0], plain[0], "new line objects");
+  assert.equal(JSON.stringify(plain), before);
+  for (const bad of [null, "x"]) assert.equal(compressLines(bad).kind, "error");
+});
+
+test("lineHas (TC7.16) and U6 on merged lines: the mark, revealKeys, teamRange", () => {
+  const lines = t74({ options: { selection: "cao-A" } }).lines;
+  assert.deepEqual(marked(lines), [["cao:cao-A", true]]);
+  assert.deepEqual(revealKeys(lines, "cao:cao-A"), ["cao:cao-A"]);
+  assert.deepEqual(teamRange(lines, "cao:cao-A"), { first: 0, last: 2 });
+  const tgt = { address: "cao-local/s", hasPane: false };
+  const chain = [
+    { key: "m:a", keys: ["m:a", "m:b"], kind: "merged-heading", parts: ["a", "b"], depth: 0, mark: "none", target: null, folded: false },
+    { key: "x:1", keys: ["x:1", "cao:cao-A"], kind: "merged-agent", parts: ["x", "cao-A"], depth: 1, mark: "ring", target: tgt },
+    { key: "agent:w", kind: "agent", parts: ["w"], depth: 2, mark: "ring", target: { address: "w", hasPane: false } },
+    heading("h:z", "z", 0),
+  ];
+  assert.deepEqual(revealKeys(chain, "cao:cao-A"), ["cao:cao-A", "x:1", "m:a", "m:b"]);
+  assert.deepEqual(teamRange(chain, "cao:cao-A"), { first: 1, last: 2 });
+  assert.equal(lineHas(chain[1], "x:1"), true);
+  assert.equal(lineHas(chain[1], "cao:cao-A"), true);
+  assert.equal(lineHas(chain[2], "cao:cao-A"), false);
+  assert.equal(lineHas(chain[3], "h:z"), true);
+  for (const bad of [null, "x", undefined]) assert.equal(lineHas(bad, "h:z"), false);
+});
+
+test("buildTree compress (TC7.17, Q117 A): a stored fold on a merged-agent's heading waits; it folds the heading after a split", () => {
+  const folds = { "cao:cao-A": true };
+  const before = JSON.stringify(folds);
+  const merged = t74({ folds }).lines;
+  assert.equal(merged[0].kind, "merged-agent");
+  assert.ok(!merged[0].folded);
+  assert.equal(merged.length, 3, "workers shown");
+  assert.deepEqual(clickAction(merged[0]), { command: "terminal.peek", args: { terminal: "cao-local/s" } });
+  const other = caoRaw("o", { profile: "developer", window: "o" });
+  const splitTerms = team(sup("s"), wrk("w1", "s"), wrk("w2", "s", { state: "blocked" }), other);
+  const split = caoTree(splitTerms, { folds, options: { compress: true } }).lines;
+  assert.deepEqual(cut(split), [["heading", 0, "cao-A", "cao:cao-A"]]);
+  assert.equal(split[0].folded, true);
+  assert.ok(!t74({ folds }).lines[0].folded);
+  assert.equal(t74({ folds }).lines.length, 3);
+  assert.equal(JSON.stringify(folds), before);
+});
+
+test("buildTree compress (TC7.19): an orphan sub-agent alone in its folder is a merged-agent named by the folder only", () => {
+  const { lines } = subWorld({ agents: [], raw: [subRec("o", "t99", { cwd: "/g", name: "helper-o" })], options: { compress: true } });
+  assert.deepEqual(cut(lines), [["merged-agent", 0, "g", "o"]]);
+  assert.equal(lines[0].agentName, "helper-o");
+  assert.equal(lines[0].isSub, true);
 });
