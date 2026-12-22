@@ -1,6 +1,8 @@
 // The smoke test's isolation (BR1.2, BR1.6, BR2.1): one environment builder and one spawner. Every herdr-app, hc,
 // sway, swaymsg, wtype and vpointer call goes through runIso, which always uses isoEnv: an env built from nothing,
 // all inside a short scratch root, so no call can reach the operator's window, compositor, core or Herdr home.
+// U10 (Q139 A): stopScratchSession stops one scratch hc session's core (cao, m2) by `hc server stop` in that session,
+// the one mutating call allowed before the core gate passed, and never once the gate found the operator's core.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -96,6 +98,21 @@ export function writeRunJson(run) {
 export const isMutating = (cmd, args) =>
   (cmd === "hc" && !(args[0] === "server" && args[1] === "status")) || (cmd === "herdr-app" && args[0] === "do");
 
+// U10 (Q139 A): a bare `hc server stop` in a scratch hc session (cao, m2). It may run before the default gate passed, so
+// a dead default core never leaves a session core running: the env (isoEnv: HC_SESSION and XDG_RUNTIME_DIR under the
+// /tmp/hs- root) keeps it off the operator's core, and the run compares the operator's core before and after. It never
+// runs once the gate found the operator's core in the scratch env (run.sameCore).
+const isSessionStop = (cmd, args, session) =>
+  cmd === "hc" && session !== undefined && args.length === 2 && args[0] === "server" && args[1] === "stop";
+
+// Why a call may not run now, or null: a mutating call waits for the core gate, except a session stop (above).
+export function mutateRefusal(run, cmd, args, session) {
+  if (!isMutating(cmd, args)) return null;
+  if (isSessionStop(cmd, args, session)) return run.sameCore ? "the scratch env reached the operator's core" : null;
+  return run.gatePassed ? null : "the scratch core id is not yet proven different from the operator's";
+}
+export const mayMutate = (run, cmd, args, session) => mutateRefusal(run, cmd, args, session) === null;
+
 // hc server status --json -> {pid, coreId}.
 // hc 0.1.22 prints {"core":{"id":...,"name":...},"pid":...,...} (recorded on this machine).
 export function parseCoreStatus(stdout) {
@@ -118,11 +135,37 @@ export function passCoreGate(run, { runIsoFn = runIso } = {}) {
   const r = runIsoFn(run, "hc", ["server", "status", "--json"]);
   if (r.status !== 0) throw new Error(`core gate: scratch hc server status exited ${r.status}: ${(r.stderr || r.stdout || "").trim()}`);
   const { coreId } = parseCoreStatus(r.stdout);
-  if (coreId === run.operator.coreId)
+  if (coreId === run.operator.coreId) {
+    run.sameCore = true; // U10: no session stop runs in this env either
     throw new Error(`core gate: the scratch env reached the same core as the operator (${coreId}); stopping`);
+  }
   run.gatePassed = true;
   run.scratchCoreId = coreId;
   return coreId;
+}
+
+// U10 (Q139 A): stops one scratch hc session's core (cao, m2) with `hc server stop` in that session, through runIsoFn,
+// with no status read first (probe 2026-12-22: with no core it exits 0, prints {"stopped":false} and starts nothing).
+// Outcomes, never throws: stopped, no-core, stop-failed (non-zero exit or spawn error), refused (runIso refused it: a bad
+// session name, a root outside /tmp/hs-, or the operator's core found in this env).
+export function stopScratchSession(run, session, { runIsoFn = runIso } = {}) {
+  if (run?.sameCore) return { kind: "refused", reason: "the scratch env reached the operator's core" };
+  let r;
+  try {
+    r = runIsoFn(run, "hc", ["server", "stop"], { session });
+  } catch (e) {
+    return { kind: "refused", reason: e.message };
+  }
+  if (r?.error) return { kind: "stop-failed", reason: `hc server stop failed: ${r.error.message}` };
+  if (r?.status !== 0)
+    return { kind: "stop-failed", reason: `hc server stop exited ${r?.status}: ${(r?.stderr || r?.stdout || "").trim()}` };
+  let said = null;
+  try {
+    said = JSON.parse(r.stdout);
+  } catch {
+    // exit 0 with no JSON: stopped as far as hc says
+  }
+  return said?.stopped === false ? { kind: "no-core" } : { kind: "stopped" };
 }
 
 function envFor(run, cmd, session) {
@@ -141,8 +184,8 @@ export function runIso(run, cmd, args, { bg = false, pipe = false, timeout = 30_
   if (!PROGRAMS.includes(cmd)) throw new Error(`runIso: ${cmd} is not a smoke-test program`);
   if (session !== undefined && !/^[a-z][a-z0-9-]{0,15}$/.test(session))
     throw new Error(`runIso: bad hc session name ${JSON.stringify(session)}`);
-  if (isMutating(cmd, args) && !run.gatePassed)
-    throw new Error(`runIso: refused ${cmd} ${args.join(" ")}: the scratch core id is not yet proven different from the operator's`);
+  const refusal = mutateRefusal(run, cmd, args, session);
+  if (refusal) throw new Error(`runIso: refused ${cmd} ${args.join(" ")}: ${refusal}`);
   const env = envFor(run, cmd, session);
   const file = cmd === "vpointer" ? VPOINTER : cmd;
   if (!bg) {

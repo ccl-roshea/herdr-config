@@ -3,7 +3,18 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { VPOINTER, isoEnv, makeRoot, newRun, runIso, socketPath, swayEnv } from "../smoke/iso.mjs";
+import {
+  VPOINTER,
+  isoEnv,
+  makeRoot,
+  mayMutate,
+  newRun,
+  passCoreGate,
+  runIso,
+  socketPath,
+  stopScratchSession,
+  swayEnv,
+} from "../smoke/iso.mjs";
 
 // Scratch roots for the tests, each a real short /tmp/hs-test-* root (isoEnv refuses any other), removed after.
 const made = [];
@@ -176,4 +187,79 @@ test("a background start records its pid in the run and in run.json", () => {
   assert.deepEqual(saved, { runner: process.pid, pids: [4242], port: null });
   assert.equal(impl.calls[0].opts.detached, true);
   assert.deepEqual(impl.calls[0].opts.stdio, ["ignore", "ignore", "ignore"]);
+});
+
+// U10 (Q139 A): a scratch hc session's core (cao, m2) stops by `hc server stop` in that session only, through runIso,
+// with no status read first: probe 2026-12-22, `hc server stop` with no core exits 0, prints {"stopped":false} and starts
+// nothing. It may run before the default gate passes (a dead default core), never once the gate found the operator's.
+const answering = (r) => {
+  const calls = [];
+  return { calls, spawnSync: (cmd, args, opts) => (calls.push({ cmd, args, opts }), r), spawn: () => assert.fail("no bg start") };
+};
+const stopIn = (run, r, session = "m2") => {
+  const impl = answering(r);
+  const outcome = stopScratchSession(run, session, { runIsoFn: (rr, cmd, args, opts) => runIso(rr, cmd, args, { ...opts, impl }) });
+  return { outcome, calls: impl.calls };
+};
+
+test("stopScratchSession: hc server stop in that session, in the scratch env, also before the default gate; stopped or no-core", () => {
+  const root = scratch();
+  const run = newRun(root);
+  const stopped = stopIn(run, { status: 0, stdout: '{"stopped":true}\n', stderr: "" });
+  assert.deepEqual(stopped.outcome, { kind: "stopped" });
+  assert.deepEqual(
+    stopped.calls.map((c) => [c.cmd, ...c.args]),
+    [["hc", "server", "stop"]],
+  );
+  assert.deepEqual(stopped.calls[0].opts.env, { ...isoEnv(root), HC_SESSION: "m2" });
+  assert.deepEqual(stopIn(run, { status: 0, stdout: '{"stopped":false}\n', stderr: "" }).outcome, { kind: "no-core" });
+  assert.deepEqual(stopIn(run, { status: 0, stdout: "", stderr: "" }, "cao").outcome, { kind: "stopped" });
+  assert.equal(run.gatePassed, false, "the default gate is left alone");
+});
+
+test("stopScratchSession: a non-zero exit or a spawn error is stop-failed; a bad session, a root outside /tmp/hs- or the operator's core is refused", () => {
+  const run = newRun(scratch());
+  const failed = stopIn(run, { status: 1, stdout: "", stderr: "boom" });
+  assert.deepEqual(failed.outcome, { kind: "stop-failed", reason: "hc server stop exited 1: boom" });
+  assert.equal(
+    stopIn(run, { status: null, stdout: "", stderr: "", error: new Error("spawnSync hc ETIMEDOUT") }).outcome.kind,
+    "stop-failed",
+  );
+  for (const [r, why] of [
+    [run, "bad session"],
+    [newRun(os.homedir()), "not a short scratch root"],
+    [{ ...run, sameCore: true }, "operator's core"],
+  ]) {
+    const { outcome, calls } = stopIn(r, { status: 0, stdout: "" }, why === "bad session" ? "Bad name" : "m2");
+    assert.equal(outcome.kind, "refused", why);
+    assert.equal(calls.length, 0, why);
+  }
+  assert.match(stopIn({ ...run, sameCore: true }, { status: 0 }).outcome.reason, /operator's core/);
+});
+
+test("runIso (Q139 A): only a bare `hc server stop` in a session runs before the default gate; other calls still wait for it", () => {
+  const run = newRun(scratch());
+  const impl = fakeImpl();
+  runIso(run, "hc", ["server", "stop"], { session: "m2", impl });
+  for (const [args, session] of [
+    [["server", "stop"], undefined],
+    [["machine", "add"], "m2"],
+    [["server", "stop", "--json"], "m2"],
+    [["machine", "rm", "m2"], "cao"],
+  ])
+    assert.throws(() => runIso(run, "hc", args, { session, impl }), /not yet proven/, `${args.join(" ")} @${session}`);
+  assert.throws(() => runIso({ ...run, sameCore: true }, "hc", ["server", "stop"], { session: "m2", impl }), /operator's core/);
+  assert.equal(impl.calls.length, 1);
+  assert.equal(mayMutate(run, "hc", ["server", "stop"], "cao"), true);
+  assert.equal(mayMutate({ ...run, gatePassed: true }, "hc", ["machine", "add"], undefined), true);
+});
+
+test("passCoreGate: a scratch env that reaches the operator's core marks the run sameCore, so no session stop runs", () => {
+  const run = { ...newRun(scratch()), operator: { pid: 1, coreId: "c-op" } };
+  const answer = (id) => () => ({ status: 0, stdout: JSON.stringify({ pid: 2, core: { id } }) });
+  assert.throws(() => passCoreGate(run, { runIsoFn: () => ({ status: 1, stdout: "", stderr: "down" }) }), /down/);
+  assert.equal(run.sameCore, undefined, "a dead core is not the operator's");
+  assert.throws(() => passCoreGate(run, { runIsoFn: answer("c-op") }), /same core/);
+  assert.equal(run.sameCore, true);
+  assert.equal(stopScratchSession(run, "m2", { runIsoFn: () => assert.fail("no call") }).kind, "refused");
 });

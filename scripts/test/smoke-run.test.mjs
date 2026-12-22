@@ -47,6 +47,8 @@ function world({ swayUp = true, appUp = true, scratchId = "c-scratch", states = 
     startFake: async () => fake,
     reap: () => [],
     makeRootFn,
+    // every stub pid ran in the newest scratch root (the pid check reads /proc/<pid>/environ in a real run)
+    envOf: () => ({ XDG_RUNTIME_DIR: path.join(made.at(-1), "run") }),
     outDir,
     log: (l) => lines.push(l),
     sleep: async () => {},
@@ -70,19 +72,44 @@ test("findSockets finds the compositor socket and sway's IPC socket among the ru
   assert.equal(findSockets("/tmp/hs-x/run", []), null);
 });
 
+const inRoot = (root) => ({ envOf: () => ({ XDG_RUNTIME_DIR: `${root}/run` }), cmdlineOf: () => null });
+
 test("stopProcesses ends only the run's own pids, by pid, newest first, and forgets them", () => {
-  const run = { pids: [10, 11, 12] };
+  const run = { root: "/tmp/hs-x", pids: [10, 11, 12] };
   const kills = [];
-  stopProcesses(run, (pid, sig) => kills.push([pid, sig]));
+  stopProcesses(run, (pid, sig) => kills.push([pid, sig]), inRoot("/tmp/hs-x"));
   assert.deepEqual(kills, [
     [12, "SIGTERM"],
     [11, "SIGTERM"],
     [10, "SIGTERM"],
   ]);
   assert.deepEqual(run.pids, []);
-  stopProcesses({ pids: [13] }, () => {
-    throw Object.assign(new Error("gone"), { code: "ESRCH" });
-  });
+  stopProcesses(
+    { root: "/tmp/hs-x", pids: [13] },
+    () => {
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    },
+    inRoot("/tmp/hs-x"),
+  );
+});
+
+// Supervisor rule (Q139 A): a saved pid is signalled only when its own env (or, for sway, its command line) shows it
+// ran in this run's root; a reused pid, another root's process or an unreadable one is never signalled.
+test("stopProcesses never signals a pid that does not belong to the run's root", () => {
+  const run = { root: "/tmp/hs-x", pids: [10, 11, 12, 13] };
+  const kills = [];
+  const envOf = (pid) => ({ 10: { XDG_RUNTIME_DIR: "/tmp/hs-x/run" }, 11: { XDG_RUNTIME_DIR: "/run/user/1000" }, 12: null })[pid] ?? null;
+  const cmdlineOf = (pid) =>
+    pid === 13 ? ["sway", "-c", "/tmp/hs-x/sway.conf"] : pid === 12 ? ["sway", "-c", "/tmp/hs-y/sway.conf"] : null;
+  stopProcesses(run, (pid, sig) => kills.push([pid, sig]), { envOf, cmdlineOf });
+  assert.deepEqual(kills, [
+    [13, "SIGTERM"],
+    [10, "SIGTERM"],
+  ]);
+  assert.deepEqual(run.pids, []);
+  const bad = { root: "/home/x", pids: [10] };
+  stopProcesses(bad, (pid, sig) => kills.push([pid, sig]), inRoot("/home/x"));
+  assert.equal(kills.length, 2, "a root outside /tmp/hs- owns nothing");
 });
 
 test("a good run: headless sway from a run-written config, the app on its socket, the gate, the CAO machine, the pointer, the cases, then all stopped", async () => {
@@ -109,10 +136,10 @@ test("a good run: headless sway from a run-written config, the app on its socket
   assert.equal(cases.pointer, w.pointer);
   assert.equal(cases.profile, "developer");
   assert.deepEqual(cases.names, ["cao-alpha", "cao-beta"]);
-  // both scratch cores stop: the CAO machine's `cao` session first, then the window's default one
+  // every scratch core stops: the CAO machine's `cao` session, U10's `m2` session, then the window's default one
   assert.deepEqual(
     w.calls.filter((c) => c.cmd === "hc" && c.args[1] === "stop").map((c) => c.session),
-    ["cao", undefined],
+    ["cao", "m2", undefined],
   );
   for (const c of w.calls.filter((c) => c.cmd === "hc" && c.args[1] !== "status")) assert.equal(c.gate, true, c.args.join(" "));
   // the pointer's stdin is closed, then vpointer, the app and sway end by pid, newest first
@@ -146,9 +173,22 @@ test("Herdr that does not come up on headless sway fails the run with the app lo
   assert.match(r.problems.join("\n"), /herdr-app did not answer status within 30 s on headless sway\napp: no surface/);
   assert.equal(w.calls.filter((c) => c.cmd === "herdr-app" && c.bg).length, 1);
   assert.ok(!w.calls.some((c) => c.cmd === "vpointer" || c.cmd === "cases"));
-  // a failure before the gate still proves the scratch core in teardown and stops both scratch cores
-  const last = w.calls.slice(-3).map((c) => `${c.args.join(" ")}${c.session ? ` @${c.session}` : ""}`);
-  assert.deepEqual(last, ["server status --json", "server stop @cao", "server stop"]);
+  // a failure before the gate still proves the scratch core in teardown and stops every scratch core
+  const last = w.calls.slice(-4).map((c) => `${c.args.join(" ")}${c.session ? ` @${c.session}` : ""}`);
+  assert.deepEqual(last, ["server status --json", "server stop @cao", "server stop @m2", "server stop"]);
+});
+
+test("U10: a dead default core in teardown still stops the cao and m2 sessions, and not the default core", async () => {
+  const w = world({ appUp: false });
+  const runIsoFn = w.deps.runIsoFn;
+  w.deps.runIsoFn = (run, cmd, args, opts) =>
+    cmd === "hc" && args[1] === "status" ? { status: 1, stdout: "", stderr: "no core" } : runIsoFn(run, cmd, args, opts);
+  await smokeRun(w.deps);
+  const stops = w.calls.filter((c) => c.cmd === "hc" && c.args[1] === "stop").map((c) => [c.session, c.gate]);
+  assert.deepEqual(stops, [
+    ["cao", false],
+    ["m2", false],
+  ]);
 });
 
 test("a change to the operator's state by the end fails a run whose cases passed, listing the change", async () => {
@@ -203,8 +243,8 @@ test("the cleanup given to the signal handler stops everything once, however oft
   w.deps.onSignal = (fn) => (cleanup = fn);
   const r = await smokeRun(w.deps);
   const stops = () => w.calls.filter((c) => c.args?.[1] === "stop").length;
-  assert.equal(stops(), 2); // the cao core and the window core
+  assert.equal(stops(), 3); // the cao and m2 cores and the window core
   await cleanup();
-  assert.equal(stops(), 2);
+  assert.equal(stops(), 3);
   assert.equal(fs.existsSync(r.root), false);
 });

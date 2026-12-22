@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { BUILD_MODS, buildMods } from "./build.mjs";
 import { REFUSED_NAMES, loadFixtures, startFakeCao } from "./smoke/fake-cao.mjs";
 import { prepareHome, setupCao } from "./smoke/home.mjs";
-import { isMutating, isoEnv, makeRoot, newRun, passCoreGate, writeRunJson } from "./smoke/iso.mjs";
+import { isoEnv, makeRoot, mutateRefusal, newRun, passCoreGate, writeRunJson } from "./smoke/iso.mjs";
 import { operatorChanges, readOperatorState } from "./smoke/operator.mjs";
 import { teardown, waitFor } from "./smoke/run.mjs";
 
@@ -77,8 +77,8 @@ export function runWindow(run, cmd, args, { bg = false, timeout = 30_000, logFil
   if (!WINDOW_PROGRAMS.includes(cmd)) throw new Error(`runWindow: ${cmd} is not a window program`);
   if (session !== undefined && !/^[a-z][a-z0-9-]{0,15}$/.test(session))
     throw new Error(`runWindow: bad hc session name ${JSON.stringify(session)}`);
-  if (isMutating(cmd, args) && !run.gatePassed)
-    throw new Error(`runWindow: refused ${cmd} ${args.join(" ")}: the scratch core id is not yet proven different from the operator's`);
+  const refusal = mutateRefusal(run, cmd, args, session);
+  if (refusal) throw new Error(`runWindow: refused ${cmd} ${args.join(" ")}: ${refusal}`);
   const env = { ...windowEnv(run.root, run.display), ...(session ? { HC_SESSION: session } : {}) };
   if (!bg) {
     const r = impl.spawnSync(cmd, args, { env, cwd: run.root, encoding: "utf8", timeout });
@@ -134,7 +134,7 @@ export async function windowRun(options = {}) {
   const run = { ...newRun(deps.makeRootFn()), operator: before, display };
   writeRunJson(run);
   const live = { fake: null, pointer: null };
-  const cleanup = teardown(run, live, { runIsoFn: deps.runFn, kill: deps.kill });
+  const cleanup = teardown(run, live, { runIsoFn: deps.runFn, kill: deps.kill, envOf: deps.envOf, cmdlineOf: deps.cmdlineOf });
   const problems = [];
   try {
     live.fake = await deps.startFake(deps.fixtures);

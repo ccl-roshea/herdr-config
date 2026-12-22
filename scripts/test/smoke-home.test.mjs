@@ -6,6 +6,11 @@ import { fileURLToPath } from "node:url";
 import { loadFixtures } from "../smoke/fake-cao.mjs";
 import {
   NORMAL_STAND_INS,
+  SCRATCH_SESSIONS,
+  SECOND_MACHINE,
+  secondMachineArgs,
+  secondMachineRemoveArgs,
+  startMachineAgent,
   machineAddArgs,
   makeScratchFolders,
   makeScratchRepo,
@@ -416,6 +421,53 @@ test("setLayoutOption: refuses a root not under /tmp/hs-, a symlink, a bad name,
   made.push(linkRoot);
   assert.match(setLayoutOption(linkRoot, "tree", "helpers", "folded").reason, /symlink/);
   assert.match(setLayoutOption("/tmp/hs-none-x", "tree", "helpers", "folded").reason, /hs-none-x/);
+});
+
+// U10: the second scratch machine m2 (the prototype's `sh -c` form), its remove form (probe P4: `hc machine rm
+// <MACHINE>`), the hc sessions teardown and reap stop, and a normal stand-in agent on a smoke machine.
+test("secondMachineArgs, secondMachineRemoveArgs: m2 by `sh -c` in its own hc session m2; removed by name", () => {
+  assert.deepEqual(secondMachineArgs(), ["machine", "add", "--via", "sh -c", "--name", "m2", "--session", "m2"]);
+  assert.deepEqual(secondMachineRemoveArgs(), ["machine", "rm", "m2"]);
+  assert.equal(SECOND_MACHINE, "m2");
+});
+
+test("SCRATCH_SESSIONS: the --session of every scratch machine the smoke adds, cao then m2", () => {
+  const sessionOf = (args) => args[args.indexOf("--session") + 1];
+  assert.deepEqual(SCRATCH_SESSIONS, [sessionOf(machineAddArgs()), sessionOf(secondMachineArgs())]);
+  assert.deepEqual(SCRATCH_SESSIONS, ["cao", "m2"]);
+  assert.ok(Object.isFrozen(SCRATCH_SESSIONS));
+});
+
+test("startMachineAgent: one herdr-app do space.new on the machine (cao-local or m2), no hc call; returns the address", () => {
+  const run = { ...newRun(scratch()), gatePassed: true };
+  const calls = [];
+  const ok = (r, cmd, args) => (calls.push([cmd, ...args]), { status: 0, stdout: JSON.stringify({ terminal: "m2/t1" }) });
+  assert.equal(
+    startMachineAgent(run, { name: "n10m", state: "idle", folder: "/tmp/hs-x/repos/r10", machine: "m2" }, { runIsoFn: ok }),
+    "m2/t1",
+  );
+  assert.equal(calls.length, 1);
+  const [cmd, ...args] = calls[0];
+  assert.deepEqual([cmd, ...args.slice(0, 2)], ["herdr-app", "do", "space.new"]);
+  assert.deepEqual(args.slice(2), normalStandInArgs("n10m", "idle", "/tmp/hs-x/repos/r10", { machine: "m2" }).slice(2));
+  assert.equal(JSON.parse(args[2]).machine, "m2");
+  startMachineAgent(run, { name: "n10c", state: "idle", folder: "/tmp/hs-x/repos/r10c", machine: "cao-local" }, { runIsoFn: ok });
+  assert.equal(JSON.parse(calls[1][3]).machine, "cao-local");
+});
+
+test("startMachineAgent: a machine that is not cao-local or m2 is refused before any call; a failed or empty start throws", () => {
+  const run = { ...newRun(scratch()), gatePassed: true };
+  let n = 0;
+  const count = () => (n++, { status: 0, stdout: "{}" });
+  for (const machine of ["m3", "", "-x", null, undefined, "M2"])
+    assert.throws(() => startMachineAgent(run, { name: "a", state: "idle", machine }, { runIsoFn: count }), /machine/, String(machine));
+  assert.equal(n, 0);
+  assert.throws(
+    () => startMachineAgent(run, { name: "a", state: "idle", machine: "m2" }, { runIsoFn: () => ({ status: 1, stderr: "no machine m2" }) }),
+    /stand-in a.*no machine m2/,
+  );
+  assert.throws(() => startMachineAgent(run, { name: "a", state: "idle", machine: "m2" }, { runIsoFn: count }), /printed no terminal/);
+  assert.throws(() => startMachineAgent(run, { name: "a b", state: "idle", machine: "m2" }, { runIsoFn: count }), /bad space name/);
 });
 
 test("the sway config the run writes is headless-only: no Xwayland, one 1600x1000 output, no borders, no focus by pointer", () => {

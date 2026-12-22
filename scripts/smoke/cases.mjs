@@ -1,16 +1,21 @@
 // The smoke cases (BR2.4): each acts through Herdr commands, clicks (the pointer helper) and keys (wtype), asserts
 // on `herdr-app status`, the scratch shared.json or the fake server's request log, and saves a screenshot through
 // runIso. No pixel comparison. A case returns its problems (empty = ok) and may add notes, printed as `note ...`.
+// U10: cao-local is configured in every run, so tree-side draws machine headings; checks that name a depth (T2, T5, T8)
+// count from the machine heading (machineBase). T10 adds a second scratch machine m2 and removes it again.
 import fs from "node:fs";
 import path from "node:path";
-import { runIso } from "./iso.mjs";
+import { runIso, stopScratchSession } from "./iso.mjs";
 import {
   makeScratchFolders,
   makeScratchRepo,
   quietArgs,
+  secondMachineArgs,
+  secondMachineRemoveArgs,
   setLayoutOption,
   standInArgs,
   startCaoPane,
+  startMachineAgent,
   startNormalAgents,
   startTerminal,
   subAgentArgs,
@@ -114,13 +119,46 @@ function mergedChildProblems(block, depth, [name, address], what, missing) {
 }
 
 // T2 (U7): in tree-side's lines, a depth-0 heading `repo` whose block holds at depth 1 one merged agent line per
-// worktree ([name, address]: `main` holds the agent started there).
-export function repoProblems(lines, { repo, worktrees }) {
+// worktree ([name, address]: `main` holds the agent started there). U10: depth, the heading's depth (machineBase).
+export function repoProblems(lines, { repo, worktrees, depth = 0 }) {
   const list = Array.isArray(lines) ? lines : [];
-  const at = list.findIndex((l) => l?.kind === "heading" && l.depth === 0 && l.parts?.[0] === repo);
+  const at = list.findIndex((l) => l?.kind === "heading" && l.depth === depth && l.parts?.[0] === repo);
   if (at === -1) return [`tree-side.lines has no repository heading ${repo}`];
   const block = blockAfter(list, at);
-  return worktrees.flatMap((wt) => mergedChildProblems(block, 1, wt, "worktree", `repository ${repo} has no worktree line ${wt[0]}`));
+  return worktrees.flatMap((wt) =>
+    mergedChildProblems(block, depth + 1, wt, "worktree", `repository ${repo} has no worktree line ${wt[0]}`),
+  );
+}
+
+// ---------- U10: machines ----------
+
+// The depth one under the machine heading holding machineKey (`machine:` this computer, `machine:cao-local`), for the
+// checks that name a depth (T2, T5, T8). They expect a plain heading: the earlier cases' agents keep each machine at
+// more than one child chain, so a merged machine line (or none) is a named problem, never a silently wrong depth.
+export function machineBase(lines, machineKey) {
+  const list = Array.isArray(lines) ? lines : [];
+  const l = list.find((x) => lineHas(x, machineKey));
+  if (l?.kind === "heading") return { kind: "depth", depth: l.depth + 1 };
+  if (l)
+    return {
+      kind: "merged",
+      reason: `${machineKey} is merged with its only child: the relative checks expect T1-T5's agents still running`,
+    };
+  return { kind: "missing", reason: `tree-side.lines has no machine heading ${machineKey}` };
+}
+
+// T10: the depth-0 lines' first parts (a machine's label, plain or merged) are want, in order.
+export function machineProblems(lines, want) {
+  const got = (Array.isArray(lines) ? lines : []).filter((l) => l?.depth === 0).map((l) => l.parts?.[0]);
+  return JSON.stringify(got) === JSON.stringify(want) ? [] : [`machine lines ${JSON.stringify(got)}, wanted ${JSON.stringify(want)}`];
+}
+
+// T10: the machine line holding machineKey, with its block, has a line holding key.
+export function underMachineProblems(lines, machineKey, key) {
+  const list = Array.isArray(lines) ? lines : [];
+  const at = list.findIndex((l) => lineHas(l, machineKey));
+  if (at === -1) return [`tree-side.lines has no machine line ${machineKey}`];
+  return [list[at], ...blockAfter(list, at)].some((l) => lineHas(l, key)) ? [] : [`${machineKey} holds no line ${key}`];
 }
 
 // T3 (U7): in tree-side's lines, `parent` at any depth d (a heading, or the last part of a merged heading: a parent
@@ -339,7 +377,8 @@ export const T5 = {
 // sup-t5 (s5) with no context left, and w6 (done) is above w5 (working) at d1 right under it; one line each for w5 and
 // for n5 (`r5 <dot> main`); w5 once in the order, sup-t5 not; cao-alpha's merged line has the row name developer
 // (agentName: its profile from caowin.cache, Q93 A); context left 37 on w6, none on w5.
-export function caoTeamProblems(lines, order, { s5, w5, n5 }) {
+// U10: depth, the depth cao-t5's line is wanted at (one under cao-local's machine heading, machineBase), 0 by default.
+export function caoTeamProblems(lines, order, { s5, w5, n5, depth = 0 }) {
   const list = Array.isArray(lines) ? lines : [];
   const key = `cao:${T5.session}`;
   const at = list.findIndex((l) => lineHas(l, key));
@@ -348,8 +387,8 @@ export function caoTeamProblems(lines, order, { s5, w5, n5 }) {
   const block = blockAfter(list, at);
   const out = [];
   const want = `${T5.session} ${DOT} supervisor`;
-  if (sup.kind !== "merged-agent" || sup.depth !== 0 || lineText(sup) !== want)
-    out.push(`${key} is a ${sup.kind} ${lineText(sup)} at depth ${sup.depth}, wanted ${want}, a merged agent line at depth 0`);
+  if (sup.kind !== "merged-agent" || sup.depth !== depth || lineText(sup) !== want)
+    out.push(`${key} is a ${sup.kind} ${lineText(sup)} at depth ${sup.depth}, wanted ${want}, a merged agent line at depth ${depth}`);
   if (sup.target?.address !== s5) out.push(`${want} holds ${sup.target?.address}, wanted ${T5.supervisor} (${s5})`);
   const named = (name) => block.find((l) => l?.kind === "agent" && l.parts?.[0] === name);
   for (const name of [T5.done, T5.working]) if (named(name)?.depth !== sup.depth + 1) out.push(`${T5.session} has no ${name} at depth 1`);
@@ -710,10 +749,12 @@ async function t2(ctx) {
       ["feat-x", r2],
     ],
   };
-  const problems = await poll(
-    () => [...statusCheck("tree")(ctx), ...repoProblems(readShared(ctx.run.root)["tree-side.lines"], want)],
-    ctx.sleep,
-  );
+  // U10: r sits under This computer's machine heading (cao-local is always configured here)
+  const problems = await poll(() => {
+    const lines = readShared(ctx.run.root)["tree-side.lines"];
+    const base = machineBase(lines, "machine:");
+    return [...statusCheck("tree")(ctx), ...(base.kind === "depth" ? repoProblems(lines, { ...want, depth: base.depth }) : [base.reason])];
+  }, ctx.sleep);
   const tree = shot(ctx, "T2-tree");
   layoutSwitch(ctx, "cao");
   await ctx.sleep(SETTLE_MS);
@@ -837,7 +878,9 @@ async function t5(ctx) {
   try {
     problems = await poll(() => {
       const p = treeProbe(ctx);
-      return [...statusCheck("tree")(ctx), ...caoTeamProblems(p.lines, p.order, { s5: address.s5, w5, n5 })];
+      const base = machineBase(p.lines, "machine:cao-local"); // U10: cao-t5 sits under cao-local's machine heading
+      if (base.kind !== "depth") return [base.reason];
+      return [...statusCheck("tree")(ctx), ...caoTeamProblems(p.lines, p.order, { s5: address.s5, w5, n5, depth: base.depth })];
     }, ctx.sleep);
     const tree = shot(ctx, "T5-tree");
     if (tree.problem) problems.push(tree.problem);
@@ -1205,14 +1248,20 @@ async function t8Steps(ctx, state) {
   const dirKey = `dir:|${made.paths[0]}`;
   Object.assign(state, { repoKey, mainKey });
   const lines = () => treeProbe(ctx).lines;
-  const merged = { key: repoKey, keys: [repoKey, mainKey], parts: [T8.repo, "main"], depth: 0 };
+  // U10: the repository sits under This computer's machine heading (depth here), cao-t8 under cao-local's (depth cao)
+  let here = 0;
+  let cao = 0;
+  const merged = { key: repoKey, keys: [repoKey, mainKey], parts: [T8.repo, "main"] };
   let problems = await poll(() => {
     const p = treeProbe(ctx);
+    const bases = [machineBase(p.lines, "machine:"), machineBase(p.lines, "machine:cao-local")];
+    if (bases.some((b) => b.kind !== "depth")) return bases.filter((b) => b.kind !== "depth").map((b) => b.reason);
+    [here, cao] = bases.map((b) => b.depth);
     return [
-      ...mergedProblems(p.lines, { ...merged, kind: "merged-agent", address: m8 }),
+      ...mergedProblems(p.lines, { ...merged, depth: here, kind: "merged-agent", address: m8 }),
       ...mergedProblems(p.lines, { key: dirKey, kind: "merged-agent", parts: [T8.folder], address: s8 }),
       ...underProblems(p.lines, dirKey, [`helpers:${s8}`, h8]),
-      ...mergedProblems(p.lines, { key: T8_KEY, kind: "merged-agent", parts: [T8.session, "supervisor"], address: s8c, depth: 0 }),
+      ...mergedProblems(p.lines, { key: T8_KEY, kind: "merged-agent", parts: [T8.session, "supervisor"], address: s8c, depth: cao }),
       ...underProblems(p.lines, T8_KEY, [w8c]),
       ...orderProblems(p.lines, p.order, { first: m8, second: s8 }),
     ];
@@ -1234,7 +1283,7 @@ async function t8Steps(ctx, state) {
   // M4: a second agent in main makes a merged heading; its fold click folds the deepest heading, main [Q116 A]
   const m8b = space(T8.second, main);
   problems = await poll(
-    () => [...mergedProblems(lines(), { ...merged, kind: "merged-heading" }), ...underProblems(lines(), repoKey, [m8, m8b])],
+    () => [...mergedProblems(lines(), { ...merged, depth: here, kind: "merged-heading" }), ...underProblems(lines(), repoKey, [m8, m8b])],
     ctx.sleep,
   );
   if (problems.length) return problems;
@@ -1251,7 +1300,7 @@ async function t8Steps(ctx, state) {
     () => [
       ...foldProblems(lines(), repoKey, false),
       ...foldProblems(lines(), mainKey, true),
-      ...mergedProblems(lines(), { key: `wt:${worktree}`, kind: "merged-agent", parts: ["feat-x"], address: f8, depth: 1 }),
+      ...mergedProblems(lines(), { key: `wt:${worktree}`, kind: "merged-agent", parts: ["feat-x"], address: f8, depth: here + 1 }),
     ],
     ctx.sleep,
   );
@@ -1260,7 +1309,7 @@ async function t8Steps(ctx, state) {
   // f8 gone: merged again, still folded; an unfold click opens it (all its keys)
   must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "terminal.kill", "--terminal", f8]), `terminal.kill ${T8.feat}`);
   problems = await poll(
-    () => [...mergedProblems(lines(), { ...merged, kind: "merged-heading" }), ...foldProblems(lines(), repoKey, true)],
+    () => [...mergedProblems(lines(), { ...merged, depth: here, kind: "merged-heading" }), ...foldProblems(lines(), repoKey, true)],
     ctx.sleep,
   );
   if (problems.length) return problems;
@@ -1459,6 +1508,95 @@ async function t9(ctx) {
   return [...problems, ...statusCheck("cao")(ctx)];
 }
 
+// ---------- U10 (T10): machines ----------
+
+export const T10 = { repo: "r10", caoRepo: "r10c", remote: "n10m", here: "n10l", onCao: "n10c", session: "cao-t10", supervisor: "s10c" };
+// More than one remote retry cycle (a first lookup that fails while m2 is still loading, the 15 s retry, a second lookup,
+// the next redraw): one early failed lookup does not fail T10; a timeout is a named failure, never a skip.
+export const T10_POLL_MS = 45_000;
+const M2_START_MS = 15_000; // m2 may still be loading right after hc machine add (probe P2: listed ~0.5 s later)
+
+// A space on m2 right after the add may be refused while m2 loads: tried again every STEP_MS up to M2_START_MS.
+async function startOnM2(ctx, agent) {
+  for (let waited = 0; ; waited += STEP_MS) {
+    try {
+      return startMachineAgent(ctx.run, agent, { runIsoFn: ctx.runIsoFn });
+    } catch (e) {
+      if (waited >= M2_START_MS) throw e;
+    }
+    await ctx.sleep(STEP_MS);
+  }
+}
+
+// T10 steps 1-3 (functional-spec.md, Smoke case T10): m2 added; n10m on m2 and n10l here, both in r10; n10c on
+// cao-local in r10c; cao-t10's supervisor s10c. Then the machine lines cao-local, m2, This computer; m2's one chain
+// merged (`m2 <dot> r10 <dot> main`, so its lookup ran on m2: FR3.8); r10c and cao-t10 under cao-local, the repository
+// first (Q132 A); r10 under This computer too, keyed apart (R10.9).
+async function t10Steps(ctx, state) {
+  const r10 = makeScratchRepo(ctx.run.root, { runGit: ctx.runGit, name: T10.repo }).main;
+  const r10c = makeScratchRepo(ctx.run.root, { runGit: ctx.runGit, name: T10.caoRepo }).main;
+  must(ctx.runIsoFn(ctx.run, "hc", secondMachineArgs()), `hc ${secondMachineArgs().join(" ")}`);
+  state.m2 = true;
+  const add = (address) => (state.started.push(address), address);
+  const n10m = add(await startOnM2(ctx, { name: T10.remote, state: "idle", folder: r10, machine: "m2" }));
+  add(startNormalAgents(ctx.run, { runIsoFn: ctx.runIsoFn, list: [[T10.here, "idle", r10]] })[0]);
+  add(startMachineAgent(ctx.run, { name: T10.onCao, state: "idle", folder: r10c, machine: "cao-local" }, { runIsoFn: ctx.runIsoFn }));
+  const supLabels = { "cao.profile": "supervisor", "cao.window": T10.supervisor };
+  add(startTerminal(ctx.run, standInArgs(T10.session, T10.supervisor, { labels: supLabels }), { runIsoFn: ctx.runIsoFn }));
+  layoutSwitch(ctx, "tree");
+  const m2Keys = ["machine:m2", `repo:m2|${path.join(r10, ".git")}`, `wt:m2|${r10}`];
+  const caoRepo = `repo:cao-local|${path.join(r10c, ".git")}`;
+  const caoKey = `cao:${T10.session}`;
+  const problems = await poll(
+    () => {
+      const lines = treeProbe(ctx).lines;
+      const list = Array.isArray(lines) ? lines : [];
+      const before = list.findIndex((l) => lineHas(l, caoRepo)) < list.findIndex((l) => lineHas(l, caoKey));
+      return [
+        ...statusCheck("tree")(ctx),
+        ...machineProblems(lines, ["cao-local", "m2", "This computer"]),
+        ...mergedProblems(lines, { key: "machine:m2", kind: "merged-agent", parts: ["m2", T10.repo, "main"], keys: m2Keys, address: n10m }),
+        ...underMachineProblems(lines, "machine:cao-local", caoRepo),
+        ...underMachineProblems(lines, "machine:cao-local", caoKey),
+        ...(before ? [] : [`${T10.caoRepo} is not above ${T10.session} under cao-local`]),
+        ...underMachineProblems(lines, "machine:", `repo:${path.join(r10, ".git")}`),
+      ];
+    },
+    ctx.sleep,
+    T10_POLL_MS,
+  );
+  const machines = shot(ctx, "T10-machines"); // the machine headings, m2 included, checked by eye
+  return [...problems, machines.problem].filter(Boolean);
+}
+
+// T10: every outcome after the add kills what T10 started, removes m2, stops its hc session's core (refused or
+// stop-failed is a problem; no-core is not) and switches back to cao; each step on its own.
+async function t10(ctx) {
+  const state = { started: [], m2: false };
+  let problems;
+  try {
+    problems = await t10Steps(ctx, state);
+  } catch (e) {
+    problems = [e.message];
+  }
+  killAll(ctx, state.started);
+  if (state.m2)
+    try {
+      must(ctx.runIsoFn(ctx.run, "hc", secondMachineRemoveArgs()), `hc ${secondMachineRemoveArgs().join(" ")}`);
+    } catch (e) {
+      problems.push(e.message);
+    }
+  const o = stopScratchSession(ctx.run, "m2", { runIsoFn: ctx.runIsoFn });
+  if (o.kind === "refused" || o.kind === "stop-failed") problems.push(`m2 core: ${o.kind}: ${o.reason}`);
+  try {
+    layoutSwitch(ctx, "cao");
+  } catch (e) {
+    problems.push(e.message);
+  }
+  await ctx.sleep(SETTLE_MS);
+  return [...problems, ...statusCheck("cao")(ctx)];
+}
+
 // C10 (U6, NFR4.3): in cao, a click on the first fixture CAO session's row, found by name, writes {kind, name} only.
 async function c10(ctx) {
   const geometry = { top: AT.caoSessionsTop, pitch: AT.sessionPitch, x: AT.sessionX, maxY: AT.caoSessionsBottom };
@@ -1491,6 +1629,7 @@ export const CASES = [
   { id: "T7", title: "tree reveals a CAO session and opens the panel", run: t7 },
   { id: "T8", title: "tree compresses one-child chains", run: t8 },
   { id: "T9", title: "tree shows time in state", run: t9 },
+  { id: "T10", title: "tree groups by machine", run: t10 },
   { id: "C10", title: "cao Sessions click writes no click stamp", run: c10 },
   {
     id: "C3",

@@ -75,6 +75,12 @@ test("runWindow: no mutating call before the core gate; then the scratch env, wi
   assert.throws(() => runWindow(run, "hc", ["machine", "add"], { impl }), /core id is not yet proven/);
   assert.throws(() => runWindow(run, "herdr-app", ["do", "layout.switch"], { impl }), /core id is not yet proven/);
   assert.equal(runWindow(run, "hc", ["server", "status", "--json"], { impl }).stdout, "out");
+  // U10 (Q139 A): a bare `hc server stop` in a scratch session may run before the gate (a dead default core); the
+  // default core's stop may not, nor a session stop once the gate found the operator's core
+  runWindow(run, "hc", ["server", "stop"], { session: "m2", impl });
+  assert.equal(got.at(-1).env.HC_SESSION, "m2");
+  assert.throws(() => runWindow(run, "hc", ["server", "stop"], { impl }), /core id is not yet proven/);
+  assert.throws(() => runWindow({ ...run, sameCore: true }, "hc", ["server", "stop"], { session: "m2", impl }), /operator's core/);
   run.gatePassed = true;
   runWindow(run, "hc", ["server", "stop"], { session: "cao", impl });
   assert.equal(got.at(-1).env.HC_SESSION, "cao");
@@ -129,6 +135,8 @@ function world({ appUp = true, scratchId = "c-scratch", states = [], socket = ()
     log: (l) => lines.push(l),
     sleep: async () => {},
     kill: (pid, sig) => kills.push([pid, sig]),
+    // the app ran in the window's scratch root (a real run reads /proc/<pid>/environ before it signals)
+    envOf: () => ({ XDG_RUNTIME_DIR: path.join(made.at(-1), "run") }),
     stopped: new Promise(() => {}),
   };
   return { deps, calls, kills, lines, app, fake, reads: () => reads };
@@ -154,7 +162,7 @@ test("a full window run: app, gate, CAO machine, intro; it waits for the app to 
   const stops = w.calls.filter((c) => c.cmd === "hc" && c.args.join(" ") === "server stop");
   assert.deepEqual(
     stops.map((c) => c.session),
-    ["cao", undefined],
+    ["cao", "m2", undefined],
   );
   assert.equal(w.fake.closed, true);
   assert.equal(fs.existsSync(r.root), false);

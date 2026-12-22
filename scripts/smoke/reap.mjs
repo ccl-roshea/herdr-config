@@ -3,9 +3,16 @@
 // detached child (sway, the app, the pointer helper) by pid only when its own env proves it ran in that root, and
 // removes the root. A root is
 // stale when the runner its run.json names is dead; anything else is left alone.
+// U10 (Q139 A): every scratch hc session (SCRATCH_SESSIONS: cao, m2) is stopped on its own with `hc server stop` in that
+// session (stopScratchSession), also when the default core is dead; never once the gate found the operator's core.
+// A pid is signalled only when ownedByRoot shows it ran in that root (supervisor rule): its env's XDG_RUNTIME_DIR, or
+// for sway, whose env cannot be read (cap_sys_nice), its exact command line `sway -c <root>/sway.conf`.
 import fs from "node:fs";
 import path from "node:path";
-import { newRun, passCoreGate, runIso } from "./iso.mjs";
+import { SCRATCH_SESSIONS } from "./home.mjs";
+import { newRun, passCoreGate, runIso, stopScratchSession } from "./iso.mjs";
+
+const SHORT_ROOT = /^\/tmp\/hs-[^/]+$/;
 
 export function isAlive(pid) {
   try {
@@ -31,6 +38,28 @@ export function envOf(pid) {
   }
 }
 
+// A process's command line as its words, or null when it cannot be read (gone).
+export function cmdlineOf(pid) {
+  try {
+    const text = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8");
+    return text === "" ? [] : text.replace(/\0$/, "").split("\0");
+  } catch {
+    return null;
+  }
+}
+
+// Whether pid ran in the scratch root (a /tmp/hs-* path): a readable env decides by XDG_RUNTIME_DIR = <root>/run; an
+// unreadable one (sway) only by the exact command line the run starts sway with. Anything else is not the root's.
+export function ownedByRoot(pid, root, { envOf: env = envOf, cmdlineOf: cmd = cmdlineOf } = {}) {
+  if (typeof root !== "string" || !SHORT_ROOT.test(root)) return false;
+  const e = env(pid);
+  if (e) return e.XDG_RUNTIME_DIR === path.join(root, "run");
+  const words = cmd(pid);
+  return (
+    Array.isArray(words) && words.length === 3 && words[0] === "sway" && words[1] === "-c" && words[2] === path.join(root, "sway.conf")
+  );
+}
+
 export function staleRoots({ dir = "/tmp", prefix = "hs-", alive = isAlive } = {}) {
   const out = [];
   for (const name of fs.readdirSync(dir).filter((n) => n.startsWith(prefix))) {
@@ -54,21 +83,33 @@ export function reapStale({
   runIsoFn = runIso,
   kill = process.kill,
   envOf: env = envOf,
+  cmdlineOf: cmd = cmdlineOf,
   log = console.log,
 } = {}) {
   const reaped = [];
   // the stale compositor's sockets are never adopted: the run here has none, so no Wayland client can run on it
   for (const { root, pids } of staleRoots({ dir, prefix, alive })) {
     const run = { ...newRun(root), operator };
+    // the gate first, so a scratch env that reaches the operator's core (run.sameCore) stops no session either
+    let gate = null;
     try {
       passCoreGate(run, { runIsoFn });
-      runIsoFn(run, "hc", ["server", "stop"], { session: "cao" });
+    } catch (e) {
+      gate = e;
+    }
+    for (const session of SCRATCH_SESSIONS) {
+      const o = stopScratchSession(run, session, { runIsoFn });
+      if (o.kind === "refused" || o.kind === "stop-failed")
+        log(`smoke test: reaping ${root}: session ${session} core: ${o.kind}: ${o.reason}`);
+    }
+    try {
+      if (gate) throw gate;
       runIsoFn(run, "hc", ["server", "stop"]);
     } catch (e) {
       log(`smoke test: reaping ${root}: core not stopped: ${e.message}`);
     }
-    // a saved pid may have been reused: end it only when its own env names this root's runtime dir
-    for (const pid of pids.filter((p) => alive(p) && env(p)?.XDG_RUNTIME_DIR === path.join(root, "run"))) {
+    // a saved pid may have been reused: end it only when it is shown to belong to this root
+    for (const pid of pids.filter((p) => alive(p) && ownedByRoot(p, root, { envOf: env, cmdlineOf: cmd }))) {
       try {
         kill(pid, "SIGTERM");
       } catch {
