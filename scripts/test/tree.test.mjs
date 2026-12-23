@@ -11,6 +11,12 @@ import {
   REFRESH_MS,
   STALE_MS,
   TREE_TICK_MS,
+  FRESH_MS,
+  TREE_HEALTH_MS,
+  caoFreshness,
+  healthStamp,
+  treeSessionsHead,
+  treeSessionsNote,
   buildTree,
   dueHomes,
   homeStep,
@@ -3079,4 +3085,197 @@ test("dueLookups (TC10.25, R10.18): local keys first; at most 4 in flight, at mo
   assert.deepEqual(dueLookups(entries, full, 0), []);
   const oneRemote = steps(new Map(), { type: "start", key: "m2|/a", now: 0 });
   assert.deepEqual(dueLookups(entries.slice(0, 3), oneRemote, 0), ["m2|/b"]);
+});
+
+// ---------- U12: CAO failure states (functional-spec.md, Test cases 1-13, 11a) ----------
+
+const T0 = 1797500000000;
+const fresh = (cao, now = T0, sawCheck = false) => caoFreshness({ cao, now, sawCheck });
+
+test("caoFreshness (U12 test 1): unreachable wins over a fresh checkedAt", () => {
+  assert.deepEqual(fresh({ auth: false, unreachable: true, checkedAt: T0 }), { state: "unreachable", sawCheck: true });
+  assert.deepEqual(fresh({ unreachable: true }, T0, false), { state: "unreachable", sawCheck: false });
+  assert.deepEqual(fresh({ unreachable: true }, T0, true), { state: "unreachable", sawCheck: true });
+});
+
+test("caoFreshness (U12 test 2, FR12.5): checkedAt 30 000 ms old is ok, 30 001 ms old is stale; sawCheck becomes true", () => {
+  assert.equal(FRESH_MS, 30_000);
+  assert.deepEqual(fresh({ unreachable: false, checkedAt: T0 - FRESH_MS }), { state: "ok", sawCheck: true });
+  assert.deepEqual(fresh({ unreachable: false, checkedAt: T0 - FRESH_MS - 1 }), { state: "stale", sawCheck: true });
+  assert.deepEqual(fresh({ unreachable: false, checkedAt: T0 }), { state: "ok", sawCheck: true });
+});
+
+test("caoFreshness (U12 test 3, CT3): a missing checkedAt is ok before one is seen, stale after", () => {
+  assert.deepEqual(fresh({ auth: false, unreachable: false }, T0, false), { state: "ok", sawCheck: false });
+  assert.deepEqual(fresh({ auth: false, unreachable: false }, T0, true), { state: "stale", sawCheck: true });
+});
+
+test("caoFreshness (U12 test 4, R12.7): a non-number checkedAt, a null or bad caowin.cao, a future checkedAt; never throws", () => {
+  assert.deepEqual(fresh({ unreachable: false, checkedAt: String(T0) }, T0, false), { state: "ok", sawCheck: false });
+  assert.deepEqual(fresh({ unreachable: false, checkedAt: NaN }, T0, true), { state: "stale", sawCheck: true });
+  for (const bad of [null, undefined, "x", 5, []]) {
+    assert.deepEqual(fresh(bad, T0, false), { state: "ok", sawCheck: false }, JSON.stringify(bad));
+    assert.deepEqual(fresh(bad, T0, true), { state: "stale", sawCheck: true }, JSON.stringify(bad));
+  }
+  assert.deepEqual(fresh({ unreachable: "yes", checkedAt: T0 }), { state: "ok", sawCheck: true }, "only true is unreachable");
+  assert.deepEqual(fresh({ unreachable: false, checkedAt: T0 + 60_000 }), { state: "ok", sawCheck: true }, "a future time is ok");
+  assert.deepEqual(caoFreshness(), { state: "ok", sawCheck: false });
+  assert.deepEqual(caoFreshness({ cao: { checkedAt: T0 }, now: "bad" }), { state: "ok", sawCheck: true }, "no clock: not stale");
+});
+
+// U12 (FR12.2, FR12.5, Q143 A): cao-local with a normal agent n in repository /r and CAO session cao-A (supervisor s,
+// workers w1 and w2), uncompressed, so no line merges.
+const U12_MACHINES = () => M(null, "cao-local");
+const u12Repos = () => new Map([["cao-local|/r", facts("/r/.git", "/r", "main")]]);
+const u12Terms = () => team(sup("s"), wrk("w1", "s"), wrk("w2", "s"));
+const u12Build = (options = {}, more = {}) =>
+  buildTree({ agents: [onM("cao-local", "n", "/r")], caoTerms: u12Terms(), repos: u12Repos(), machines: U12_MACHINES(), options, ...more });
+const dimKeys = (lines) => lines.filter((l) => Object.hasOwn(l, "dim")).map((l) => [l.key, l.dim]);
+const U12_CAO_KEYS = ["cao:cao-A", "agent:cao-local/s", "agent:cao-local/w1", "agent:cao-local/w2"];
+
+test("buildTree (U12 test 5, Q143 A): unreachable dims the CAO session heading, supervisor and workers; not cao-local, n, its repository", () => {
+  const { lines } = u12Build({ cao: "unreachable" });
+  assert.deepEqual(
+    shape(lines),
+    [
+      ["heading", 0, "cao-local", "machine:cao-local"],
+      ["heading", 1, "r", "repo:cao-local|/r/.git"],
+      ["heading", 2, "main", "wt:cao-local|/r"],
+      ["agent", 3, "n", "cao-local/n"],
+      ["heading", 1, "cao-A", "cao:cao-A"],
+      ["agent", 2, "s", "cao-local/s"],
+      ["agent", 3, "w1", "cao-local/w1"],
+      ["agent", 3, "w2", "cao-local/w2"],
+    ],
+    "no line merges",
+  );
+  assert.deepEqual(
+    dimKeys(lines),
+    U12_CAO_KEYS.map((k) => [k, true]),
+  );
+});
+
+test("buildTree (U12 test 6, FR12.5): stale dims the same lines as unreachable", () => {
+  assert.deepEqual(dimKeys(u12Build({ cao: "stale" }).lines), dimKeys(u12Build({ cao: "unreachable" }).lines));
+});
+
+test("buildTree (U12 test 7, NFR3.2): ok, none, absent or an unknown cao gives no dim and the same lines", () => {
+  const plain = u12Build();
+  for (const cao of ["ok", "none", undefined, "down", 5]) assert.deepEqual(u12Build({ cao }), plain, String(cao));
+  assert.deepEqual(dimKeys(plain.lines), []);
+});
+
+test("buildTree (U12 test 8): compressed, cao-local <dot> cao-s1 <dot> supervisor is dimmed; a merged normal line is not", () => {
+  const caoTerms = team(sup("s1", { session: "cao-s1" }));
+  const { lines } = buildTree({
+    agents: [here("t1", "/f")],
+    caoTerms,
+    machines: U12_MACHINES(),
+    options: { compress: true, cao: "unreachable" },
+  });
+  const caoLine = lines.find((l) => lineHas(l, "cao:cao-s1"));
+  assert.equal(caoLine.kind, "merged-agent");
+  assert.deepEqual(caoLine.parts, ["cao-local", "cao-s1", "supervisor"]);
+  assert.equal(caoLine.dim, true);
+  const plain = lines.find((l) => lineHas(l, "dir:|/f"));
+  assert.equal(plain.kind, "merged-agent");
+  assert.equal(Object.hasOwn(plain, "dim"), false);
+  // a merged heading holding a cao: key (the CAO machine with only cao-s2's two-agent team)
+  const two = buildTree({
+    agents: [],
+    caoTerms: team(sup("s2", { session: "cao-s2" }), sup("s3", { session: "cao-s2" })),
+    machines: U12_MACHINES(),
+    options: { compress: true, cao: "stale" },
+  }).lines;
+  assert.deepEqual(
+    two.map((l) => [l.kind, l.key, l.dim]),
+    [
+      ["merged-heading", "machine:cao-local", true],
+      ["agent", "agent:cao-local/s2", true],
+      ["agent", "agent:cao-local/s3", true],
+    ],
+  );
+});
+
+test("buildTree (U12 test 9, Q143 A): a sub-agent under a CAO worker, and its helpers line, are not dimmed", () => {
+  const terms = u12Terms();
+  const subs = toSubAgentEntries([subRec("t9", "cao-local/w1")], []);
+  const placement = placeSubAgents(
+    subs,
+    terms.map((t) => t.address),
+  );
+  const { lines } = u12Build({ cao: "unreachable" }, { subAgents: placement });
+  assert.ok(lines.some((l) => l.key === "helpers:cao-local/w1" && !Object.hasOwn(l, "dim")));
+  assert.ok(lines.some((l) => l.key === "agent:t9" && l.isSub === true && !Object.hasOwn(l, "dim")));
+  assert.deepEqual(
+    dimKeys(lines),
+    U12_CAO_KEYS.map((k) => [k, true]),
+  );
+});
+
+test("buildTree (U12 test 10): a folded CAO session heading is dimmed; order and the mark do not change with cao", () => {
+  const more = { folds: { "cao:cao-A": true } };
+  const opts = { selection: "cao-A" };
+  const plain = u12Build(opts, more);
+  const stale = u12Build({ ...opts, cao: "stale" }, more);
+  assert.deepEqual(stale.order, plain.order);
+  assert.deepEqual(dimKeys(stale.lines), [["cao:cao-A", true]], "the hidden lines stay hidden");
+  const heading = stale.lines.find((l) => l.key === "cao:cao-A");
+  assert.equal(heading.folded, true);
+  assert.equal(heading.marked, true);
+  assert.deepEqual(
+    stale.lines.map((l) => Object.fromEntries(Object.entries(l).filter(([k]) => k !== "dim"))),
+    plain.lines,
+  );
+});
+
+test("treeSessionsHead (U12 test 11, Q144 A): unreachable titles Sessions (unreachable), tip unchanged; reachable gives the input", () => {
+  const tip = "Sessions 1 of 3 \u00b7 filter: replied";
+  assert.deepEqual(treeSessionsHead({ title: "Sessions 1 of 3", tip, unreachable: true }), { title: "Sessions (unreachable)", tip });
+  assert.deepEqual(treeSessionsHead({ title: "Sessions", tip: "Sessions", unreachable: true }), {
+    title: "Sessions (unreachable)",
+    tip: "Sessions",
+  });
+  assert.deepEqual(treeSessionsHead({ title: "Sessions 1 of 3", tip, unreachable: false }), { title: "Sessions 1 of 3", tip });
+  assert.deepEqual(treeSessionsHead({ title: "Sessions", tip: "Sessions" }), { title: "Sessions", tip: "Sessions" });
+});
+
+test("healthStamp (U12 test 11a, W1 step 4): now for a call that reached the server; null for anything else", () => {
+  assert.equal(TREE_HEALTH_MS, 10_000);
+  const reached = [
+    { kind: "ok", status: 200, body: "{}", json: {} },
+    { kind: "unreachable", stderr: "" },
+    { kind: "auth", status: 401, message: "m" },
+    { kind: "approval_required", status: 409, planId: null, message: "" },
+    { kind: "error", status: 500, detail: "x" },
+  ];
+  for (const o of reached) assert.equal(healthStamp(o, T0), T0, o.kind);
+  const not = [
+    { kind: "error", status: 0, detail: "unsafe terminal id" },
+    { kind: "error", detail: "no status" },
+    { kind: "error", status: "500" },
+    { kind: "refused", reason: "bad request path" },
+    { kind: "later" },
+    null,
+    undefined,
+    "ok",
+  ];
+  for (const o of not) assert.equal(healthStamp(o, T0), null, JSON.stringify(o));
+  assert.equal(healthStamp({ kind: "ok" }, "bad"), null, "no clock: no stamp");
+});
+
+test("treeSessionsNote (U12 test 12, Q144 A): drops CAO unreachable, retrying; keeps CAO machine not connected and null", () => {
+  assert.equal(treeSessionsNote({ note: "CAO unreachable, retrying", connected: true, unreachable: true }), null);
+  assert.equal(treeSessionsNote({ note: "CAO machine not connected", connected: false, unreachable: true }), "CAO machine not connected");
+  assert.equal(treeSessionsNote({ note: null, connected: true, unreachable: false }), null);
+  assert.equal(treeSessionsNote({ note: "other", connected: true, unreachable: false }), "other");
+  assert.equal(treeSessionsNote({}), null);
+});
+
+test("buildTree (U12 test 13, FR12.4): no agents, cao-local configured: the empty cao-local heading, then No agents, undimmed", () => {
+  for (const cao of [undefined, "unreachable", "stale"])
+    assert.deepEqual(buildTree({ agents: [], machines: M(null, "cao-local"), options: { cao } }), {
+      lines: [heading("machine:cao-local", "cao-local", 0), EMPTY],
+      order: [],
+    });
 });

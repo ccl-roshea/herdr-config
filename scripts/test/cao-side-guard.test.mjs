@@ -171,3 +171,145 @@ test("samples: a guard with an else, a removed upstream method, a new top-level 
   assert.deepEqual(guardProblems(sample(), { ...SAMPLE_FROZEN, gone: 0 }), ["gone: upstream method missing"]);
   assert.deepEqual(guardProblems(`${sample()}\nf();`, SAMPLE_FROZEN), ["top level: 3 calls, want 2"]);
 });
+
+// ---------- U12 (R12.3, R12.4, NFR7.2, NFR7.3, NFR5.4): CAO failure states, treeSessions only ----------
+
+// Each U12 method, and the upstream method that calls it (a this.<name>(...) call there).
+const U12_CALLERS = {
+  healthMs: "tick",
+  stampHealth: "report",
+  unreachableHead: "headParts",
+  treeNote: "noticeLines",
+  unreachableDim: "sessionsBody",
+};
+const methodsOf = (source) => {
+  const ast = espree.parse(source, { ecmaVersion: "latest", sourceType: "module" });
+  const cls = ast.body.map((n) => (n.type === "ExportDefaultDeclaration" ? n.declaration : n)).find((d) => d.type === "ClassDeclaration");
+  return Object.fromEntries((cls ? cls.body.body : []).filter((m) => m.type === "MethodDefinition").map((m) => [m.key.name, m.value]));
+};
+const thisCalls = (node, name) => calls(node).filter((c) => isThisCall(c, new Set([name])));
+const isStoreSet = (c) =>
+  c.callee.type === "MemberExpression" && c.callee.property.name === "set" && c.callee.object.property?.name === "store";
+
+// The U12 methods exist, open with the guard, and are called from their upstream method.
+function u12MethodProblems(source) {
+  const methods = methodsOf(source);
+  const problems = [];
+  for (const [name, caller] of Object.entries(U12_CALLERS)) {
+    if (!methods[name]) problems.push(`${name}: missing`);
+    else if (!isGuard(methods[name].body.body[0])) problems.push(`${name}: does not open with if (!this.treeSessions) return`);
+    if (!methods[caller] || thisCalls(methods[caller], name).length === 0) problems.push(`${caller}: does not call this.${name}()`);
+  }
+  return problems;
+}
+
+// tick compares with this.healthMs(); no method but healthMs names HEALTH_MS.
+function periodProblems(source) {
+  const methods = methodsOf(source);
+  const problems = [];
+  const compares = [...nodes(methods.tick ?? {})].some(
+    (n) =>
+      n.type === "BinaryExpression" &&
+      n.operator === ">=" &&
+      n.right.type === "CallExpression" &&
+      isThisCall(n.right, new Set(["healthMs"])),
+  );
+  if (!compares) problems.push("tick: no >= this.healthMs() comparison");
+  for (const [name, fn] of Object.entries(methods))
+    if (name !== "healthMs" && [...nodes(fn)].some((n) => n.type === "Identifier" && n.name === "HEALTH_MS"))
+      problems.push(`${name}: names HEALTH_MS`);
+  return problems;
+}
+
+// stampHealth holds the U12 methods' only store.set, of KEYS.cao; report returns right after a stamp, before its own write.
+function writeProblems(source) {
+  const methods = methodsOf(source);
+  const problems = [];
+  const sets = Object.keys(U12_CALLERS).flatMap((name) =>
+    methods[name]
+      ? calls(methods[name])
+          .filter(isStoreSet)
+          .map((c) => [name, c])
+      : [],
+  );
+  const ok =
+    sets.length === 1 &&
+    sets[0][0] === "stampHealth" &&
+    source.slice(sets[0][1].arguments[0]?.start, sets[0][1].arguments[0]?.end) === "KEYS.cao";
+  if (!ok)
+    problems.push(
+      `U12 store.set calls: ${sets.map(([n, c]) => `${n}(${source.slice(c.arguments[0]?.start, c.arguments[0]?.end)})`).join(", ") || "none"}, want stampHealth(KEYS.cao)`,
+    );
+  const body = methods.report?.body.body ?? [];
+  const stamp = body.findIndex(
+    (s) =>
+      s.type === "IfStatement" &&
+      s.test.type === "CallExpression" &&
+      isThisCall(s.test, new Set(["stampHealth"])) &&
+      (s.consequent.type === "ReturnStatement" || s.consequent.body?.[0]?.type === "ReturnStatement"),
+  );
+  const write = body.findIndex((s) => calls(s).some(isStoreSet));
+  if (stamp === -1 || write === -1 || stamp > write) problems.push("report: no if (this.stampHealth(...)) return; before its write");
+  return problems;
+}
+
+const sessionsBodyText = (source) =>
+  [...nodes(methodsOf(source).sessionsBody ?? {})].some((n) => n.type === "Literal" && n.value === "No CAO sessions");
+
+test("mods/cao-window-side/main.js (U12): healthMs, stampHealth, unreachableHead, treeNote, unreachableDim are guarded and called", () => {
+  assert.deepEqual(u12MethodProblems(fs.readFileSync(path.join(repo, FILE), "utf8")), []);
+});
+
+test("mods/cao-window-side/main.js (U12, NFR7.2): tick checks health every this.healthMs(); only healthMs names HEALTH_MS", () => {
+  assert.deepEqual(periodProblems(fs.readFileSync(path.join(repo, FILE), "utf8")), []);
+});
+
+test("mods/cao-window-side/main.js (U12, NFR7.3): stampHealth holds the only new store.set (KEYS.cao); report returns after a stamp", () => {
+  assert.deepEqual(writeProblems(fs.readFileSync(path.join(repo, FILE), "utf8")), []);
+});
+
+test("mods/cao-window-side/main.js (U12, FR12.4): sessionsBody still draws No CAO sessions", () => {
+  assert.ok(sessionsBodyText(fs.readFileSync(path.join(repo, FILE), "utf8")));
+});
+
+test("samples (U12): one passing; a late guard, tick on HEALTH_MS, a second write, a write after report's own, no text all fail", () => {
+  const cls = (over = {}) => {
+    const m = {
+      tick: "tick() { if (now - this.lastHealth >= this.healthMs()) this.fetchHealth(); }",
+      report: "report(o) { const next = {}; if (this.stampHealth(o, next)) return; if (x) this.store.set(KEYS.cao, next); }",
+      headParts: "headParts() { return this.unreachableHead({}); }",
+      noticeLines: "noticeLines() { return this.treeNote(n); }",
+      sessionsBody: 'sessionsBody() { return v().when(this.unreachableDim()).child("No CAO sessions"); }',
+      healthMs: "healthMs() { if (!this.treeSessions) return HEALTH_MS; return TREE_HEALTH_MS; }",
+      stampHealth: "stampHealth(o, next) { if (!this.treeSessions) return false; this.store.set(KEYS.cao, next); return true; }",
+      unreachableHead: "unreachableHead(h) { if (!this.treeSessions) return h; return h; }",
+      treeNote: "treeNote(n) { if (!this.treeSessions) return n; return null; }",
+      unreachableDim: "unreachableDim() { if (!this.treeSessions) return false; return true; }",
+      ...over,
+    };
+    return `export default class S { ${Object.values(m).join("\n")} }`;
+  };
+  for (const check of [u12MethodProblems, periodProblems, writeProblems]) assert.deepEqual(check(cls()), [], check.name);
+  assert.ok(sessionsBodyText(cls()));
+  assert.deepEqual(u12MethodProblems(cls({ treeNote: "treeNote(n) { const a = n; if (!this.treeSessions) return n; return a; }" })), [
+    "treeNote: does not open with if (!this.treeSessions) return",
+  ]);
+  assert.deepEqual(u12MethodProblems(cls({ unreachableDim: "", sessionsBody: "sessionsBody() {}" })), [
+    "unreachableDim: missing",
+    "sessionsBody: does not call this.unreachableDim()",
+  ]);
+  assert.deepEqual(periodProblems(cls({ tick: "tick() { if (now - this.lastHealth >= HEALTH_MS) this.fetchHealth(); }" })), [
+    "tick: no >= this.healthMs() comparison",
+    "tick: names HEALTH_MS",
+  ]);
+  assert.deepEqual(writeProblems(cls({ treeNote: "treeNote(n) { if (!this.treeSessions) return n; this.store.set(KEYS.cao, {}); }" })), [
+    "U12 store.set calls: stampHealth(KEYS.cao), treeNote(KEYS.cao), want stampHealth(KEYS.cao)",
+  ]);
+  assert.deepEqual(
+    writeProblems(
+      cls({ report: "report(o) { const next = {}; if (x) this.store.set(KEYS.cao, next); if (this.stampHealth(o, next)) return; }" }),
+    ),
+    ["report: no if (this.stampHealth(...)) return; before its write"],
+  );
+  assert.equal(sessionsBodyText(cls({ sessionsBody: 'sessionsBody() { return this.unreachableDim() && "none"; }' })), false);
+});

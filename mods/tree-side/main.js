@@ -59,6 +59,10 @@
 // with exec("printenv", ["HOME"], {on}) in its own cx.spawn (homeReads, never while checking()): one read per machine,
 // at most 2 at once, expired after 20 s, a failed one tried again after 15 s doubling to 240 s; this.homes is memory
 // only, pruned when a machine goes, so its folders read `~` at its home.
+// U12: CAO failure states. Each render reads shared "caowin.cao" (read only) and gives caoFreshness's state to buildTree
+// as options.cao: unreachable, or stale when its checkedAt is more than 30 s old (a missing one counts only once this
+// copy has seen one: this.sawCheck, memory only). CAO lines then carry dim and are drawn at opacity 0.5; normal agents,
+// sub-agents and the machine heading never dim. No new key, timer, spawn or command.
 // It never runs fetch, writes a file, or writes a caowin.* key; hc only as ["read", address]. Props: machine (U10: the
 // CAO machine), caoPort (unused yet), hiddenRootProfiles and talkableProfiles (as cao.json, for classify).
 import { View, div } from "gpui-kit";
@@ -69,7 +73,7 @@ import {
 import { shapeMark } from "./ui.js";
 import { sessionSelection } from "./agents.js";
 import {
-  PART_SEP, REFRESH_MS, buildTree, caoInput, capFolds, capHelpers, clickAction, contextLeft, dueHomes, dueLookups, dueReads,
+  PART_SEP, REFRESH_MS, buildTree, caoFreshness, caoInput, capFolds, capHelpers, clickAction, contextLeft, dueHomes, dueLookups, dueReads,
   formatAge, hasSeconds, homeStep, lookupRepo, lookupStep, normalEntries, orderChanged, placeSubAgents, publishOrder,
   readFolds, readHelperFolds, readHome, readStep, refreshTick, repoKey, revealScrollStep, revealTick, seenStep, tickPeriod,
   toAgentEntries, toMachineList, toSubAgentEntries, toggleFold, toggleHelpers, unfoldKeys,
@@ -116,6 +120,7 @@ export default class TreeSide extends View {
     this.tickMs = null;       // U8: its period
     this.sentTick = null;     // U8: the period last written to tree-side.tick
     this.homes = new Map();   // U10: remote homes, changed only through homeStep; memory only
+    this.sawCheck = false;    // U12: whether caowin.cao has shown a checkedAt to this copy; memory only
     if (checking()) return;
     this.setTick(REFRESH_MS, cx);
   }
@@ -284,6 +289,7 @@ export default class TreeSide extends View {
   headingView(t, line) {
     return h_flex().id(`tree-${line.key}`).h(22).pr(8).pl(8 + line.depth * 14).gap(6).items_center().text_size(12).rounded(6)
       .when(line.marked === true, (e) => e.bg(t.selected))
+      .when(line.dim === true, (e) => e.opacity(0.5))   // U12: a CAO line while CAO is unreachable or stale
       .text_color(t.muted).cursor_pointer().hover((st) => st.bg(t.hover))
       .on_click((_e, cx) => {
         const action = clickAction(line);
@@ -323,6 +329,7 @@ export default class TreeSide extends View {
     if (line.kind === "empty") return this.emptyView(t, line);
     return h_flex().id(`tree-${line.key}`).h(26).pr(8).pl(8 + line.depth * 14).gap(6).items_center().text_size(12.5).rounded(6)
       .when(line.marked === true, (e) => e.bg(t.selected))
+      .when(line.dim === true, (e) => e.opacity(0.5))   // U12: marks and times stay in place, only dimmed
       .cursor_pointer().hover((st) => st.bg(t.hover))
       .on_click(() => {
         const action = clickAction(line);
@@ -353,6 +360,9 @@ export default class TreeSide extends View {
     const p = props() ?? {};
     // context: the reads that hold a number, so an unknown one draws nothing (FR6.4)
     const context = new Map([...this.reads].filter(([, v]) => Number.isFinite(v.percent)).map(([a, v]) => [a, v.percent]));
+    // U12 (W3): CAO freshness from caowin.cao and this render's now; the reveal's build spreads input, so it gets it too
+    const caoNow = caoFreshness({ cao: shared("caowin.cao"), now, sawCheck: this.sawCheck });
+    this.sawCheck = caoNow.sawCheck;
     // folder headings are drawn as U2's headings (headingView); an unknown home names no folder `~`
     // U6: options.selection marks the selected CAO session's heading (Q104 A)
     const input = {
@@ -366,6 +376,7 @@ export default class TreeSide extends View {
         compress: true,   // U7: one-child chains on one line, also in the reveal's build (it spreads input)
         helpers: typeof layoutOptions === "function" ? layoutOptions()?.helpers : undefined,
         selection: sessionSelection(shared(SELECTION_KEY))?.name ?? null,
+        cao: caoNow.state,   // U12: unreachable or stale dims the CAO lines (Q143 A)
       },
     };
     if (!checking()) this.revealSelection(input);   // before the folds are read, so an unfold shows in this render

@@ -1,4 +1,4 @@
-// Changed by herdr-config from CAO v2.6.0 examples/herdr-app-cao-window: with block prop treeSessions (layout tree only), Schedules and Workflows buttons beside "+", the right sidebar's list polls and show/hide (as cao-window-tabs), a click stamp on the selected CAO session, and a peek in place of pane.focus for a clicked CAO session whose terminal has no pane.
+// Changed by herdr-config from CAO v2.6.0 examples/herdr-app-cao-window: with block prop treeSessions (layout tree only), Schedules and Workflows buttons beside "+", the right sidebar's list polls and show/hide (as cao-window-tabs), a click stamp on the selected CAO session, and a peek in place of pane.focus for a clicked CAO session whose terminal has no pane; and (U12), with treeSessions, a 10 s health check stamping checkedAt in caowin.cao, the heading Sessions (unreachable), no retry note and dimmed rows while CAO is unreachable.
 // The left sidebar of the CAO window: one mod, two layout blocks told apart by props().section. "sessions" is
 // one line per session (lib/agents.js sessionLine) with the header "+" that opens the dialog;
 // "agents" is the selected session's header lines and agent tree (agentsHeader, agentRows). Every row is one line:
@@ -19,6 +19,10 @@
 // clicked CAO session's terminal has no pane (Q113 X). Without it this mod writes nothing new. Never fetch; CAO calls
 // only through callCao. All of it sits in the new methods below (treeButtons, syncLayout, pollFlows, pollWorkflows,
 // publishList, clickStamp, peekRow), each opening with `if (!this.treeSessions) return`.
+// U12, with treeSessions only: /health every 10 s (healthMs), each answer from the server writes caowin.cao once with
+// checkedAt (stampHealth, the only new write), and while CAO is unreachable the title reads `Sessions (unreachable)`
+// (unreachableHead), the `CAO unreachable, retrying` note goes (treeNote) and the rows dim (unreachableDim). The same
+// new-method rule: each opens with `if (!this.treeSessions) return`, so `cao` keeps 60 s and change-only writes.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, hc, spaces, machines, terminals, focused, layout, run, theme, props, shared, setShared, checking, window, agents, panes } from "herdr";
@@ -29,7 +33,7 @@ import { sessionLine, agentRows, pinMark, focusedRow, sessionSelection, agentsHe
 import { rsideStep, rsideLayoutStep, initialLayoutState, listView } from "./shell.js";
 import { flowRows, publishedFlows, flowsPollDue } from "./flows.js";
 import { workflowsPollDue, WORKFLOW_RUNS_LIMIT } from "./workflows-view.js";
-import { sessionsButtons, sessionClickAction } from "./tree.js";
+import { sessionsButtons, sessionClickAction, TREE_HEALTH_MS, healthStamp, treeSessionsHead, treeSessionsNote } from "./tree.js";
 import {
   buildModel, holdModel, sharedCache, cacheKey, shownBlock, fallbackPlan, markPending, fallbackResult, prunePins, initialObs, observe, quietHint,
   filterSessions, navStep, applyOutcome, writesDisabled, readOfThisTurn, repaintDue,
@@ -128,7 +132,7 @@ export default class CaoSide extends View {
       this.cache = markPending(this.cache, ids, now);
       for (const id of ids) this.fetchTerminal(cx, id, m);
     }
-    if (now - this.lastHealth >= HEALTH_MS) {
+    if (now - this.lastHealth >= this.healthMs()) {
       this.lastHealth = now;
       this.fetchHealth(cx, m);
     }
@@ -213,6 +217,7 @@ export default class CaoSide extends View {
   report(outcome) {
     this.view = applyOutcome(this.view, outcome, Date.now());
     const next = { auth: this.view.auth === true, unreachable: this.view.unreachable === true };
+    if (this.stampHealth(outcome, next)) return;   // U12: treeSessions wrote it with checkedAt
     const was = this.store.get(KEYS.cao);
     if (was?.auth !== next.auth || was?.unreachable !== next.unreachable) this.store.set(KEYS.cao, next);
   }
@@ -352,6 +357,42 @@ export default class CaoSide extends View {
     return true;
   }
 
+  // ---------- treeSessions only (layout tree, U12): CAO failure states; each method returns first without the prop ----------
+
+  // The /health period: 10 s in `tree` (Q73 A), so checkedAt stays fresh; upstream's 60 s without the prop.
+  healthMs() {
+    if (!this.treeSessions) return HEALTH_MS;
+    return TREE_HEALTH_MS;
+  }
+
+  // An outcome from a call that reached the server writes caowin.cao once, with checkedAt (CT3); true when it wrote, so
+  // report skips its change-only write. A refused call or the local `unsafe terminal id` error stamps nothing.
+  stampHealth(outcome, next) {
+    if (!this.treeSessions) return false;
+    const checkedAt = healthStamp(outcome, Date.now());
+    if (checkedAt === null) return false;
+    this.store.set(KEYS.cao, { ...next, checkedAt });
+    return true;
+  }
+
+  // Q144 A: the title reads `Sessions (unreachable)` while CAO is unreachable, folded or not; the tip and the rest stay.
+  unreachableHead(head) {
+    if (!this.treeSessions) return head;
+    return { ...head, ...treeSessionsHead({ title: head.title, tip: head.tip, unreachable: this.store.get(KEYS.cao)?.unreachable === true }) };
+  }
+
+  // Q144 A: the heading says unreachable, so the `CAO unreachable, retrying` note goes; other notes stay.
+  treeNote(note, m) {
+    if (!this.treeSessions) return note;
+    return treeSessionsNote({ note, connected: m.connected, unreachable: this.store.get(KEYS.cao)?.unreachable === true });
+  }
+
+  // Q144 A: the Sessions rows dim (as the machine-lost dim) while CAO is unreachable.
+  unreachableDim() {
+    if (!this.treeSessions) return false;
+    return this.store.get(KEYS.cao)?.unreachable === true;
+  }
+
   // A click or Enter on a session line: its first talkable agent gets the pane, and the session is selected.
   openRow(s) {
     const t = s.talkable[0] ?? s.terms[0];
@@ -436,7 +477,7 @@ export default class CaoSide extends View {
     if (this.section === "sessions") {
       const filter = this.store.get(KEYS.filter) ?? null;
       const head = sessionsHeader(m.sessions, filterSessions(m.sessions, filter, m.replied), filter, this.width);
-      return folded ? { title: "Sessions", tip: "Sessions", summary: foldSummary("sessions", m.sessions), clearable: false } : { title: head.text, tip: head.full, summary: "", clearable: head.clearable };
+      return this.unreachableHead(folded ? { title: "Sessions", tip: "Sessions", summary: foldSummary("sessions", m.sessions), clearable: false } : { title: head.text, tip: head.full, summary: "", clearable: head.clearable });
     }
     const title = folded ? "Agents" : ag.head.title;
     return { title, tip: title, summary: folded ? foldSummary("agents", ag.name) : "", clearable: false };
@@ -467,7 +508,7 @@ export default class CaoSide extends View {
   noticeLines(t, m) {
     const cao = this.store.get(KEYS.cao);
     if (this.section === "agents") return [this.store.notice(), dialogBusyNotice()].filter(Boolean).map((line) => div().flex_none().px(12).pb(4).text_size(11).text_color(t.blocked).child(line));
-    const note = headerNote({ connected: m.connected, unreachable: cao?.unreachable === true });
+    const note = this.treeNote(headerNote({ connected: m.connected, unreachable: cao?.unreachable === true }), m);
     return [cao?.auth === true ? AUTH_MESSAGE : null, note, this.store.notice(), dialogBusyNotice()].filter(Boolean)
       .map((line) => div().flex_none().px(12).pb(4).text_size(11).text_color(t.blocked).child(line));
   }
@@ -492,7 +533,7 @@ export default class CaoSide extends View {
     const filter = this.store.get(KEYS.filter) ?? null;
     const sessions = filterSessions(m.sessions, filter, m.replied);
     return v_flex().id("cao-sessions-list").flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(2)
-      .when(m.dimmed, (e) => e.opacity(0.5))
+      .when(m.dimmed || this.unreachableDim(), (e) => e.opacity(0.5))
       .children(sessions.map((s) => this.sessionLineView(s, m, t, now, colors)))
       .when(sessions.length === 0 && filter === null, (e) => e.child(div().px(16).py(20).text_size(12).text_center().text_color(t.dim).child("No CAO sessions")))
       // A count that falls to zero leaves the status bar, so the filter must be clearable here too.
