@@ -101,11 +101,11 @@ export const isMutating = (cmd, args) =>
   (cmd === "hc" && !(args[0] === "server" && args[1] === "status")) || (cmd === "herdr-app" && args[0] === "do");
 
 // The hc session of every scratch machine core the smoke starts (home.mjs machineAddArgs, secondMachineArgs): the one
-// list teardown and reap stop, and the only sessions a session stop may name (Q141 B). home.mjs re-exports it.
+// list teardown and reap stop, and the only hc sessions an hc session stop may name (Q141 B). home.mjs re-exports it.
 export const SCRATCH_SESSIONS = Object.freeze(["cao", "m2"]);
 
 // U10 (Q139 A): a bare `hc server stop` in an hc session. In a scratch session (cao, m2) it may run before the default
-// gate passed, so a dead default core never leaves a session core running: the env (isoEnv: HC_SESSION and
+// gate passed, so a dead default core never leaves an hc session core running: the env (isoEnv: HC_SESSION and
 // XDG_RUNTIME_DIR under the /tmp/hs- root) keeps it off the operator's core, and the run compares the operator's core
 // before and after. It never runs once the gate found the operator's core in the scratch env (run.sameCore).
 const isSessionStop = (cmd, args, session) =>
@@ -113,7 +113,7 @@ const isSessionStop = (cmd, args, session) =>
 
 // Why a session stop may not run now, or null (Q141 B): only a session in SCRATCH_SESSIONS; never after the gate found
 // the operator's core; before the gate passed only in a root this run made (createdRoot, set by smokeRun and windowRun),
-// so a stale root's sessions (reapStale) are stopped only after that root's own gate passed.
+// so a stale root's hc sessions (reapStale) are stopped only after that root's own gate passed.
 function sessionStopRefusal(run, session) {
   if (!SCRATCH_SESSIONS.includes(session)) return `${session} is not a scratch hc session (${SCRATCH_SESSIONS.join(", ")})`;
   if (run.sameCore) return "the scratch env reached the operator's core";

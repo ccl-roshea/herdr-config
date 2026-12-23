@@ -266,7 +266,7 @@ test("passCoreGate: a scratch env that reaches the operator's core marks the run
   assert.equal(stopScratchSession(run, "m2", { runIsoFn: () => assert.fail("no call") }).kind, "refused");
 });
 
-// U10 (Q141 B): the session stop rule sits in mutateRefusal (runIso's and runWindow's one gate). A session not in
+// U10 (Q141 B): the hc session stop rule sits in mutateRefusal (runIso's and runWindow's one gate). An hc session not in
 // SCRATCH_SESSIONS is never stopped; before the default gate passed, only in a root this run made (createdRoot).
 test("SCRATCH_SESSIONS lives in iso.mjs: cao then m2, frozen", () => {
   assert.deepEqual(SCRATCH_SESSIONS, ["cao", "m2"]);
@@ -290,7 +290,7 @@ test("mutateRefusal (Q141 B): a session stop outside SCRATCH_SESSIONS (m3) is re
   }
 });
 
-test("mutateRefusal (Q141 B): before the gate a session stop runs only with createdRoot: true; after the gate it runs without", () => {
+test("mutateRefusal (Q141 B): before the gate an hc session stop runs only with createdRoot: true; after the gate it runs without", () => {
   const root = scratch();
   const created = { ...newRun(root), createdRoot: true };
   assert.equal(mutateRefusal(created, "hc", ["server", "stop"], "cao"), null);

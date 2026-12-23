@@ -3,7 +3,7 @@
 // screenshots in test-output/smoke/<timestamp>/. The operator's core and Herdr home are read before and after, and
 // any change fails the run. There is no visible fallback: no window on headless sway fails the run. Every outside
 // call is a dependency, so the unit tests run this whole flow with stubs.
-// U10 (Q141 B): the run it builds from makeRootFn() carries createdRoot: true, so teardown stops the scratch sessions
+// U10 (Q141 B): the run it builds from makeRootFn() carries createdRoot: true, so teardown stops the scratch hc sessions
 // also before the default gate. (Q140 A): teardown forwards uidOf and isDir to the pid check.
 import fs from "node:fs";
 import path from "node:path";
@@ -127,7 +127,7 @@ export async function smokeRun(options = {}) {
   deps.helperReady();
   const before = deps.readState();
   deps.reap({ operator: before, runIsoFn: deps.runIsoFn, log: deps.log });
-  // Q141 B: this run made the root, so its teardown may stop the scratch sessions before the default gate
+  // Q141 B: this run made the root, so its teardown may stop the scratch hc sessions before the default gate
   const run = { ...newRun(deps.makeRootFn()), operator: before, createdRoot: true };
   writeRunJson(run);
   const live = { fake: null, pointer: null };

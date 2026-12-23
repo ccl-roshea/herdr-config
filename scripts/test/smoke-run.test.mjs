@@ -194,7 +194,7 @@ test("U10: a dead default core in teardown still stops the cao and m2 sessions, 
   ]);
 });
 
-// U10 (Q141 B): the run smokeRun builds from makeRootFn() is marked createdRoot: true, the only thing that lets a session
+// U10 (Q141 B): the run smokeRun builds from makeRootFn() is marked createdRoot: true, the only thing that lets an hc session
 // stop run before the default gate (stopScratchSession checks mutateRefusal before it calls the spawner).
 test("Q141 B: smokeRun's run carries createdRoot: true on every call; teardown before the gate stops cao and m2", async () => {
   const w = world({ appUp: false });

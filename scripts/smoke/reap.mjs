@@ -8,7 +8,7 @@
 // core.
 // A pid is signalled only when ownedByRoot shows it ran in that root (supervisor rule): its env's XDG_RUNTIME_DIR, or
 // for sway, whose env cannot be read (cap_sys_nice), its exact command line `sway -c <root>/sway.conf`.
-// U10 (Q141 B): the stale run is built with newRun(root) only (no createdRoot), so its session stops run only after that
+// U10 (Q141 B): the stale run is built with newRun(root) only (no createdRoot), so its hc session stops run only after that
 // root's default gate passed; a refused one is logged with the root, and the root is still removed.
 // U10 (Q140 A, tightened): the sway fallback also needs the pid to be this user's (/proc/<pid> owner uid) and the root
 // to be an existing directory; a read that fails counts as not owned.

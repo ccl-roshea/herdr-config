@@ -8,7 +8,7 @@
 // DISPLAY. It runs herdr-app and hc only. When the window closes, or on Ctrl-C, SIGTERM or SIGHUP, it stops what it
 // started by pid, stops the scratch cores, and says whether the operator's core and Herdr home are unchanged; a
 // further signal during that cleanup is ignored, so it cannot cut the cleanup short.
-// U10 (Q141 B): the run carries createdRoot: true (its own root), so the scratch sessions stop also before the gate;
+// U10 (Q141 B): the run carries createdRoot: true (its own root), so the scratch hc sessions stop also before the gate;
 // runWindow keeps mutateRefusal as its one call gate. (Q140 A): uidOf and isDir reach the pid check beside envOf.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -133,7 +133,7 @@ export async function windowRun(options = {}) {
   }
   deps.log(`npm run window: built ${BUILD_MODS.join(", ")} into dist/mods/ from this checkout's sources`);
   const before = deps.readState();
-  // Q141 B: this run made the root, so its teardown may stop the scratch sessions before the default gate
+  // Q141 B: this run made the root, so its teardown may stop the scratch hc sessions before the default gate
   const run = { ...newRun(deps.makeRootFn()), operator: before, display, createdRoot: true };
   writeRunJson(run);
   const live = { fake: null, pointer: null };

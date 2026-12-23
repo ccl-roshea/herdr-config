@@ -94,9 +94,9 @@ test("a stale root's core is stopped through runIso in that root's env, after th
   );
 });
 
-// U10 (Q141 B): in a stale root (not created by this run) a session stop runs only after that root's default gate passed;
-// a failed gate stops no session and logs each one as refused with the root.
-test("a stale root whose gate fails spawns no session stop and logs refused for cao and m2; the root still goes", () => {
+// U10 (Q141 B): in a stale root (not created by this run) an hc session stop runs only after that root's default gate passed;
+// a failed gate stops no hc session and logs each one as refused with the root.
+test("a stale root whose gate fails spawns no hc session stop and logs refused for cao and m2; the root still goes", () => {
   const dead = root({ runner: 111, pids: [] });
   const calls = [];
   const lines = [];
