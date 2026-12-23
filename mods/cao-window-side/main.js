@@ -1,4 +1,4 @@
-// Changed by herdr-config from CAO v2.6.0 examples/herdr-app-cao-window: with block prop treeSessions (layout tree only), Schedules and Workflows buttons beside "+", the right sidebar's list polls and show/hide (as cao-window-tabs), a click stamp on the selected CAO session, and a peek in place of pane.focus for a clicked CAO session whose terminal has no pane; and (U12), with treeSessions, a 10 s health check stamping checkedAt in caowin.cao, the heading Sessions (unreachable), no retry note and dimmed rows while CAO is unreachable.
+// Changed by herdr-config from CAO v2.6.0 examples/herdr-app-cao-window: with block prop treeSessions (layout tree only), Schedules and Workflows buttons beside "+", the right sidebar's list polls and show/hide (as cao-window-tabs), and a click stamp on the selected CAO session; every click on a CAO session whose terminal has no pane peeks it, in every layout, through lib/ui.js focusTerminal (#31); and (U12), with treeSessions, a 10 s health check stamping checkedAt in caowin.cao, the heading Sessions (unreachable), no retry note and dimmed rows while CAO is unreachable.
 // The left sidebar of the CAO window: one mod, two layout blocks told apart by props().section. "sessions" is
 // one line per session (lib/agents.js sessionLine) with the header "+" that opens the dialog;
 // "agents" is the selected session's header lines and agent tree (agentsHeader, agentRows). Every row is one line:
@@ -15,17 +15,18 @@
 // fetch. The mods share state through shared() keys under "caowin." (KEYS below).
 //
 // With props().treeSessions only (layout tree): the Schedules / Workflows buttons, the two list polls, the right
-// sidebar's show / hide, a click stamp `at`, and a peek (terminal.peek) in place of upstream's pane.focus when a
-// clicked CAO session's terminal has no pane (Q113 X). Without it this mod writes nothing new. Never fetch; CAO calls
+// sidebar's show / hide, and a click stamp `at`. Without it this mod writes nothing new. Never fetch; CAO calls
 // only through callCao. All of it sits in the new methods below (treeButtons, syncLayout, pollFlows, pollWorkflows,
-// publishList, clickStamp, peekRow), each opening with `if (!this.treeSessions) return`.
+// publishList, clickStamp), each opening with `if (!this.treeSessions) return`.
+// #31: a click on a terminal with no pane peeks it (terminal.peek) in every layout; focusTerminal (lib/ui.js) does it,
+// so openRow is upstream's again.
 // U12, with treeSessions only: /health every 10 s (healthMs), each answer from the server writes caowin.cao once with
 // checkedAt (stampHealth, the only new write), and while CAO is unreachable the title reads `Sessions (unreachable)`
 // (unreachableHead), the `CAO unreachable, retrying` note goes (treeNote) and the rows dim (unreachableDim). The same
 // new-method rule: each opens with `if (!this.treeSessions) return`, so `cao` keeps 60 s and change-only writes.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, hc, spaces, machines, terminals, focused, layout, run, theme, props, shared, setShared, checking, window, agents, panes } from "herdr";
+import { exec, hc, spaces, machines, terminals, focused, layout, run, theme, props, shared, setShared, checking, window } from "herdr";
 import { callCao, seg, AUTH_MESSAGE } from "./cao.js";
 import { createStore } from "./store.js";
 import { shapeMark, pinIcon, programMark, crownIcon, sessionBadge, focusTerminal, openDialog, dialogBusyNotice } from "./ui.js";
@@ -33,7 +34,7 @@ import { sessionLine, agentRows, pinMark, focusedRow, sessionSelection, agentsHe
 import { rsideStep, rsideLayoutStep, initialLayoutState, listView } from "./shell.js";
 import { flowRows, publishedFlows, flowsPollDue } from "./flows.js";
 import { workflowsPollDue, WORKFLOW_RUNS_LIMIT } from "./workflows-view.js";
-import { sessionsButtons, sessionClickAction, TREE_HEALTH_MS, healthStamp, treeSessionsHead, treeSessionsNote } from "./tree.js";
+import { sessionsButtons, TREE_HEALTH_MS, healthStamp, treeSessionsHead, treeSessionsNote } from "./tree.js";
 import {
   buildModel, holdModel, sharedCache, cacheKey, shownBlock, fallbackPlan, markPending, fallbackResult, prunePins, initialObs, observe, quietHint,
   filterSessions, navStep, applyOutcome, writesDisabled, readOfThisTurn, repaintDue,
@@ -347,16 +348,6 @@ export default class CaoSide extends View {
       .child(plus);
   }
 
-  // Q113 X: a Sessions click on a CAO session whose terminal has no pane opens it as a peek (as tree-side and FR7.4),
-  // where upstream's pane.focus would fail with a toast. true when it peeked; false leaves openRow's upstream focus.
-  peekRow(t) {
-    if (!this.treeSessions) return false;
-    const a = sessionClickAction(t.address, agents(), panes());
-    if (a.kind !== "peek") return false;
-    run(a.command, a.args);
-    return true;
-  }
-
   // ---------- treeSessions only (layout tree, U12): CAO failure states; each method returns first without the prop ----------
 
   // The /health period: 10 s in `tree` (Q73 A), so checkedAt stays fresh; upstream's 60 s without the prop.
@@ -396,7 +387,7 @@ export default class CaoSide extends View {
   // A click or Enter on a session line: its first talkable agent gets the pane, and the session is selected.
   openRow(s) {
     const t = s.talkable[0] ?? s.terms[0];
-    if (t && !this.peekRow(t)) focusTerminal(t.address);
+    if (t) focusTerminal(t.address);
     this.selectSession(s.name);
   }
 
