@@ -6,6 +6,7 @@
 // U12: T10 (server up) also checks that no tree line is dimmed; T11 runs after C3 with the fake CAO server down and
 // passes only when the tree copy stamped caowin.cao after T11's switch to tree and every CAO line is dimmed [Q146 B].
 // #33: before the cases, the run waits up to 10 s for Herdr's window and up to 10 s for the welcome to close.
+// #23: AT.caoSessionsBottom re-measured for layout `cao` rebuilt from Herdr 0.1.21's `main`.
 import fs from "node:fs";
 import path from "node:path";
 import { runIso, stopScratchSession } from "./iso.mjs";
@@ -61,7 +62,10 @@ export const AT = {
   sessionX: 100,
   sessionPitch: 33,
   caoSessionsTop: 101,
-  caoSessionsBottom: 486,
+  // #23 (FR5): cao from 0.1.21's `main` (footer 32 px, was 69) moves the Sessions/Agents divider down from y 488 to
+  // y 506-507 (probe-23 measure/cao.png, x 150); the visible bottom stays 2 px above it: 486 -> 504. caoSessionsTop
+  // (first row badge 92-109) and `plus` (52-74) did not move.
+  caoSessionsBottom: 504,
   // The agents block resized to px in tree: the Sessions rows (first centre, visible bottom), the Sessions header's
   // buttons (left of "+", 22 px each with a 6 px gap) and the Agents list's visible part (below the 30 px header, above
   // the footer at 968). The block takes px plus nothing; its view is px - agentsChrome (31: header 30, border 1).
