@@ -94,21 +94,35 @@ test("a stale root's core is stopped through runIso in that root's env, after th
   );
 });
 
-// U10 (Q139 A): each scratch session (SCRATCH_SESSIONS) is stopped on its own by `hc server stop` in that session, so a
-// stale root whose default core is dead still loses its cao and m2 cores.
-test("a stale root with a dead default core still has its cao and m2 cores stopped; the default core is logged as not stopped", () => {
+// U10 (Q141 B): in a stale root (not created by this run) a session stop runs only after that root's default gate passed;
+// a failed gate stops no session and logs each one as refused with the root.
+test("a stale root whose gate fails spawns no session stop and logs refused for cao and m2; the root still goes", () => {
   const dead = root({ runner: 111, pids: [] });
   const calls = [];
   const lines = [];
   const runIsoFn = (run, cmd, args, opts) => {
     calls.push(`${args.join(" ")}${opts?.session ? ` @${opts.session}` : ""}`);
     if (args[1] === "status") return { status: 1, stdout: "", stderr: "no core" };
-    return { status: 0, stdout: JSON.stringify({ stopped: opts?.session === "m2" }) };
+    return { status: 0, stdout: JSON.stringify({ stopped: true }) };
   };
   reapStale({ prefix: PREFIX, alive, operator: { pid: 1, coreId: "c-op" }, runIsoFn, log: (l) => lines.push(l) });
-  assert.deepEqual(calls, ["server status --json", "server stop @cao", "server stop @m2"]);
-  assert.match(lines.join("\n"), /core not stopped: core gate: .*no core/);
+  assert.deepEqual(calls, ["server status --json"]);
+  const text = lines.join("\n");
+  for (const session of ["cao", "m2"])
+    assert.match(text, new RegExp(`reaping ${dead}: session ${session} core: refused: .*not created by this run`), session);
+  assert.match(text, /core not stopped: core gate: .*no core/);
   assert.equal(fs.existsSync(dead), false);
+});
+
+test("a stale root whose gate passes stops cao and m2, each after the gate, then the default core", () => {
+  root({ runner: 111, pids: [] });
+  const calls = [];
+  const runIsoFn = (run, cmd, args, opts) => {
+    calls.push(`${args.join(" ")}${opts?.session ? ` @${opts.session}` : ""}${run.gatePassed ? "" : " (pre-gate)"}`);
+    return args[1] === "status" ? status("c-stale") : { status: 0, stdout: JSON.stringify({ stopped: true }) };
+  };
+  reapStale({ prefix: PREFIX, alive, operator: { pid: 1, coreId: "c-op" }, runIsoFn, log: () => {} });
+  assert.deepEqual(calls, ["server status --json (pre-gate)", "server stop @cao", "server stop @m2", "server stop"]);
 });
 
 test("a session stop that fails or is refused is logged with the root and its session; the reap goes on", () => {
@@ -155,7 +169,9 @@ test("a stale root outside /tmp/hs- (real runIso over a recording spawner): no s
 // exact command line `sway -c <root>/sway.conf`.
 test("ownedByRoot: the root's runtime dir in the pid's env; sway by its exact command line; anything else, or another root, is not", () => {
   const r = "/tmp/hs-abc";
-  const own = (env, cmd, at = r) => ownedByRoot(1, at, { envOf: () => env, cmdlineOf: () => cmd });
+  // Q140 A: this user's pid and an existing root, so only the env and the command line decide here
+  const own = (env, cmd, at = r) =>
+    ownedByRoot(1, at, { envOf: () => env, cmdlineOf: () => cmd, uidOf: () => process.getuid(), isDir: () => true });
   assert.equal(own({ XDG_RUNTIME_DIR: `${r}/run`, HC_SESSION: "m2" }, null), true);
   assert.equal(own({ XDG_RUNTIME_DIR: "/run/user/1000" }, ["sway", "-c", `${r}/sway.conf`]), false, "a readable env decides");
   assert.equal(own({ XDG_RUNTIME_DIR: `${r}/run/x` }, null), false);
@@ -178,6 +194,57 @@ test("ownedByRoot: the root's runtime dir in the pid's env; sway by its exact co
   assert.equal(envOf(2 ** 22 + 1), null);
 });
 
+// Q140 A, tightened: an unreadable env counts only when the pid is this user's, the root is an existing directory under
+// /tmp/hs-*, and the command line is exactly `sway -c <root>/sway.conf`. A readable env decides on its own.
+const SWAY = (r) => ["sway", "-c", `${r}/sway.conf`];
+const owns = (r, deps) =>
+  ownedByRoot(1, r, { envOf: () => null, cmdlineOf: () => SWAY(r), uidOf: () => process.getuid(), isDir: () => true, ...deps });
+
+test("ownedByRoot (Q140 A): a readable env decides alone, whatever the uid, the root on disk or the command line", () => {
+  const r = "/tmp/hs-abc";
+  const lost = { uidOf: () => null, isDir: () => false, cmdlineOf: () => null };
+  assert.equal(owns(r, { ...lost, envOf: () => ({ XDG_RUNTIME_DIR: `${r}/run` }) }), true);
+  assert.equal(owns(r, { envOf: () => ({ XDG_RUNTIME_DIR: "/run/user/1000" }) }), false);
+});
+
+test("ownedByRoot (Q140 A): an unreadable env with another uid, or a gone pid (uidOf null), is not owned", () => {
+  const r = "/tmp/hs-abc";
+  assert.equal(owns(r, {}), true, "all three met");
+  assert.equal(owns(r, { uidOf: () => process.getuid() + 1 }), false);
+  assert.equal(owns(r, { uidOf: () => 0 }), process.getuid() === 0);
+  assert.equal(owns(r, { uidOf: () => null }), false);
+});
+
+test("ownedByRoot (Q140 A): a root missing on disk, or outside /tmp/hs-*, is not owned", () => {
+  assert.equal(owns("/tmp/hs-abc", { isDir: () => false }), false);
+  for (const at of ["/home/x/hs-a", "/tmp/hs-a/b", "/tmp/x", "relative/hs-a"]) assert.equal(owns(at, {}), false, at);
+  const seen = [];
+  owns("/tmp/hs-abc", { isDir: (p) => (seen.push(p), true) });
+  assert.deepEqual(seen, ["/tmp/hs-abc"]);
+});
+
+test("ownedByRoot (Q140 A): a command line off by one word is not owned", () => {
+  const r = "/tmp/hs-abc";
+  for (const words of [
+    ["sway", "-c", `${r}/sway.con`],
+    ["sway", "-C", `${r}/sway.conf`],
+    ["swayx", "-c", `${r}/sway.conf`],
+    ["sway", "-c", `${r}/sway.conf`, "-d"],
+    ["sway", "-c"],
+    null,
+  ])
+    assert.equal(owns(r, { cmdlineOf: () => words }), false, JSON.stringify(words));
+});
+
+test("ownedByRoot (Q140 A): the default uidOf and isDir read /proc and the disk; a gone pid or root is not owned", () => {
+  const r = root(null);
+  const cmd = () => SWAY(r);
+  assert.equal(ownedByRoot(process.pid, r, { envOf: () => null, cmdlineOf: cmd }), true, "this process, this user, root exists");
+  assert.equal(ownedByRoot(2 ** 22 + 1, r, { envOf: () => null, cmdlineOf: cmd }), false, "gone pid");
+  const gone = "/tmp/hs-test-reap-gone-x";
+  assert.equal(ownedByRoot(process.pid, gone, { envOf: () => null, cmdlineOf: () => SWAY(gone) }), false, "root not on disk");
+});
+
 test("a stale sway whose env cannot be read is ended by its command line; another root's sway is not", () => {
   const r = root({ runner: 111, pids: [703, 704] });
   const kills = [];
@@ -189,9 +256,33 @@ test("a stale sway whose env cannot be read is ended by its command line; anothe
     kill: (pid, sig) => kills.push([pid, sig]),
     envOf: () => null,
     cmdlineOf: (pid) => (pid === 703 ? ["sway", "-c", path.join(r, "sway.conf")] : ["sway", "-c", "/tmp/hs-else/sway.conf"]),
+    uidOf: () => process.getuid(),
+    isDir: (p) => p === r,
     log: () => {},
   });
   assert.deepEqual(kills, [[703, "SIGTERM"]]);
+});
+
+test("reapStale forwards uidOf and isDir (Q140 A): a stale sway of another user, or one whose root is not a directory, is not ended", () => {
+  for (const deps of [
+    { uidOf: () => process.getuid() + 1, isDir: () => true },
+    { uidOf: () => process.getuid(), isDir: () => false },
+  ]) {
+    const r = root({ runner: 111, pids: [705] });
+    const kills = [];
+    reapStale({
+      prefix: PREFIX,
+      alive: (pid) => pid === 705,
+      operator: { pid: 1, coreId: "c-op" },
+      runIsoFn: (run, cmd, args) => (args[1] === "status" ? status("c-stale") : { status: 0, stdout: "" }),
+      kill: (pid, sig) => kills.push([pid, sig]),
+      envOf: () => null,
+      cmdlineOf: () => ["sway", "-c", path.join(r, "sway.conf")],
+      ...deps,
+      log: () => {},
+    });
+    assert.deepEqual(kills, [], JSON.stringify(Object.keys(deps)));
+  }
 });
 
 test("when the stale root's env answers with the operator's core, nothing is stopped, it says so, and the root still goes", () => {

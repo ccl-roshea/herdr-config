@@ -9,7 +9,7 @@
 // U9 (T6): sub-agent stand-ins (`hc run --bg --parent`), a quiet starter for an orphan, and the scratch settings.json's
 // layout option helpers (only under a /tmp/hs- root; never the operator's settings).
 // U10 (T10): the second scratch machine m2 (add and remove forms), SCRATCH_SESSIONS (the hc sessions teardown and reap
-// stop) and startMachineAgent (a normal stand-in on cao-local or m2 only).
+// stop; Q141 B: defined in iso.mjs, re-exported here) and startMachineAgent (a normal stand-in on cao-local or m2 only).
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -58,8 +58,8 @@ export const SECOND_MACHINE = "m2";
 export const secondMachineArgs = () => ["machine", "add", "--via", "sh -c", "--name", SECOND_MACHINE, "--session", SECOND_MACHINE];
 export const secondMachineRemoveArgs = () => ["machine", "rm", SECOND_MACHINE];
 // The hc session of every scratch machine core the smoke starts (machineAddArgs, secondMachineArgs): the one list
-// teardown and reap stop.
-export const SCRATCH_SESSIONS = Object.freeze(["cao", SECOND_MACHINE]);
+// teardown and reap stop. Q141 B: it lives in iso.mjs, beside the rule that names it (mutateRefusal).
+export { SCRATCH_SESSIONS } from "./iso.mjs";
 
 // Extra labels for a CAO stand-in (U5): only cao.* keys, plain-name values, as hc label's `k=v` words.
 const CAO_LABEL = /^cao\.[a-z_]+$/;

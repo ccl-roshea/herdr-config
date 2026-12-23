@@ -3,6 +3,8 @@
 // all inside a short scratch root, so no call can reach the operator's window, compositor, core or Herdr home.
 // U10 (Q139 A): stopScratchSession stops one scratch hc session's core (cao, m2) by `hc server stop` in that session,
 // the one mutating call allowed before the core gate passed, and never once the gate found the operator's core.
+// U10 (Q141 B): that stop is allowed only for a session in SCRATCH_SESSIONS, and before the gate only in a root this run
+// made (run.createdRoot); the rule sits in mutateRefusal, the one call gate of runIso and window.mjs's runWindow.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -98,17 +100,31 @@ export function writeRunJson(run) {
 export const isMutating = (cmd, args) =>
   (cmd === "hc" && !(args[0] === "server" && args[1] === "status")) || (cmd === "herdr-app" && args[0] === "do");
 
-// U10 (Q139 A): a bare `hc server stop` in a scratch hc session (cao, m2). It may run before the default gate passed, so
-// a dead default core never leaves a session core running: the env (isoEnv: HC_SESSION and XDG_RUNTIME_DIR under the
-// /tmp/hs- root) keeps it off the operator's core, and the run compares the operator's core before and after. It never
-// runs once the gate found the operator's core in the scratch env (run.sameCore).
+// The hc session of every scratch machine core the smoke starts (home.mjs machineAddArgs, secondMachineArgs): the one
+// list teardown and reap stop, and the only sessions a session stop may name (Q141 B). home.mjs re-exports it.
+export const SCRATCH_SESSIONS = Object.freeze(["cao", "m2"]);
+
+// U10 (Q139 A): a bare `hc server stop` in an hc session. In a scratch session (cao, m2) it may run before the default
+// gate passed, so a dead default core never leaves a session core running: the env (isoEnv: HC_SESSION and
+// XDG_RUNTIME_DIR under the /tmp/hs- root) keeps it off the operator's core, and the run compares the operator's core
+// before and after. It never runs once the gate found the operator's core in the scratch env (run.sameCore).
 const isSessionStop = (cmd, args, session) =>
   cmd === "hc" && session !== undefined && args.length === 2 && args[0] === "server" && args[1] === "stop";
+
+// Why a session stop may not run now, or null (Q141 B): only a session in SCRATCH_SESSIONS; never after the gate found
+// the operator's core; before the gate passed only in a root this run made (createdRoot, set by smokeRun and windowRun),
+// so a stale root's sessions (reapStale) are stopped only after that root's own gate passed.
+function sessionStopRefusal(run, session) {
+  if (!SCRATCH_SESSIONS.includes(session)) return `${session} is not a scratch hc session (${SCRATCH_SESSIONS.join(", ")})`;
+  if (run.sameCore) return "the scratch env reached the operator's core";
+  if (!run.gatePassed && run.createdRoot !== true) return "the root was not created by this run and its core gate has not passed";
+  return null;
+}
 
 // Why a call may not run now, or null: a mutating call waits for the core gate, except a session stop (above).
 export function mutateRefusal(run, cmd, args, session) {
   if (!isMutating(cmd, args)) return null;
-  if (isSessionStop(cmd, args, session)) return run.sameCore ? "the scratch env reached the operator's core" : null;
+  if (isSessionStop(cmd, args, session)) return sessionStopRefusal(run, session);
   return run.gatePassed ? null : "the scratch core id is not yet proven different from the operator's";
 }
 export const mayMutate = (run, cmd, args, session) => mutateRefusal(run, cmd, args, session) === null;
@@ -147,9 +163,11 @@ export function passCoreGate(run, { runIsoFn = runIso } = {}) {
 // U10 (Q139 A): stops one scratch hc session's core (cao, m2) with `hc server stop` in that session, through runIsoFn,
 // with no status read first (probe 2026-12-22: with no core it exits 0, prints {"stopped":false} and starts nothing).
 // Outcomes, never throws: stopped, no-core, stop-failed (non-zero exit or spawn error), refused (runIso refused it: a bad
-// session name, a root outside /tmp/hs-, or the operator's core found in this env).
+// session name, a root outside /tmp/hs-, or the operator's core found in this env). Q141 B: mutateRefusal is asked first,
+// so a stub runIsoFn (the tests, window.mjs's runWindow) gets no call that runIso would refuse.
 export function stopScratchSession(run, session, { runIsoFn = runIso } = {}) {
-  if (run?.sameCore) return { kind: "refused", reason: "the scratch env reached the operator's core" };
+  const refusal = mutateRefusal(run, "hc", ["server", "stop"], session);
+  if (refusal) return { kind: "refused", reason: refusal };
   let r;
   try {
     r = runIsoFn(run, "hc", ["server", "stop"], { session });

@@ -7,7 +7,9 @@ import {
   VPOINTER,
   isoEnv,
   makeRoot,
+  SCRATCH_SESSIONS,
   mayMutate,
+  mutateRefusal,
   newRun,
   passCoreGate,
   runIso,
@@ -204,7 +206,7 @@ const stopIn = (run, r, session = "m2") => {
 
 test("stopScratchSession: hc server stop in that session, in the scratch env, also before the default gate; stopped or no-core", () => {
   const root = scratch();
-  const run = newRun(root);
+  const run = { ...newRun(root), createdRoot: true };
   const stopped = stopIn(run, { status: 0, stdout: '{"stopped":true}\n', stderr: "" });
   assert.deepEqual(stopped.outcome, { kind: "stopped" });
   assert.deepEqual(
@@ -218,7 +220,7 @@ test("stopScratchSession: hc server stop in that session, in the scratch env, al
 });
 
 test("stopScratchSession: a non-zero exit or a spawn error is stop-failed; a bad session, a root outside /tmp/hs- or the operator's core is refused", () => {
-  const run = newRun(scratch());
+  const run = { ...newRun(scratch()), createdRoot: true };
   const failed = stopIn(run, { status: 1, stdout: "", stderr: "boom" });
   assert.deepEqual(failed.outcome, { kind: "stop-failed", reason: "hc server stop exited 1: boom" });
   assert.equal(
@@ -227,7 +229,7 @@ test("stopScratchSession: a non-zero exit or a spawn error is stop-failed; a bad
   );
   for (const [r, why] of [
     [run, "bad session"],
-    [newRun(os.homedir()), "not a short scratch root"],
+    [{ ...newRun(os.homedir()), createdRoot: true }, "not a short scratch root"],
     [{ ...run, sameCore: true }, "operator's core"],
   ]) {
     const { outcome, calls } = stopIn(r, { status: 0, stdout: "" }, why === "bad session" ? "Bad name" : "m2");
@@ -238,7 +240,7 @@ test("stopScratchSession: a non-zero exit or a spawn error is stop-failed; a bad
 });
 
 test("runIso (Q139 A): only a bare `hc server stop` in a session runs before the default gate; other calls still wait for it", () => {
-  const run = newRun(scratch());
+  const run = { ...newRun(scratch()), createdRoot: true };
   const impl = fakeImpl();
   runIso(run, "hc", ["server", "stop"], { session: "m2", impl });
   for (const [args, session] of [
@@ -262,4 +264,48 @@ test("passCoreGate: a scratch env that reaches the operator's core marks the run
   assert.throws(() => passCoreGate(run, { runIsoFn: answer("c-op") }), /same core/);
   assert.equal(run.sameCore, true);
   assert.equal(stopScratchSession(run, "m2", { runIsoFn: () => assert.fail("no call") }).kind, "refused");
+});
+
+// U10 (Q141 B): the session stop rule sits in mutateRefusal (runIso's and runWindow's one gate). A session not in
+// SCRATCH_SESSIONS is never stopped; before the default gate passed, only in a root this run made (createdRoot).
+test("SCRATCH_SESSIONS lives in iso.mjs: cao then m2, frozen", () => {
+  assert.deepEqual(SCRATCH_SESSIONS, ["cao", "m2"]);
+  assert.ok(Object.isFrozen(SCRATCH_SESSIONS));
+});
+
+test("mutateRefusal (Q141 B): a session stop outside SCRATCH_SESSIONS (m3) is refused with no spawn, before and after the gate", () => {
+  const root = scratch();
+  for (const run of [
+    { ...newRun(root), createdRoot: true },
+    { ...newRun(root), createdRoot: true, gatePassed: true },
+  ]) {
+    assert.match(mutateRefusal(run, "hc", ["server", "stop"], "m3"), /m3 is not a scratch hc session/);
+    const { outcome, calls } = stopIn(run, { status: 0, stdout: '{"stopped":true}' }, "m3");
+    assert.equal(outcome.kind, "refused");
+    assert.match(outcome.reason, /m3/);
+    assert.equal(calls.length, 0);
+    const impl = fakeImpl();
+    assert.throws(() => runIso(run, "hc", ["server", "stop"], { session: "m3", impl }), /not a scratch hc session/);
+    assert.equal(impl.calls.length, 0);
+  }
+});
+
+test("mutateRefusal (Q141 B): before the gate a session stop runs only with createdRoot: true; after the gate it runs without", () => {
+  const root = scratch();
+  const created = { ...newRun(root), createdRoot: true };
+  assert.equal(mutateRefusal(created, "hc", ["server", "stop"], "cao"), null);
+  assert.deepEqual(stopIn(created, { status: 0, stdout: '{"stopped":true}' }).outcome, { kind: "stopped" });
+  for (const createdRoot of [undefined, false, "yes"]) {
+    const stale = { ...newRun(root), createdRoot };
+    assert.match(mutateRefusal(stale, "hc", ["server", "stop"], "m2"), /not created by this run/, String(createdRoot));
+    const { outcome, calls } = stopIn(stale, { status: 0, stdout: '{"stopped":true}' });
+    assert.equal(outcome.kind, "refused", String(createdRoot));
+    assert.equal(calls.length, 0, String(createdRoot));
+  }
+  const passed = { ...newRun(root), gatePassed: true };
+  assert.equal(mutateRefusal(passed, "hc", ["server", "stop"], "m2"), null);
+  const { outcome, calls } = stopIn(passed, { status: 0, stdout: '{"stopped":true}' });
+  assert.deepEqual(outcome, { kind: "stopped" });
+  assert.equal(calls.length, 1);
+  assert.match(mutateRefusal({ ...passed, createdRoot: true, sameCore: true }, "hc", ["server", "stop"], "cao"), /operator's core/);
 });

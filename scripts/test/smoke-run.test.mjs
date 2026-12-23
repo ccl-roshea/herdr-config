@@ -26,7 +26,7 @@ function world({ swayUp = true, appUp = true, scratchId = "c-scratch", states = 
   fake.close = async () => (fake.closed = true);
   let reads = 0;
   const runIsoFn = (run, cmd, args, opts = {}) => {
-    calls.push({ cmd, args, bg: !!opts.bg, gate: run.gatePassed, session: opts.session, wayland: run.wayland });
+    calls.push({ cmd, args, bg: !!opts.bg, gate: run.gatePassed, session: opts.session, wayland: run.wayland, created: run.createdRoot });
     if (opts.bg) {
       const pid = nextPid++;
       run.pids.push(pid);
@@ -101,7 +101,10 @@ test("stopProcesses never signals a pid that does not belong to the run's root",
   const envOf = (pid) => ({ 10: { XDG_RUNTIME_DIR: "/tmp/hs-x/run" }, 11: { XDG_RUNTIME_DIR: "/run/user/1000" }, 12: null })[pid] ?? null;
   const cmdlineOf = (pid) =>
     pid === 13 ? ["sway", "-c", "/tmp/hs-x/sway.conf"] : pid === 12 ? ["sway", "-c", "/tmp/hs-y/sway.conf"] : null;
-  stopProcesses(run, (pid, sig) => kills.push([pid, sig]), { envOf, cmdlineOf });
+  // Q140 A: this user's pids, and /tmp/hs-x stands in for an existing root
+  const uidOf = () => process.getuid();
+  const isDir = (p) => p === "/tmp/hs-x";
+  stopProcesses(run, (pid, sig) => kills.push([pid, sig]), { envOf, cmdlineOf, uidOf, isDir });
   assert.deepEqual(kills, [
     [13, "SIGTERM"],
     [10, "SIGTERM"],
@@ -189,6 +192,53 @@ test("U10: a dead default core in teardown still stops the cao and m2 sessions, 
     ["cao", false],
     ["m2", false],
   ]);
+});
+
+// U10 (Q141 B): the run smokeRun builds from makeRootFn() is marked createdRoot: true, the only thing that lets a session
+// stop run before the default gate (stopScratchSession checks mutateRefusal before it calls the spawner).
+test("Q141 B: smokeRun's run carries createdRoot: true on every call; teardown before the gate stops cao and m2", async () => {
+  const w = world({ appUp: false });
+  await smokeRun(w.deps);
+  assert.ok(w.calls.length > 0);
+  for (const c of w.calls) assert.equal(c.created, true, `${c.cmd} ${c.args?.join(" ")}`);
+  assert.deepEqual(
+    w.calls.filter((c) => c.cmd === "hc" && c.args[1] === "stop").map((c) => [c.session, c.gate]),
+    [
+      ["cao", true],
+      ["m2", true],
+      [undefined, true],
+    ],
+  );
+  const dead = world({ appUp: false });
+  const runIsoFn = dead.deps.runIsoFn;
+  dead.deps.runIsoFn = (run, cmd, args, opts) => {
+    if (cmd === "hc" && args[1] === "status") return { status: 1, stdout: "", stderr: "no core" };
+    // a run without createdRoot would be refused before this spawner is called
+    if (cmd === "hc" && args[1] === "stop") assert.equal(run.createdRoot, true);
+    return runIsoFn(run, cmd, args, opts);
+  };
+  await smokeRun(dead.deps);
+  assert.deepEqual(
+    dead.calls.filter((c) => c.cmd === "hc" && c.args[1] === "stop").map((c) => c.session),
+    ["cao", "m2"],
+  );
+});
+
+test("Q140 A: teardown forwards uidOf and isDir to the pid check: a sway pid of another user is not signalled", async () => {
+  const w = world();
+  w.deps.envOf = () => null;
+  w.deps.cmdlineOf = () => ["sway", "-c", path.join(made.at(-1), "sway.conf")];
+  w.deps.uidOf = () => process.getuid() + 1;
+  w.deps.isDir = () => true;
+  await smokeRun(w.deps);
+  assert.deepEqual(w.kills, []);
+  const ok = world();
+  ok.deps.envOf = () => null;
+  ok.deps.cmdlineOf = () => ["sway", "-c", path.join(made.at(-1), "sway.conf")];
+  ok.deps.uidOf = () => process.getuid();
+  ok.deps.isDir = () => true;
+  await smokeRun(ok.deps);
+  assert.equal(ok.kills.length, 3);
 });
 
 test("a change to the operator's state by the end fails a run whose cases passed, listing the change", async () => {
