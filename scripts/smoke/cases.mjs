@@ -5,6 +5,7 @@
 // count from the machine heading (machineBase). T10 adds a second scratch machine m2 and removes it again.
 // U12: T10 (server up) also checks that no tree line is dimmed; T11 runs after C3 with the fake CAO server down and
 // passes only when the tree copy stamped caowin.cao after T11's switch to tree and every CAO line is dimmed [Q146 B].
+// #33: before the cases, the run waits up to 10 s for Herdr's window and up to 10 s for the welcome to close.
 import fs from "node:fs";
 import path from "node:path";
 import { runIso, stopScratchSession } from "./iso.mjs";
@@ -27,6 +28,9 @@ const POLL_MS = 15_000;
 const DOWN_POLL_MS = 75_000; // the side mod probes /health once a minute (mods/cao-window-side HEALTH_MS = 60 s), plus a margin
 const STEP_MS = 500;
 const SETTLE_MS = 1_000;
+const WINDOW_WAIT_MS = 10_000; // #33 FR1: how long the start-up waits for Herdr's window in swaymsg -t get_tree
+const WELCOME_WAIT_MS = 10_000; // #33 FR2: how long the start-up tries to close the welcome
+const CLOSE_POLL_MS = 1_000; // #33 C1: overlay reads after each close input before the next one
 const PANEL = "cao-window-panel";
 const WELCOME = "frame-welcome";
 const C7_NAME = "c7-smoke";
@@ -575,12 +579,53 @@ async function openForm(ctx) {
   if (problems.length) throw new Error(`New session did not open: no ${PANEL} overlay after +`);
 }
 
-// Herdr's first-run welcome (BR2.3): one click on its x, then one Esc if it is still listed; C5 reports what stays.
+// Herdr's first-run welcome (BR2.3, #33 FR2): while it is listed, for up to WELCOME_WAIT_MS, one close input at a time
+// (a click on its x, then Esc, in turn), each followed by up to CLOSE_POLL_MS of overlay reads before the next (C1), so
+// a slow close never gets a second click on what lies under it. Only a clean status read that lists it earns an input
+// (a failed read is read again); not listed: no input. C5 reports ctx.welcomeProblem when it stays.
 async function dismissWelcome(ctx) {
+  // "listed", "gone", or ": <error>" when status could not be read
+  const look = () => {
+    try {
+      return overlays(ctx).includes(WELCOME) ? "listed" : "gone";
+    } catch (e) {
+      return `: ${e.message}`;
+    }
+  };
   try {
-    if (!ctx.rect || !overlays(ctx).includes(WELCOME)) return;
-    await click(ctx, AT.welcomeClose);
-    if (overlays(ctx).includes(WELCOME)) await keys(ctx, "-k", "Escape");
+    if (!ctx.rect) return;
+    const start = ctx.now();
+    const left = () => ctx.now() - start < WELCOME_WAIT_MS;
+    // a clean read: a failed one is read again until one answers or time is up, so no input goes out blind (FR2.2)
+    const clean = async () => {
+      let seen = look();
+      while (seen.startsWith(":") && left()) {
+        await ctx.sleep(STEP_MS);
+        seen = look();
+      }
+      return seen;
+    };
+    let inputs = 0;
+    let seen = await clean();
+    while (seen === "listed" && left()) {
+      if (inputs++ % 2 === 0) {
+        await ctx.pointer.move(ctx.rect.x + AT.welcomeClose[0], ctx.rect.y + AT.welcomeClose[1]);
+        await ctx.pointer.click();
+      } else must(ctx.runIsoFn(ctx.run, "wtype", ["-s", "400", "-k", "Escape"]), "wtype -k Escape");
+      // C1: up to CLOSE_POLL_MS of reads for it to go before anything else; then a clean read decides the next input
+      await poll(() => (look() === "gone" ? [] : ["listed or unread"]), ctx.sleep, CLOSE_POLL_MS);
+      seen = await clean();
+    }
+    const ms = ctx.now() - start;
+    if (seen === "gone") {
+      if (inputs > 1) ctx.log(`note welcome: closed after ${inputs} close inputs, ${ms} ms`);
+      return;
+    }
+    if (inputs > 1) ctx.log(`note welcome: still listed after ${inputs} close inputs, ${ms} ms`);
+    ctx.welcomeProblem =
+      seen === "listed"
+        ? `${WELCOME} still listed after ${WELCOME_WAIT_MS / 1000} s of close attempts (${inputs} close inputs)`
+        : `${WELCOME} unknown: status not readable for ${WELCOME_WAIT_MS / 1000} s${seen}`;
   } catch (e) {
     ctx.log(`smoke test: welcome not dismissed: ${e.message}`);
   }
@@ -597,7 +642,8 @@ const noErrors = (ctx) => {
 
 async function c5(ctx) {
   if (!ctx.rect) return [ctx.rectProblem];
-  if (overlays(ctx).includes(WELCOME)) return [`${WELCOME} is still listed: Herdr's welcome overlay was not dismissed`];
+  if (overlays(ctx).includes(WELCOME))
+    return [ctx.welcomeProblem ?? `${WELCOME} is still listed: Herdr's welcome overlay was not dismissed`];
   await openForm(ctx);
   return poll(() => (leaseLive(ctx) ? [] : ["no live caowin.dialog lease"]), ctx.sleep);
 }
@@ -1756,17 +1802,26 @@ export const CASES = [
 
 const realSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// The window's rect, or the reason the clicking cases cannot run.
-function windowRect(ctx) {
-  try {
-    const r = ctx.runIsoFn(ctx.run, "swaymsg", ["-t", "get_tree", "-r"]);
-    must(r, "swaymsg -t get_tree");
-    const node = findWindow(JSON.parse(r.stdout));
-    if (node) return { rect: node.rect };
-    return { rectProblem: "Herdr node not found in swaymsg -t get_tree" };
-  } catch (e) {
-    return { rectProblem: `Herdr node not found in swaymsg -t get_tree: ${e.message}` };
-  }
+// #33 FR1: the window's rect, read again every STEP_MS until it shows or WINDOW_WAIT_MS pass, with the reads made and
+// the ms waited; or the reason the clicking cases cannot run (the last read's error, if it failed).
+async function windowRect(ctx) {
+  const start = ctx.now();
+  let reads = 0;
+  let rect = null;
+  const read = () => {
+    reads++;
+    try {
+      const r = ctx.runIsoFn(ctx.run, "swaymsg", ["-t", "get_tree", "-r"]);
+      must(r, "swaymsg -t get_tree");
+      rect = findWindow(JSON.parse(r.stdout))?.rect ?? null;
+      return rect ? [] : [""];
+    } catch (e) {
+      return [`: ${e.message}`];
+    }
+  };
+  const [error] = await poll(read, ctx.sleep, WINDOW_WAIT_MS);
+  if (rect) return { rect, reads, ms: ctx.now() - start };
+  return { rectProblem: `Herdr window not in swaymsg -t get_tree within ${WINDOW_WAIT_MS / 1000} s${error}`, reads, ms: ctx.now() - start };
 }
 
 export async function runCases(
@@ -1775,7 +1830,9 @@ export async function runCases(
 ) {
   fs.mkdirSync(shotDir, { recursive: true });
   const ctx = { run, runIsoFn, runGit, fake, names, profile, pointer, shotDir, log, sleep, now };
-  Object.assign(ctx, windowRect(ctx));
+  const { reads, ms, ...rect } = await windowRect(ctx);
+  Object.assign(ctx, rect);
+  if (reads > 1) log(`note window: ${rect.rect ? "Herdr window found" : "no Herdr window"} after ${reads} reads, ${ms} ms`);
   await dismissWelcome(ctx);
   const results = [];
   for (const c of CASES) {

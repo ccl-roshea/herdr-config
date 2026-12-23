@@ -815,7 +815,7 @@ function world(opts = {}) {
   let clock = 1_000_000;
   const ui = {
     layout: "main",
-    welcome: true,
+    welcome: !opts.noWelcome,
     form: null,
     help: false,
     until: 0,
@@ -844,6 +844,19 @@ function world(opts = {}) {
     // U12 (T10, T11): caowin.cao as cao-window-side writes it, and tree-side's sawCheck (fresh each time tree is shown)
     cao: { auth: false, unreachable: false },
     sawCheck: false,
+    // #33: the welcome stays listed until this clock after the input that closed it (opts.welcomeCloseDelay)
+    welcomeUntil: 0,
+  };
+  // #33: swaymsg and status reads so far (opts.windowLate, swaymsgFails, welcomeStatusFails), and the clock at each
+  // close input on the welcome (a click on its x or an Esc; opts.welcomeIgnores: the first n do nothing)
+  let swayReads = 0;
+  let statusReads = 0;
+  let afterInputReads = 0;
+  const closeInputs = [];
+  const closeWelcome = () => {
+    closeInputs.push(clock);
+    if (closeInputs.length > (opts.welcomeIgnores ?? 0))
+      Object.assign(ui, { welcome: false, welcomeUntil: clock + (opts.welcomeCloseDelay ?? 0) });
   };
   // U10: the hc calls made in a session (hc server stop @cao / @m2), as "<args> @<session>"
   const sessionCalls = [];
@@ -1112,7 +1125,7 @@ function world(opts = {}) {
     fs.writeFileSync(path.join(root, "app/layouts/tree.error"), "block agents: unknown mod");
   }
   const overlays = () => [
-    ...(ui.welcome ? ["frame-welcome"] : []),
+    ...(ui.welcome || clock < ui.welcomeUntil ? ["frame-welcome"] : []),
     ...(ui.form || ui.help ? ["cao-window-panel"] : []),
     ...(ui.peek ? ["layout"] : []),
     ...ui.toasts.filter((t) => t.from <= clock && clock < t.until).map(() => "toast"),
@@ -1128,7 +1141,7 @@ function world(opts = {}) {
   const inBox = ([x, y], x0, x1, y0, y1) => x >= x0 && x <= x1 && y >= y0 && y <= y1;
   const press = (at) => {
     if (opts.clickNothing) return;
-    if (ui.welcome) return void (inBox(at, 1094, 1114, 217, 237) && !opts.welcomeSticks && (ui.welcome = false));
+    if (ui.welcome) return void (inBox(at, 1094, 1114, 217, 237) && !opts.welcomeSticks && closeWelcome());
     if (opts.peekLingers && clock - ui.closedAt < 250) return;
     // P7 (f): an open peek is modal: a click anywhere closes it and lands nowhere else
     if (ui.peek) return void (ui.peek = false);
@@ -1164,7 +1177,7 @@ function world(opts = {}) {
       else if (args[i] === "-k") {
         const key = args[++i];
         if (key === "Escape") {
-          if (ui.welcome && !opts.welcomeSticks) ui.welcome = false;
+          if (ui.welcome && !opts.welcomeSticks) closeWelcome();
           else if (ui.help && !opts.helpEscStays) closeProperly();
           else if (ui.form && (!ui.form.dirty || opts.escClosesEdited)) closeProperly();
           else if (ui.form) ui.form.question = true;
@@ -1225,7 +1238,12 @@ function world(opts = {}) {
         stdout: JSON.stringify({ terminals: [...started.map((a) => ({ address: a.address, ...parentOf(a) })), ...hcRun] }),
       };
     }
-    if (cmd === "herdr-app" && args[0] === "status")
+    // #33 review: opts.statusFailsAfterInput: the n status reads after the first close input fail
+    const failsAfterInput =
+      cmd === "herdr-app" && args[0] === "status" && closeInputs.length > 0 && ++afterInputReads <= (opts.statusFailsAfterInput ?? 0);
+    if ((cmd === "herdr-app" && args[0] === "status" && ++statusReads <= (opts.welcomeStatusFails ?? 0)) || failsAfterInput)
+      out = { status: 1, stdout: "", stderr: "status not ready" };
+    else if (cmd === "herdr-app" && args[0] === "status")
       out = {
         status: 0,
         // probe Q114 B: the focus fields are null before, during and after a peek in the scratch window
@@ -1240,7 +1258,9 @@ function world(opts = {}) {
         }),
       };
     if (cmd === "herdr-app" && args[0] === "shot") fs.writeFileSync(args[1], "png");
-    if (cmd === "swaymsg") out = { status: 0, stdout: JSON.stringify(tree(opts.noWindow ? null : APP)) };
+    if (cmd === "swaymsg" && ++swayReads <= (opts.swaymsgFails ?? 0)) out = { status: 1, stdout: "", stderr: "swaymsg: no socket" };
+    else if (cmd === "swaymsg")
+      out = { status: 0, stdout: JSON.stringify(tree(opts.noWindow || swayReads <= (opts.windowLate ?? 0) ? null : APP)) };
     if (cmd === "wtype") typeKeys(args);
     // a labelled stand-in terminal makes its CAO session appear in the Sessions list
     const caoStandIn = cmd === "hc" && args[0] === "run" && args.includes("--label");
@@ -1290,7 +1310,18 @@ function world(opts = {}) {
     now: () => clock,
     runGit: (args, o) => (gitCalls.push([args, o.cwd]), { status: 0 }),
   };
-  return { run, calls, moves, ui, fake, lines, options, gitCalls, hcRun, settingsHelpers, sessionCalls, started };
+  return { run, calls, moves, ui, fake, lines, options, gitCalls, hcRun, settingsHelpers, sessionCalls, started, closeInputs };
+}
+
+// #33: what see(w) returns at the run's first Herdr command (C1's layout.switch), i.e. just before the first case.
+function atFirstDo(w, see) {
+  const box = {};
+  const inner = w.options.runIsoFn;
+  w.options.runIsoFn = (r, cmd, args, o) => {
+    if (!("seen" in box) && cmd === "herdr-app" && args[0] === "do") box.seen = see(w);
+    return inner(r, cmd, args, o);
+  };
+  return box;
 }
 
 const byId = (results) => Object.fromEntries(results.map((r) => [r.id, r]));
@@ -1378,6 +1409,8 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   assert.equal(w.ui.focusAgent, "t21", "m8's click focused m8");
   const firstDo = w.calls.findIndex((c) => c[1] === "do");
   assert.ok(!w.calls.slice(0, firstDo).some((c) => c[0] === "wtype"), "no Esc needed for the welcome");
+  // #33 (C2): the window found at the first read and the welcome closed by the first input print no note
+  assert.ok(!w.lines.some((l) => l.startsWith("note window") || l.startsWith("note welcome")), "one try, no note");
   for (const r of results) assert.ok(fs.existsSync(r.screenshot), r.id);
   assert.ok(fs.existsSync(path.join(w.options.shotDir, "C6-esc.png")));
   // C7 reached the server with the typed name and the first fixture profile; the stored name is in caowin.colors
@@ -1601,10 +1634,14 @@ test("T10 (U10): a failed m2 stop and a failed first step are T10 problems; the 
   assert.equal(calls.at(-1).at(-1), "cao");
 });
 
-test("a welcome overlay that stays after its x and one Esc fails C5, naming frame-welcome", async () => {
+test("a welcome overlay that stays through 10 s of close attempts fails C5, naming frame-welcome", async () => {
   const w = world({ welcomeSticks: true });
   const results = await runCases(w.run, w.options);
-  assert.match(byId(results).C5.problems.join(), /frame-welcome/);
+  assert.match(byId(results).C5.problems.join(), /^frame-welcome still listed after 10 s of close attempts \(\d+ close inputs\)$/);
+  assert.ok(
+    w.lines.some((l) => /^note welcome: still listed after \d+ close inputs, \d+ ms$/.test(l)),
+    w.lines.join("\n"),
+  );
   const escapes = w.calls.filter((c) => c[0] === "wtype" && c.includes("Escape"));
   assert.ok(escapes.length >= 1);
   assert.equal(w.calls.indexOf(escapes[0]) < w.calls.findIndex((c) => c[1] === "do"), true, "the one Esc comes before C1");
@@ -1646,12 +1683,96 @@ test("clicks that reach nothing fail C5 to C9 with what did not open, and the se
   for (const id of ["C1", "C2", "C3", "C4"]) assert.equal(r[id].status, "ok", id);
 });
 
-test("no Herdr node in swaymsg -t get_tree fails C5 to C9 with that reason; C1 to C4 still pass", async () => {
+test("no Herdr node in swaymsg -t get_tree for 10 s fails C5 to C9 with that reason; C1 to C4 still pass", async () => {
   const w = world({ noWindow: true });
+  const start = w.options.now();
+  const before = atFirstDo(w, () => w.options.now() - start);
   const r = byId(await runCases(w.run, w.options));
-  for (const id of ["C5", "C6", "C7", "C8", "C9"]) assert.match(r[id].problems.join(), /Herdr node not found in swaymsg -t get_tree/, id);
+  for (const id of ["C5", "C6", "C7", "C8", "C9"])
+    assert.ok(r[id].problems.includes("Herdr window not in swaymsg -t get_tree within 10 s"), `${id}: ${r[id].problems.join("; ")}`);
   for (const id of ["C1", "C2", "C3", "C4"]) assert.equal(r[id].status, "ok", id);
+  assert.ok(before.seen >= 10_000 && before.seen <= 10_500, `waited ${before.seen} ms before the first case`);
+  assert.ok(
+    w.lines.some((l) => /^note window: no Herdr window after \d+ reads, \d+ ms$/.test(l)),
+    w.lines.join("\n"),
+  );
   assert.equal(w.moves.length, 0);
+});
+
+test("#33 FR1: a Herdr window that shows only on the third read is waited for; C5 to C9 pass and a note says so", async () => {
+  const w = world({ windowLate: 2 });
+  const r = byId(await runCases(w.run, w.options));
+  for (const id of ["C5", "C6", "C7", "C8", "C9"]) assert.equal(r[id].status, "ok", `${id}: ${r[id].problems.join("; ")}`);
+  assert.ok(
+    w.lines.includes("note window: Herdr window found after 3 reads, 1000 ms"),
+    w.lines.filter((l) => l.startsWith("note")).join("\n"),
+  );
+});
+
+test("#33 FR1: a swaymsg read that fails is read again; C5 to C9 pass", async () => {
+  const w = world({ swaymsgFails: 1 });
+  const r = byId(await runCases(w.run, w.options));
+  for (const id of ["C5", "C6", "C7", "C8", "C9"]) assert.equal(r[id].status, "ok", `${id}: ${r[id].problems.join("; ")}`);
+});
+
+test("#33 FR2: a welcome that ignores its first two close inputs is closed by the third, before C1; a note says so", async () => {
+  const w = world({ welcomeIgnores: 2 });
+  const before = atFirstDo(w, () => w.ui.welcome);
+  const r = byId(await runCases(w.run, w.options));
+  assert.equal(before.seen, false, "the welcome is gone before C1");
+  assert.equal(r.C5.status, "ok", r.C5.problems.join("; "));
+  const notes = w.lines.filter((l) => l.startsWith("note welcome"));
+  assert.equal(notes.length, 1, notes.join("\n"));
+  assert.match(notes[0], /^note welcome: closed after 3 close inputs, \d+ ms$/);
+});
+
+test("#33 C1: a welcome that leaves the overlays 600 ms after its x gets exactly one close input, and no note", async () => {
+  const w = world({ welcomeCloseDelay: 600 });
+  const before = atFirstDo(w, () => ({ moves: [...w.moves], wtype: w.calls.filter((c) => c[0] === "wtype").length }));
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(before.seen, { moves: [AT.welcomeClose], wtype: 0 });
+  assert.equal(r.C5.status, "ok", r.C5.problems.join("; "));
+  assert.ok(!w.lines.some((l) => l.startsWith("note welcome")));
+});
+
+test("#33 C1: close inputs on a welcome still listed are at least 1000 ms apart", async () => {
+  const w = world({ welcomeIgnores: 2 });
+  await runCases(w.run, w.options);
+  assert.equal(w.closeInputs.length, 3, `close inputs at ${w.closeInputs.join(", ")}`);
+  for (let i = 1; i < w.closeInputs.length; i++)
+    assert.ok(w.closeInputs[i] - w.closeInputs[i - 1] >= 1_000, `close inputs at ${w.closeInputs.join(", ")}`);
+});
+
+test("#33 FR2.1: a herdr-app status read that fails during the welcome wait is read again; the welcome closes, C5 ok", async () => {
+  const w = world({ welcomeStatusFails: 1 });
+  const r = byId(await runCases(w.run, w.options));
+  assert.equal(w.ui.welcome, false);
+  assert.equal(r.C5.status, "ok", r.C5.problems.join("; "));
+});
+
+test("#33 FR2.2: a failed first status read is read again before any input; with no welcome there, no close input", async () => {
+  const w = world({ noWelcome: true, welcomeStatusFails: 1 });
+  const r = byId(await runCases(w.run, w.options));
+  assert.notDeepEqual(w.moves[0], AT.welcomeClose, "no click on the welcome's x");
+  assert.equal(r.C5.status, "ok", r.C5.problems.join("; "));
+});
+
+test("#33 FR2.2: status unreadable for the whole welcome wait: no close input, C5 names it", async () => {
+  // the wait's 21 status reads: the first look and one per STEP_MS over 10 s; C5's own read then answers
+  const w = world({ welcomeStatusFails: 21 });
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(w.closeInputs, []);
+  assert.match(r.C5.problems.join(), /frame-welcome unknown: status not readable for 10 s: herdr-app status failed: status not ready/);
+});
+
+test("#33 review: a status read that fails after a close input sends no blind input; only a clean listed read does", async () => {
+  const w = world({ statusFailsAfterInput: 3 });
+  const r = byId(await runCases(w.run, w.options));
+  const firstDo = w.calls.findIndex((c) => c[1] === "do");
+  const escapes = w.calls.slice(0, firstDo).filter((c) => c[0] === "wtype");
+  assert.deepEqual(escapes, [], "no Esc after the click closed the welcome");
+  assert.equal(w.moves.filter((m) => m[0] === AT.welcomeClose[0] && m[1] === AT.welcomeClose[1]).length, 1, "one click on the x");
+  assert.equal(r.C5.status, "ok", r.C5.problems.join("; "));
 });
 
 test("a pointer that stops answering fails the clicking cases with its reason, not the run", async () => {
