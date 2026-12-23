@@ -3,6 +3,8 @@
 // runIso. No pixel comparison. A case returns its problems (empty = ok) and may add notes, printed as `note ...`.
 // U10: cao-local is configured in every run, so tree-side draws machine headings; checks that name a depth (T2, T5, T8)
 // count from the machine heading (machineBase). T10 adds a second scratch machine m2 and removes it again.
+// U12: T10 (server up) also checks that no tree line is dimmed; T11 runs after C3 with the fake CAO server down and
+// passes only when the tree copy stamped caowin.cao after T11's switch to tree and every CAO line is dimmed [Q146 B].
 import fs from "node:fs";
 import path from "node:path";
 import { runIso, stopScratchSession } from "./iso.mjs";
@@ -1560,6 +1562,7 @@ async function t10Steps(ctx, state) {
         ...underMachineProblems(lines, "machine:cao-local", caoKey),
         ...(before ? [] : [`${T10.caoRepo} is not above ${T10.session} under cao-local`]),
         ...underMachineProblems(lines, "machine:", `repo:${path.join(r10, ".git")}`),
+        ...noDimProblems(lines), // U12 (Q146 B): the undimmed state, seen in a window, with the server up
       ];
     },
     ctx.sleep,
@@ -1588,6 +1591,108 @@ async function t10(ctx) {
     }
   const o = stopScratchSession(ctx.run, "m2", { runIsoFn: ctx.runIsoFn });
   if (o.kind === "refused" || o.kind === "stop-failed") problems.push(`m2 core: ${o.kind}: ${o.reason}`);
+  try {
+    layoutSwitch(ctx, "cao");
+  } catch (e) {
+    problems.push(e.message);
+  }
+  await ctx.sleep(SETTLE_MS);
+  return [...problems, ...statusCheck("cao")(ctx)];
+}
+
+// ---------- U12 (T11): CAO failure states ----------
+
+// T11: the CAO session's line and the normal agent's line are in the lines (a missing one is named).
+function t11ShownProblems(lines, { caoKey, normalAddress }) {
+  const list = Array.isArray(lines) ? lines : [];
+  return [
+    ...(list.some((l) => lineHas(l, caoKey)) ? [] : [`tree-side.lines has no line ${caoKey}`]),
+    ...(list.some((l) => isAgentLine(l) && l.target?.address === normalAddress)
+      ? []
+      : [`tree-side.lines has no line for ${normalAddress}`]),
+  ];
+}
+
+// T11 (Q143 A): every CAO line (one holding a cao: key, caoKey's included, or any isCao line) has dim; the normal agent's line and the machine
+// heading do not. A missing line is a problem, never a pass.
+export function caoDimProblems(lines, { caoKey, normalAddress, machineKey }) {
+  const list = Array.isArray(lines) ? lines : [];
+  const out = t11ShownProblems(list, { caoKey, normalAddress });
+  const caoKeyed = (x) => [x?.key, ...(Array.isArray(x?.keys) ? x.keys : [])].some((k) => typeof k === "string" && k.startsWith("cao:"));
+  for (const l of list.filter((x) => caoKeyed(x) || x?.isCao === true))
+    if (l.dim !== true) out.push(`CAO line ${lineText(l)} (${l.key}) is not dimmed`);
+  if (list.find((l) => isAgentLine(l) && l.target?.address === normalAddress)?.dim === true)
+    out.push(`the normal agent ${normalAddress} is dimmed`);
+  const machine = list.find((l) => lineHas(l, machineKey));
+  if (!machine) out.push(`tree-side.lines has no line ${machineKey}`);
+  else if (machine.dim === true) out.push(`${machineKey} is dimmed`);
+  return out;
+}
+
+// T11 (Q146 B): caowin.cao says unreachable AND has a checkedAt later than since (T11's switch to tree). C3 left
+// unreachable true, and only the tree copy writes checkedAt, so this proves that copy checked by itself.
+export function freshDownProblems(shared, since) {
+  const cao = shared?.["caowin.cao"];
+  const out = cao?.unreachable === true ? [] : ["caowin.cao.unreachable is not true"];
+  const at = cao?.checkedAt;
+  if (!Number.isFinite(at))
+    out.push(
+      `caowin.cao.checkedAt is ${JSON.stringify(at ?? null)}, wanted a time after T11's switch to tree at ${since} (only the tree copy writes it)`,
+    );
+  else if (!(at > since)) out.push(`caowin.cao.checkedAt ${at} is not after T11's switch to tree at ${since}`);
+  return out;
+}
+
+// T10 (Q146 B): with the server up, no line has dim.
+export const noDimProblems = (lines) =>
+  (Array.isArray(lines) ? lines : [])
+    .filter((l) => l !== null && typeof l === "object" && Object.hasOwn(l, "dim"))
+    .map((l) => `${l.key} has dim with the server up`);
+
+// T11: normal agent n11 on cao-local in folder a11; CAO session cao-t11 with supervisor s11c (no pane: needs only Herdr,
+// not the fake server). T11_POLL_MS: the 10 s check, the 4 s call limit, the 1 s tick and a margin.
+export const T11 = { folder: "a11", agent: "n11", session: "cao-t11", supervisor: "s11c" };
+export const T11_POLL_MS = 30_000;
+const T11_STOP =
+  "T11 stop (Q147 A): the CAO stand-in did not show in tree-side.lines with the fake CAO server down; report to the supervisor, do not weaken T11";
+
+// T11 (Q146 B, after C3): the stand-ins, the server down (already: returns at once), since right before the switch to
+// tree; both lines shown (else stop, Q147 A); then caowin.cao fresh and down, CAO lines dimmed, the rest not.
+// The heading `Sessions (unreachable)`, no retry note and the dimmed Sessions rows: by eye on T11-unreachable.
+async function t11Steps(ctx, state) {
+  const made = makeScratchFolders(ctx.run.root, [T11.folder]);
+  if (made.kind !== "folders") return [made.reason];
+  const add = (address) => (state.started.push(address), address);
+  const agent = { name: T11.agent, state: "idle", folder: made.paths[0], machine: "cao-local" };
+  const n11 = add(startMachineAgent(ctx.run, agent, { runIsoFn: ctx.runIsoFn }));
+  const supLabels = { "cao.profile": "supervisor", "cao.window": T11.supervisor };
+  add(startTerminal(ctx.run, standInArgs(T11.session, T11.supervisor, { labels: supLabels }), { runIsoFn: ctx.runIsoFn }));
+  await ctx.fake.down();
+  const since = ctx.now();
+  layoutSwitch(ctx, "tree");
+  const keys = { caoKey: `cao:${T11.session}`, normalAddress: n11, machineKey: "machine:cao-local" };
+  const lines = () => treeProbe(ctx).lines;
+  let problems = await poll(() => t11ShownProblems(lines(), keys), ctx.sleep);
+  if (problems.length) return [...problems, T11_STOP];
+  problems = await poll(
+    () => [...freshDownProblems(readShared(ctx.run.root), since), ...caoDimProblems(lines(), keys)],
+    ctx.sleep,
+    T11_POLL_MS,
+  );
+  const unreachable = shot(ctx, "T11-unreachable");
+  return [...problems, unreachable.problem].filter(Boolean);
+}
+
+// T11: every outcome after the folder kills what T11 started and switches back to cao; each step on its own.
+async function t11(ctx) {
+  const state = { started: [] };
+  let problems;
+  try {
+    problems = await t11Steps(ctx, state);
+  } catch (e) {
+    problems = [e.message];
+  }
+  killAll(ctx, state.started);
   try {
     layoutSwitch(ctx, "cao");
   } catch (e) {
@@ -1645,6 +1750,7 @@ export const CASES = [
       return problems;
     },
   },
+  { id: "T11", title: "tree dims CAO lines while CAO is unreachable", run: t11 },
   { id: "C4", title: "swap back to main", run: (ctx) => (layoutSwitch(ctx, "main"), statusCheck("main")(ctx)) },
 ];
 

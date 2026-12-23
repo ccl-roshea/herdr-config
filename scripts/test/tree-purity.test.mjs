@@ -36,6 +36,8 @@ const U7_FUNCTIONS = ["compressLines", "lineHas", "trMergedHeading", "trMergedAg
 const U8_FUNCTIONS = ["formatAge", "seenStep", "trTimes", "hasSeconds", "tickPeriod"];
 // U10 (NFR7.3): machines.
 const U10_FUNCTIONS = ["toMachineList", "homeStep", "dueHomes", "readHome", "trMachineSection"];
+// U12 (NFR7.1): CAO failure states; the 30 s rule takes now as a parameter.
+const U12_FUNCTIONS = ["caoFreshness", "healthStamp", "treeSessionsHead", "treeSessionsNote", "trIsCaoLine"];
 const IMPURE = new Set(["cx", "exec", "hc", "run", "fetch"]);
 
 // Every node under node, depth first.
@@ -156,6 +158,11 @@ test("lib/tree.js: the U8 and U10 functions and buildTree read no clock", () => 
   assert.deepEqual(clockProblems(read("lib/tree.js"), [...U8_FUNCTIONS, ...U10_FUNCTIONS, "buildTree"]), []);
 });
 
+test("lib/tree.js (U12, NFR7.1): the five U12 functions are pure, synchronous top-level declarations and read no clock", () => {
+  assert.deepEqual(purityProblems(read("lib/tree.js"), U12_FUNCTIONS), []);
+  assert.deepEqual(clockProblems(read("lib/tree.js"), U12_FUNCTIONS), []);
+});
+
 // U10 (NFR7.1, spawn guard): every `*.spawn` sits in a method lookups, homeReads or contextReads, and each of those
 // methods is called (this.<name>(...)) only inside the consequent of an `if (!checking())`.
 const GUARDED = ["lookups", "homeReads", "contextReads"];
@@ -229,6 +236,89 @@ test("failing samples (U8): Date, performance.now(), now(); timer.every before c
   ]);
   assert.deepEqual(setTickProblems("class A { init(p, cx) { cx.timer.every(1, f); } }"), ["no setTick method"]);
   assert.deepEqual(setTickProblems(`${ok} cx.timer.every(2, g);`), ["2 timer.every calls, want 1"]);
+});
+
+// U12 (W3, NFR5.4): render calls caoFreshness with shared("caowin.cao"), the options literal takes cao from its result's
+// state, and this.sawCheck is set only from its result's sawCheck (and false in init).
+const isCall = (n, name) => n?.type === "CallExpression" && n.callee?.type === "Identifier" && n.callee.name === name;
+const propOf = (obj, name) => (obj?.type === "ObjectExpression" ? obj.properties.find((p) => p.key?.name === name) : undefined);
+const isMember = (n, object, property) =>
+  n?.type === "MemberExpression" &&
+  (object === "this" ? n.object?.type === "ThisExpression" : n.object?.name === object) &&
+  n.property?.name === property;
+function freshnessProblems(source) {
+  const all = [...nodes(parse(source))];
+  const method = (name) => all.find((n) => n.type === "MethodDefinition" && n.key?.name === name);
+  const render = method("render");
+  if (!render) return ["no render method"];
+  const inRender = [...nodes(render)];
+  const call = inRender.find(
+    (n) =>
+      n.type === "VariableDeclarator" &&
+      isCall(n.init, "caoFreshness") &&
+      isCall(propOf(n.init.arguments[0], "cao")?.value, "shared") &&
+      propOf(n.init.arguments[0], "cao").value.arguments[0]?.value === "caowin.cao",
+  );
+  if (!call) return ['render does not call caoFreshness with cao: shared("caowin.cao")'];
+  const name = call.id.name;
+  const problems = [];
+  if (!inRender.some((n) => n.type === "Property" && n.key?.name === "options" && isMember(propOf(n.value, "cao")?.value, name, "state")))
+    problems.push(`options.cao is not ${name}.state`);
+  const sets = all.filter((n) => n.type === "AssignmentExpression" && isMember(n.left, "this", "sawCheck"));
+  const init = method("init");
+  for (const s of sets) {
+    const fromResult = isMember(s.right, name, "sawCheck") && inRender.includes(s);
+    const reset = init && s.start >= init.start && s.end <= init.end && s.right.type === "Literal" && s.right.value === false;
+    if (!fromResult && !reset) problems.push(`this.sawCheck = ${source.slice(s.right.start, s.right.end)}`);
+  }
+  if (!sets.some((s) => isMember(s.right, name, "sawCheck"))) problems.push(`this.sawCheck is never set from ${name}.sawCheck`);
+  return problems;
+}
+
+// U12 (NFR5.4, R12.2): every setShared(...) call writes LINES_KEY, TICK_KEY or SCROLL_KEY, each a top-level constant
+// holding a `tree-side.` string, so no caowin.* key (or a constant such as SELECTION_KEY) can be written.
+const WRITE_KEYS = ["LINES_KEY", "TICK_KEY", "SCROLL_KEY"];
+function writeProblems(source) {
+  const ast = parse(source);
+  const problems = [];
+  for (const n of nodes(ast))
+    if (isCall(n, "setShared") && !(n.arguments[0]?.type === "Identifier" && WRITE_KEYS.includes(n.arguments[0].name)))
+      problems.push(`setShared(${n.arguments[0] ? source.slice(n.arguments[0].start, n.arguments[0].end) : ""}) writes another key`);
+  const consts = ast.body.filter((n) => n.type === "VariableDeclaration").flatMap((n) => n.declarations);
+  for (const k of WRITE_KEYS) {
+    const v = consts.find((d) => d.id?.name === k)?.init?.value;
+    if (!(typeof v === "string" && v.startsWith("tree-side."))) problems.push(`${k} is not a tree-side. string`);
+  }
+  return problems;
+}
+
+test("mods/tree-side/main.js (U12): render calls caoFreshness with shared caowin.cao; options.cao and this.sawCheck from its result", () => {
+  assert.deepEqual(freshnessProblems(read("mods/tree-side/main.js")), []);
+});
+
+test("mods/tree-side/main.js (U12): setShared writes only LINES_KEY, TICK_KEY, SCROLL_KEY, each a tree-side. string", () => {
+  assert.deepEqual(writeProblems(read("mods/tree-side/main.js")), []);
+});
+
+test("failing samples (U12): no caoFreshness, another key, cao not from state, sawCheck set elsewhere; a caowin write", () => {
+  const ok = (render, init = "this.sawCheck = false;") => `class A { init() { ${init} } render() { const n = Date.now(); ${render} } }`;
+  const wire =
+    'const c = caoFreshness({ cao: shared("caowin.cao"), now: n, sawCheck: this.sawCheck }); this.sawCheck = c.sawCheck; const input = { options: { cao: c.state } };';
+  assert.deepEqual(freshnessProblems(ok(wire)), []);
+  assert.deepEqual(freshnessProblems("class A {}"), ["no render method"]);
+  assert.deepEqual(freshnessProblems(ok(wire.replace('"caowin.cao"', '"caowin.cache"'))), [
+    'render does not call caoFreshness with cao: shared("caowin.cao")',
+  ]);
+  assert.deepEqual(freshnessProblems(ok(wire.replace("cao: c.state", 'cao: "ok"'))), ["options.cao is not c.state"]);
+  assert.deepEqual(freshnessProblems(ok(wire.replace("this.sawCheck = c.sawCheck;", ""))), ["this.sawCheck is never set from c.sawCheck"]);
+  assert.deepEqual(freshnessProblems(ok(wire, "this.sawCheck = true;")), ["this.sawCheck = true"]);
+  const keys = 'const LINES_KEY = "tree-side.lines"; const TICK_KEY = "tree-side.tick"; const SCROLL_KEY = "tree-side.scroll";';
+  assert.deepEqual(writeProblems(`${keys} setShared(LINES_KEY, 1); setShared(TICK_KEY, 2); setShared(SCROLL_KEY, 3);`), []);
+  assert.deepEqual(writeProblems(`${keys} setShared("caowin.cao", {}); setShared(SELECTION_KEY, 1);`), [
+    'setShared("caowin.cao") writes another key',
+    "setShared(SELECTION_KEY) writes another key",
+  ]);
+  assert.deepEqual(writeProblems(keys.replace('"tree-side.tick"', '"caowin.tick"')), ["TICK_KEY is not a tree-side. string"]);
 });
 
 test("mods/tree-side/main.js keeps one timer.every and three spawn calls (U10: the home read), and has one timer.after", () => {

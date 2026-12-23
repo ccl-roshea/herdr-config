@@ -5,8 +5,13 @@ import path from "node:path";
 import {
   AT,
   CASES,
+  caoDimProblems,
   caoTeamProblems,
   downProblems,
+  freshDownProblems,
+  noDimProblems,
+  T11,
+  T11_POLL_MS,
   findWindow,
   focusOf,
   folderProblems,
@@ -45,6 +50,7 @@ import { normalStandInArgs, quietArgs, secondMachineArgs, secondMachineRemoveArg
 import { makeRoot, newRun } from "../smoke/iso.mjs";
 import {
   buildTree,
+  caoFreshness,
   caoInput,
   clickAction,
   contextLeft,
@@ -101,8 +107,30 @@ test("readShared reads the scratch shared.json and tolerates a missing or half-w
   assert.deepEqual(readShared(root), { layout: "cao" });
 });
 
-const IDS = ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10", "C10", "C3", "C4"];
-test("the cases run C1, C2, C5 to C9 on cao with the server up, then T1 to T10 (tree, server still up), C10 (cao), then C3 (down), then C4", () => {
+const IDS = [
+  "C1",
+  "C2",
+  "C5",
+  "C6",
+  "C7",
+  "C8",
+  "C9",
+  "T1",
+  "T2",
+  "T3",
+  "T4",
+  "T5",
+  "T6",
+  "T7",
+  "T8",
+  "T9",
+  "T10",
+  "C10",
+  "C3",
+  "T11",
+  "C4",
+];
+test("the cases run C1, C2, C5 to C9 on cao with the server up, T1 to T10 (tree, server up), C10 (cao), C3 (down), T11 (tree, down; Q146 B), C4", () => {
   assert.deepEqual(
     CASES.map((c) => c.id),
     IDS,
@@ -813,6 +841,9 @@ function world(opts = {}) {
     seen: new Map(),
     // U10 (T10): the second scratch machine m2, added and removed by hc machine (cao-local is always configured)
     m2: false,
+    // U12 (T10, T11): caowin.cao as cao-window-side writes it, and tree-side's sawCheck (fresh each time tree is shown)
+    cao: { auth: false, unreachable: false },
+    sawCheck: false,
   };
   // U10: the hc calls made in a session (hc server stop @cao / @m2), as "<args> @<session>"
   const sessionCalls = [];
@@ -919,10 +950,14 @@ function world(opts = {}) {
             .filter((t) => t.text)
             .map((t) => [t.address, contextLeft(t.text)]),
     );
+    // U12 (W3): options.cao from caowin.cao at this render's clock, as tree-side's render
+    const fresh = caoFreshness({ cao: ui.cao, now: clock, sawCheck: ui.sawCheck });
+    ui.sawCheck = fresh.sawCheck;
     const options = {
       compress: !opts.noCompress,
       helpers: settingsHelpers(),
       selection: opts.noMark ? null : (ui.selection?.name ?? null),
+      cao: fresh.state,
     };
     // U8 (W1): first-seen stamps at this render's clock from the CAO terms, sub-agents and entries (opts.noSeen: U8 off)
     ui.seen = seenStep(
@@ -945,21 +980,29 @@ function world(opts = {}) {
       options,
       ...(opts.noSeen ? {} : { seen: ui.seen }),
     });
-    // opts.timeText (the negative control's path): the drawn text published on each line, so the lines move with time
-    const shown = opts.timeText
+    // opts.timeText (the negative control's path): the drawn text published on each line, so the lines move with time.
+    // U12: opts.noDim drops every dim (the negative control's path); opts.dimAll dims every line
+    const timed = opts.timeText
       ? { ...tree, lines: tree.lines.map((l) => (Number.isFinite(l.timeAt) ? { ...l, time: formatAge(clock - l.timeAt) } : l)) }
       : tree;
+    const undim = (l) => Object.fromEntries(Object.entries(l).filter(([k]) => k !== "dim"));
+    const dimmed = opts.noDim ? timed.lines.map(undim) : opts.dimAll ? timed.lines.map((l) => ({ ...l, dim: true })) : timed.lines;
+    const shown = { ...timed, lines: dimmed };
     return opts.unsorted ? unsort(shown) : shown;
   };
   // U8: tree-side.tick as tree-side writes it (opts.slowTick: stuck at 15 s)
   const tickOf = (lines) => (opts.slowTick ? 15_000 : tickPeriod({ visible: true, seconds: hasSeconds(lines, clock) }));
   const write = () => {
+    // U12 (W1): in tree the Sessions copy stamps checkedAt on each check (opts.stampOkOnly: only while the server
+    // answers); elsewhere the cao copy writes {auth, unreachable} only on a change, with no checkedAt
+    if (ui.layout === "tree" && !(opts.stampOkOnly && fake.downed)) ui.cao = { auth: false, unreachable: fake.downed, checkedAt: clock };
+    else if (ui.cao.unreachable !== fake.downed) ui.cao = { auth: false, unreachable: fake.downed };
     const tree = ui.layout === "tree" ? build() : null;
     fs.writeFileSync(
       path.join(root, "app/shared.json"),
       JSON.stringify({
         "caowin.colors": ui.colors,
-        "caowin.cao": { auth: false, unreachable: fake.downed },
+        "caowin.cao": ui.cao,
         "caowin.dialog": ui.until ? { name: "d", until: ui.until } : null,
         ...(tree ? { "tree-side.lines": tree.lines, "tree-side.order": tree.order, "tree-side.tick": tickOf(tree.lines) } : {}),
         "caowin.selection": ui.selection,
@@ -1153,6 +1196,8 @@ function world(opts = {}) {
     } else if (cmd === "herdr-app" && args[0] === "do" && args[1] === "layout.switch") {
       // U8: shown again, tree's mods start fresh: no first-seen memory (opts.seenKept: kept, as a stored one would be)
       if (args.at(-1) === "tree" && ui.layout !== "tree" && !opts.seenKept) ui.seen = new Map();
+      if (args.at(-1) === "tree" && ui.layout !== "tree") ui.sawCheck = false; // U12: memory only
+
       ui.layout = args.at(-1);
       if (!opts.swapKeeps) Object.assign(ui, { form: null, help: false }); // a layout switch closes windows; the lease stays
     } else if (cmd === "herdr-app" && args[1] === "terminal.kill") {
@@ -1250,8 +1295,8 @@ function world(opts = {}) {
 
 const byId = (results) => Object.fromEntries(results.map((r) => [r.id, r]));
 // the layout switches of a run: C1, C8 (main, cao), then T1 to T8 each tree and back to cao, T9 tree, cao and tree (its
-// mod restart), cao, then C4
-const SWITCHES = ["cao", "main", "cao", ...Array.from({ length: 10 }, () => ["tree", "cao"]).flat(), "tree", "cao", "main"];
+// mod restart), cao, T10 tree and cao, (U12) T11 after C3 tree and cao, then C4
+const SWITCHES = ["cao", "main", "cao", ...Array.from({ length: 11 }, () => ["tree", "cao"]).flat(), "tree", "cao", "main"];
 const keysFolded = (w) => Object.keys(w.ui.folds).some((k) => k.endsWith("/folders/keys"));
 
 test("a good run: the welcome closed by one click on its x, then every case ok with a screenshot, its notes printed", async () => {
@@ -1306,8 +1351,8 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   // T8: m8 and m8b in the long-named repository's main, s8 in a8f, f8 in its feat-x; h8 under s8; cao-t8's s8c and w8c
   const a8 = path.join(w.run.root, "repos", T8.repo);
   const a8f = path.join(w.run.root, "folders", "a8f");
-  // (n9 of T9 and T10's three spaces come after them)
-  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").slice(-8, -4), [
+  // (n9 of T9, T10's three spaces and T11's n11 come after them)
+  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").slice(-9, -5), [
     ["herdr-app", ...normalStandInArgs("m8", "idle", a8)],
     ["herdr-app", ...normalStandInArgs("s8", "idle", a8f)],
     ["herdr-app", ...normalStandInArgs("m8b", "idle", a8)],
@@ -1387,7 +1432,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
     ],
   );
   // T6, T7, then T8: f8 when it merges the line again, then in its finally everything it started (f8 again); T9, then
-  // T10 (U10) last
+  // T10 (U10), then (U12) T11 after C3 last
   assert.deepEqual(
     w.calls.filter((c) => c[2] === "terminal.kill").map((c) => c.at(-1)),
     [
@@ -1395,12 +1440,13 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
       ...["t24", "t21", "t22", "t54", "cao-local/s6", "cao-local/s7", "t23", "t24"],
       ...["t25", "cao-local/s8", "cao-local/s9"],
       ...["m2/t26", "t27", "cao-local/t28", "cao-local/s10"],
+      ...["cao-local/t29", "cao-local/s11"],
     ],
   );
   // T9 (U8): n9 (idle, a pane) in a9f; cao-t9's s9c and w9c (no pane), w9c working until <root>/t9-flag, then idle;
   // the flag removed in the finally; its two screenshots
   const flag = path.join(w.run.root, "t9-flag");
-  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").at(-4), [
+  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").at(-5), [
     "herdr-app",
     ...normalStandInArgs(T9.agent, "idle", path.join(w.run.root, "folders", T9.folder)),
   ]);
@@ -2047,8 +2093,8 @@ test("T8: a Sessions click that marks nothing fails T8 (Q119 B); the 120 px resi
 });
 
 // ---------- U8 (T9): time in state in the real window ----------
-// U10: T10 runs after T9 and kills its own four terminals (n10m, n10l, n10c, s10c) last.
-const T10_KILLS = 4;
+// U10: T10 runs after T9 and kills its own four terminals (n10m, n10l, n10c, s10c); U12: T11 its two (n11, s11c) last.
+const T10_KILLS = 6;
 // T9's finally on every outcome: its flag removed, n9, s9c and w9c killed, back to cao; C10, C3 and C4 still run.
 const t9Cleanup = (w) => {
   assert.equal(fs.existsSync(path.join(w.run.root, "t9-flag")), false, "flag removed");
@@ -2113,4 +2159,164 @@ test("C10: a click stamp in cao, or a row that selects nothing, fails C10", asyn
   const w2 = world({ clickNothing: true });
   const r2 = byId(await runCases(w2.run, w2.options));
   assert.match(r2.C10.problems.join("; "), /caowin\.selection is null, wanted cao-alpha/);
+});
+
+// ---------- U12 (T11, T10's no-dim check): CAO failure states in the real window ----------
+
+const T11_KEYS = { caoKey: "cao:cao-t11", normalAddress: "cao-local/t29", machineKey: "machine:cao-local" };
+const t11Lines = (over = {}) => {
+  const { cao = true, normal = false, machine = false } = over;
+  const d = (on) => (on ? { dim: true } : {});
+  return [
+    { ...mh("cao-local", "machine:cao-local"), ...d(machine) },
+    { ...mag(["a11"], 1, "cao-local/t29", ["dir:cao-local|/tmp/hs-x/folders/a11"]), ...d(normal) },
+    { ...mag(["cao-t11", "supervisor"], 1, "cao-local/s11", ["cao:cao-t11"], { isCao: true }), ...d(cao) },
+    { ...mhd(["cao-alpha"], 1, ["cao:cao-alpha"]), ...d(cao) },
+    { ...ag("cao-local/a1", 2), isCao: true, ...d(cao) },
+  ];
+};
+
+test("caoDimProblems (T11, Q143 A): every CAO line dimmed, the normal agent and the cao-local heading not; a missing line is named", () => {
+  assert.deepEqual(caoDimProblems(t11Lines(), T11_KEYS), []);
+  assert.deepEqual(caoDimProblems(t11Lines({ cao: false }), T11_KEYS), [
+    "CAO line cao-t11 \u00b7 supervisor (cao:cao-t11) is not dimmed",
+    "CAO line cao-alpha (cao:cao-alpha) is not dimmed",
+    "CAO line x (agent:cao-local/a1) is not dimmed",
+  ]);
+  assert.deepEqual(caoDimProblems(t11Lines({ normal: true }), T11_KEYS), ["the normal agent cao-local/t29 is dimmed"]);
+  assert.deepEqual(caoDimProblems(t11Lines({ machine: true }), T11_KEYS), ["machine:cao-local is dimmed"]);
+  assert.deepEqual(caoDimProblems([], T11_KEYS), [
+    "tree-side.lines has no line cao:cao-t11",
+    "tree-side.lines has no line for cao-local/t29",
+    "tree-side.lines has no line machine:cao-local",
+  ]);
+  assert.deepEqual(caoDimProblems(undefined, T11_KEYS).length, 3);
+});
+
+test("freshDownProblems (T11, Q146 B): unreachable true AND checkedAt after since; missing, equal, earlier or reachable fail", () => {
+  const at = (cao) => ({ "caowin.cao": cao });
+  assert.deepEqual(freshDownProblems(at({ auth: false, unreachable: true, checkedAt: 1001 }), 1000), []);
+  assert.deepEqual(freshDownProblems(at({ auth: false, unreachable: true }), 1000), [
+    "caowin.cao.checkedAt is null, wanted a time after T11's switch to tree at 1000 (only the tree copy writes it)",
+  ]);
+  for (const checkedAt of [1000, 999])
+    assert.deepEqual(freshDownProblems(at({ unreachable: true, checkedAt }), 1000), [
+      `caowin.cao.checkedAt ${checkedAt} is not after T11's switch to tree at 1000`,
+    ]);
+  assert.deepEqual(freshDownProblems(at({ unreachable: false, checkedAt: 2000 }), 1000), ["caowin.cao.unreachable is not true"]);
+  assert.equal(freshDownProblems({}, 1000).length, 2);
+});
+
+test("noDimProblems (T10, Q146 B): no line with dim is none; each dimmed line is named by its key", () => {
+  assert.deepEqual(noDimProblems(t11Lines({ cao: false })), []);
+  assert.deepEqual(noDimProblems(t11Lines()), [
+    "cao:cao-t11 has dim with the server up",
+    "cao:cao-alpha has dim with the server up",
+    "agent:cao-local/a1 has dim with the server up",
+  ]);
+  assert.deepEqual(noDimProblems(undefined), []);
+});
+
+// T11's calls: from its first space.new (n11) to its switch back to cao.
+const t11Calls = (w) => {
+  const from = w.calls.findIndex((c) => c[2] === "space.new" && c.some((a) => typeof a === "string" && a.includes(`"${T11.agent}"`)));
+  const to = w.calls.findIndex((c, i) => i > from && c[2] === "layout.switch" && c.at(-1) === "cao");
+  return w.calls.slice(from, to + 1);
+};
+
+test("T11 (U12, Q146 B): after C3, n11 on cao-local and cao-t11's s11c; since right before tree; fresh down and dims; killed, back to cao", async () => {
+  const w = world();
+  const now = w.options.now;
+  w.options.now = () => (w.calls.push(["now"]), now());
+  let downs = 0;
+  const down = w.fake.down;
+  w.fake.down = async () => (downs++, down());
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.T11.problems, []);
+  assert.equal(r.C3.status, "ok");
+  assert.equal(downs, 2, "C3 brings the server down; T11 calls down again (returns at once)");
+  const calls = t11Calls(w);
+  assert.deepEqual(calls[0], [
+    "herdr-app",
+    ...normalStandInArgs(T11.agent, "idle", path.join(w.run.root, "folders", T11.folder), { machine: "cao-local" }),
+  ]);
+  assert.deepEqual(calls[1], [
+    "hc",
+    ...standInArgs(T11.session, T11.supervisor, { labels: { "cao.profile": "supervisor", "cao.window": T11.supervisor } }),
+  ]);
+  const toTree = calls.findIndex((c) => c[2] === "layout.switch" && c.at(-1) === "tree");
+  assert.deepEqual(calls[toTree - 1], ["now"], "since is read right before the switch to tree");
+  assert.deepEqual(
+    calls.filter((c) => c[2] === "terminal.kill").map((c) => c.at(-1)),
+    ["cao-local/t29", "cao-local/s11"],
+  );
+  assert.equal(calls.at(-1).at(-1), "cao");
+  assert.ok(fs.existsSync(path.join(w.options.shotDir, "T11-unreachable.png")));
+  assert.equal(w.ui.layout, "main", "C4 ran after it");
+});
+
+test("T11 (Q146 B): a tree copy that stamps only while the server answers fails T11 on checkedAt after its 30 s bound", async () => {
+  const w = world({ stampOkOnly: true });
+  let t11At = null;
+  const inner = w.options.runIsoFn;
+  w.options.runIsoFn = (run, cmd, args, o) => {
+    if (args.includes(`cao.session=${T11.session}`)) t11At = w.options.now();
+    return inner(run, cmd, args, o);
+  };
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T11.problems.join("; "), /^caowin\.cao\.checkedAt is null, wanted a time after T11's switch to tree at \d+/);
+  for (const id of IDS.filter((x) => x !== "T11")) assert.equal(r[id].status, "ok", id);
+  assert.ok(w.options.now() - t11At >= T11_POLL_MS, "polled for its whole bound");
+  assert.equal(t11Calls(w).at(-1).at(-1), "cao");
+});
+
+test("T11 (Q143 A): CAO lines that never dim (the negative control's path) fail T11 naming the line; T10 still passes", async () => {
+  const w = world({ noDim: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T11.problems.join("; "), /CAO line cao-t11 \u00b7 supervisor \(cao:cao-t11\) is not dimmed/);
+  assert.equal(r.T10.status, "ok");
+  assert.equal(r.C4.status, "ok");
+});
+
+test("T10 (Q146 B): a dimmed line with the server up fails T10 naming it; T11 fails on the normal agent", async () => {
+  const w = world({ dimAll: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T10.problems.join("; "), /machine:cao-local has dim with the server up/);
+  assert.match(r.T11.problems.join("; "), /the normal agent cao-local\/t29 is dimmed/);
+});
+
+test("T11 (Q147 A): a CAO stand-in that cannot start fails T11 before tree is shown; n11 is killed, back to cao", async () => {
+  const w = world();
+  const inner = w.options.runIsoFn;
+  w.options.runIsoFn = (run, cmd, args, o) =>
+    args.includes(`cao.session=${T11.session}`) ? { status: 1, stdout: "", stderr: "no core" } : inner(run, cmd, args, o);
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T11.problems.join("; "), /hc run.*no core/);
+  const calls = t11Calls(w);
+  assert.equal(calls.filter((c) => c[2] === "layout.switch" && c.at(-1) === "tree").length, 0);
+  assert.deepEqual(
+    calls.filter((c) => c[2] === "terminal.kill").map((c) => c.at(-1)),
+    ["cao-local/t29"],
+  );
+  assert.equal(r.C4.status, "ok");
+});
+
+test("T11 (Q147 A): a CAO stand-in that never shows in tree-side.lines fails T11 with the stop rule, before the down checks", async () => {
+  const w = world();
+  const inner = w.options.runIsoFn;
+  // the stand-in starts (an address back) but carries no cao.session label, so tree-side never draws cao-t11
+  w.options.runIsoFn = (run, cmd, args, o) =>
+    args.includes(`cao.session=${T11.session}`)
+      ? inner(
+          run,
+          cmd,
+          args.map((a) => (a === `cao.session=${T11.session}` ? "cao.other=x" : a)),
+          o,
+        )
+      : inner(run, cmd, args, o);
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.T11.problems, [
+    "tree-side.lines has no line cao:cao-t11",
+    "T11 stop (Q147 A): the CAO stand-in did not show in tree-side.lines with the fake CAO server down; report to the supervisor, do not weaken T11",
+  ]);
 });
