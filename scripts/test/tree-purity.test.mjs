@@ -7,6 +7,8 @@
 // U8 (NFR7.1, NFR7.2): the time functions are pure and synchronous too; they and buildTree read no clock (no `Date`,
 // `performance` or `now(`; a plain `now` parameter is fine). The one timer.every sits in tree-side's setTick, after a
 // `.cancel()` of the held task, so the period switch never leaves two timers running.
+// U10 (NFR7.1-NFR7.3): the machine functions are pure and read no clock; the home read is a third `*.spawn`, and every
+// spawn sits in lookups, homeReads or contextReads, each called only under `if (!checking())` (spawnGuardProblems).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -32,6 +34,8 @@ const U6_FUNCTIONS = [
 const U7_FUNCTIONS = ["compressLines", "lineHas", "trMergedHeading", "trMergedAgent", "buildTree", "trFold", "clickAction"];
 // U8 (NFR7.1): time in state.
 const U8_FUNCTIONS = ["formatAge", "seenStep", "trTimes", "hasSeconds", "tickPeriod"];
+// U10 (NFR7.3): machines.
+const U10_FUNCTIONS = ["toMachineList", "homeStep", "dueHomes", "readHome", "trMachineSection"];
 const IMPURE = new Set(["cx", "exec", "hc", "run", "fetch"]);
 
 // Every node under node, depth first.
@@ -92,7 +96,7 @@ const starterProblems = (source) => {
   const afters = calleeCount(source, ["timer", "after"]);
   return [
     ...(timers === 1 ? [] : [`${timers} timer.every calls, want 1`]),
-    ...(spawns === 2 ? [] : [`${spawns} spawn calls, want 2`]),
+    ...(spawns === 3 ? [] : [`${spawns} spawn calls, want 3`]),
     ...(afters === 1 ? [] : [`${afters} timer.after calls, want 1`]),
   ];
 };
@@ -144,12 +148,62 @@ function setTickProblems(source) {
   return cancels.some((c) => c.start < every.start) ? [] : ["no .cancel() before timer.every in setTick"];
 }
 
-test("lib/tree.js: the U6, U7 and U8 functions are pure and synchronous; no Herdr import", () => {
-  assert.deepEqual(purityProblems(read("lib/tree.js"), [...U6_FUNCTIONS, ...U7_FUNCTIONS, ...U8_FUNCTIONS]), []);
+test("lib/tree.js: the U6, U7, U8 and U10 functions are pure and synchronous; no Herdr import", () => {
+  assert.deepEqual(purityProblems(read("lib/tree.js"), [...U6_FUNCTIONS, ...U7_FUNCTIONS, ...U8_FUNCTIONS, ...U10_FUNCTIONS]), []);
 });
 
-test("lib/tree.js: the U8 functions and buildTree read no clock", () => {
-  assert.deepEqual(clockProblems(read("lib/tree.js"), [...U8_FUNCTIONS, "buildTree"]), []);
+test("lib/tree.js: the U8 and U10 functions and buildTree read no clock", () => {
+  assert.deepEqual(clockProblems(read("lib/tree.js"), [...U8_FUNCTIONS, ...U10_FUNCTIONS, "buildTree"]), []);
+});
+
+// U10 (NFR7.1, spawn guard): every `*.spawn` sits in a method lookups, homeReads or contextReads, and each of those
+// methods is called (this.<name>(...)) only inside the consequent of an `if (!checking())`.
+const GUARDED = ["lookups", "homeReads", "contextReads"];
+const isNotChecking = (t) =>
+  t?.type === "UnaryExpression" && t.operator === "!" && t.argument?.type === "CallExpression" && t.argument.callee?.name === "checking";
+function spawnGuardProblems(source) {
+  const all = [...nodes(parse(source))];
+  const within = (n, outer) => n.start >= outer.start && n.end <= outer.end;
+  const methods = all.filter((n) => n.type === "MethodDefinition" && GUARDED.includes(n.key?.name));
+  const guards = all.filter((n) => n.type === "IfStatement" && isNotChecking(n.test)).map((n) => n.consequent);
+  const problems = [];
+  for (const n of all.filter(
+    (c) => c.type === "CallExpression" && c.callee?.type === "MemberExpression" && c.callee.property?.name === "spawn",
+  ))
+    if (!methods.some((m) => within(n, m))) problems.push(`spawn outside ${GUARDED.join(", ")}`);
+  for (const name of GUARDED) {
+    const calls = all.filter(
+      (n) =>
+        n.type === "CallExpression" &&
+        n.callee?.type === "MemberExpression" &&
+        n.callee.object?.type === "ThisExpression" &&
+        n.callee.property?.name === name,
+    );
+    if (!calls.length && methods.some((m) => m.key.name === name)) problems.push(`this.${name} never called`);
+    for (const c of calls) if (!guards.some((g) => within(c, g))) problems.push(`this.${name} outside if (!checking())`);
+  }
+  return problems;
+}
+
+test("mods/tree-side/main.js: each spawn sits in lookups, homeReads or contextReads, each called only under if (!checking())", () => {
+  assert.deepEqual(spawnGuardProblems(read("mods/tree-side/main.js")), []);
+});
+
+test("failing samples (U10 spawn guard): a call outside the guard or under if (checking()); a stray spawn; a method never called", () => {
+  const cls = (body) => `class A { ${body} }`;
+  assert.deepEqual(
+    spawnGuardProblems(cls("render(l, cx){ if (!checking()) { this.homeReads(l, cx) } } homeReads(l, cx){ cx.spawn(f) }")),
+    [],
+  );
+  assert.deepEqual(spawnGuardProblems(cls("render(l, cx){ this.homeReads(l, cx) }")), ["this.homeReads outside if (!checking())"]);
+  assert.deepEqual(spawnGuardProblems(cls("render(l, cx){ if (checking()) this.homeReads(l, cx) }")), [
+    "this.homeReads outside if (!checking())",
+  ]);
+  assert.deepEqual(spawnGuardProblems(cls("render(l, cx){ if (!checking()) {} else this.homeReads(l, cx) }")), [
+    "this.homeReads outside if (!checking())",
+  ]);
+  assert.deepEqual(spawnGuardProblems(cls("render(f, cx){ cx.spawn(f) }")), ["spawn outside lookups, homeReads, contextReads"]);
+  assert.deepEqual(spawnGuardProblems(cls("homeReads(l, cx){ cx.spawn(f) }")), ["this.homeReads never called"]);
 });
 
 test("mods/tree-side/main.js: its one timer.every is in setTick, after a .cancel() of the held task", () => {
@@ -177,11 +231,11 @@ test("failing samples (U8): Date, performance.now(), now(); timer.every before c
   assert.deepEqual(setTickProblems(`${ok} cx.timer.every(2, g);`), ["2 timer.every calls, want 1"]);
 });
 
-test("mods/tree-side/main.js keeps one timer.every and two spawn calls, and has one timer.after", () => {
+test("mods/tree-side/main.js keeps one timer.every and three spawn calls (U10: the home read), and has one timer.after", () => {
   assert.deepEqual(starterProblems(read("mods/tree-side/main.js")), []);
 });
 
-test("failing samples: async, await, cx, a Herdr import, a missing function; a third starter cx2.spawn, a second timer, a second or no timer.after", () => {
+test("failing samples: async, await, cx, a Herdr import, a missing function; a fourth starter cx2.spawn, a second timer, a second or no timer.after", () => {
   assert.deepEqual(purityProblems("export async function revealStep() {}", ["revealStep"]), ["revealStep: async"]);
   assert.deepEqual(purityProblems("export function revealTick(p) { return p.then(async () => await p); }", ["revealTick"]), [
     "revealTick: await",
@@ -192,10 +246,10 @@ test("failing samples: async, await, cx, a Herdr import, a missing function; a t
     "unfoldKeys: names fetch",
   ]);
   assert.deepEqual(purityProblems("const x = 1;", ["revealKeys"]), ["revealKeys: not found"]);
-  const mod = "cx.timer.every(1, f); cx.spawn(a); cx.spawn(b); cx.timer.after(0, (cx) => cx.notify());";
+  const mod = "cx.timer.every(1, f); cx.spawn(a); cx.spawn(b); cx.spawn(h); cx.timer.after(0, (cx) => cx.notify());";
   assert.deepEqual(starterProblems(mod), []);
-  assert.deepEqual(starterProblems(`${mod} cx2.spawn(c);`), ["3 spawn calls, want 2"]);
+  assert.deepEqual(starterProblems(`${mod} cx2.spawn(c);`), ["4 spawn calls, want 3"]);
   assert.deepEqual(starterProblems(`${mod} other.timer.every(2, g);`), ["2 timer.every calls, want 1"]);
   assert.deepEqual(starterProblems(`${mod} cx2.timer.after(5, g);`), ["2 timer.after calls, want 1"]);
-  assert.deepEqual(starterProblems("cx.timer.every(1, f); cx.spawn(a); cx.spawn(b);"), ["0 timer.after calls, want 1"]);
+  assert.deepEqual(starterProblems("cx.timer.every(1, f); cx.spawn(a); cx.spawn(b); cx.spawn(h);"), ["0 timer.after calls, want 1"]);
 });

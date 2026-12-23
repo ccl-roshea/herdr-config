@@ -12,6 +12,9 @@ import {
   folderProblems,
   foldProblems,
   lineHas,
+  machineBase,
+  machineProblems,
+  underMachineProblems,
   mergedProblems,
   orderProblems,
   agentsPx,
@@ -38,7 +41,7 @@ import {
   treeRowPoint,
   underProblems,
 } from "../smoke/cases.mjs";
-import { normalStandInArgs, quietArgs, standInArgs, subAgentArgs } from "../smoke/home.mjs";
+import { normalStandInArgs, quietArgs, secondMachineArgs, secondMachineRemoveArgs, standInArgs, subAgentArgs } from "../smoke/home.mjs";
 import { makeRoot, newRun } from "../smoke/iso.mjs";
 import {
   buildTree,
@@ -98,8 +101,8 @@ test("readShared reads the scratch shared.json and tolerates a missing or half-w
   assert.deepEqual(readShared(root), { layout: "cao" });
 });
 
-const IDS = ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "C10", "C3", "C4"];
-test("the cases run C1, C2, C5 to C9 on cao with the server up, then T1 to T9 (tree, server still up), C10 (cao), then C3 (down), then C4", () => {
+const IDS = ["C1", "C2", "C5", "C6", "C7", "C8", "C9", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10", "C10", "C3", "C4"];
+test("the cases run C1, C2, C5 to C9 on cao with the server up, then T1 to T10 (tree, server still up), C10 (cao), then C3 (down), then C4", () => {
   assert.deepEqual(
     CASES.map((c) => c.id),
     IDS,
@@ -708,6 +711,60 @@ test("T5's check: each wrong tree fails, naming what is wrong", () => {
   for (const [lines, order, want] of cases) assert.match(caoTeamProblems(lines, order, T5_ADDR).join("; "), want);
 });
 
+// ---------- U10: machines ----------
+// A machine heading (`This computer` keyed `machine:`), as tree-side draws it at depth 0.
+const mh = (label, key) => ({ key, kind: "heading", parts: [label], depth: 0, mark: "none", target: null, folded: false });
+const MERGED_CAUSE = (key) => `${key} is merged with its only child: the relative checks expect T1-T5's agents still running`;
+
+test("machineBase: one deeper than the plain machine heading; a merged machine line or none is a named problem", () => {
+  const lines = [mh("cao-local", "machine:cao-local"), hd("cao-alpha", 1), mh("This computer", "machine:"), hd("r", 1)];
+  assert.deepEqual(machineBase(lines, "machine:"), { kind: "depth", depth: 1 });
+  assert.deepEqual(machineBase(lines, "machine:cao-local"), { kind: "depth", depth: 1 });
+  const merged = [mag(["This computer", "r", "main"], 0, "t1", ["machine:", "repo:/r/.git", "wt:/r"])];
+  assert.deepEqual(machineBase(merged, "machine:"), { kind: "merged", reason: MERGED_CAUSE("machine:") });
+  assert.deepEqual(machineBase([hd("r", 0)], "machine:"), { kind: "missing", reason: "tree-side.lines has no machine heading machine:" });
+  assert.equal(machineBase(undefined, "machine:").kind, "missing");
+});
+
+test("T2's and T5's checks (U10): relative to their machine heading's depth", () => {
+  const under = (lines) => lines.map((l) => ({ ...l, depth: l.depth + 1 }));
+  assert.deepEqual(repoProblems([mh("This computer", "machine:"), ...under(GROUPED)], { ...WANT, depth: 1 }), []);
+  assert.deepEqual(repoProblems(under(GROUPED), WANT), ["tree-side.lines has no repository heading r"]);
+  assert.deepEqual(caoTeamProblems([mh("cao-local", "machine:cao-local"), ...under(t5Lines())], t5Order, { ...T5_ADDR, depth: 1 }), []);
+  assert.match(caoTeamProblems(under(t5Lines()), t5Order, T5_ADDR).join("; "), /a merged agent line at depth 0/);
+});
+
+// T10: depth-0 lines cao-local, m2 (merged with its one chain), This computer; cao-local's repository and CAO session.
+const T10_ROOT = "/tmp/hs-x";
+const t10Lines = () => [
+  mh("cao-local", "machine:cao-local"),
+  { ...hd("r10c", 1), key: `repo:cao-local|${T10_ROOT}/repos/r10c/.git` },
+  mag(["cao-t10", "supervisor"], 1, "cao-local/s9", ["cao:cao-t10"]),
+  mag(["m2", "r10", "main"], 0, "m2/t30", ["machine:m2", `repo:m2|${T10_ROOT}/repos/r10/.git`, `wt:m2|${T10_ROOT}/repos/r10`]),
+  mh("This computer", "machine:"),
+  mag(["r10", "main"], 1, "t31", [`repo:${T10_ROOT}/repos/r10/.git`, `wt:${T10_ROOT}/repos/r10`]),
+];
+
+test("machineProblems: the depth-0 lines' first parts in order, plain or merged", () => {
+  assert.deepEqual(machineProblems(t10Lines(), ["cao-local", "m2", "This computer"]), []);
+  assert.deepEqual(machineProblems(t10Lines(), ["cao-local", "This computer"]), [
+    `machine lines ${JSON.stringify(["cao-local", "m2", "This computer"])}, wanted ${JSON.stringify(["cao-local", "This computer"])}`,
+  ]);
+  assert.match(machineProblems(t10Lines().slice(3), ["cao-local", "m2", "This computer"]).join(), /machine lines \["m2","This computer"\]/);
+  assert.match(machineProblems("bad", ["m2"]).join(), /machine lines \[\]/);
+});
+
+test("underMachineProblems: the machine line's block holds the key (as key or in keys); a missing machine or key is named", () => {
+  assert.deepEqual(underMachineProblems(t10Lines(), "machine:cao-local", "cao:cao-t10"), []);
+  assert.deepEqual(underMachineProblems(t10Lines(), "machine:m2", `wt:m2|${T10_ROOT}/repos/r10`), [], "the machine line itself counts");
+  assert.deepEqual(underMachineProblems(t10Lines(), "machine:", `repo:${T10_ROOT}/repos/r10/.git`), []);
+  assert.deepEqual(underMachineProblems(t10Lines(), "machine:", "cao:cao-t10"), ["machine: holds no line cao:cao-t10"]);
+  assert.deepEqual(underMachineProblems(t10Lines().slice(1), "machine:cao-local", "cao:cao-t10"), [
+    "tree-side.lines has no machine line machine:cao-local",
+  ]);
+  assert.deepEqual(underMachineProblems(null, "machine:", "x"), ["tree-side.lines has no machine line machine:"]);
+});
+
 test("findWindow takes the app's node from swaymsg -t get_tree, and null when there is none", () => {
   assert.deepEqual(findWindow(tree(APP)), APP);
   assert.equal(findWindow(tree(null)), null);
@@ -754,7 +811,11 @@ function world(opts = {}) {
     paneAway: false,
     // U8 (T9): tree-side's first-seen memory, empty again each time tree is shown (Herdr starts its mods fresh)
     seen: new Map(),
+    // U10 (T10): the second scratch machine m2, added and removed by hc machine (cao-local is always configured)
+    m2: false,
   };
+  // U10: the hc calls made in a session (hc server stop @cao / @m2), as "<args> @<session>"
+  const sessionCalls = [];
   const TOAST_MS = 8_000;
   const toast = (delay = 0) => ui.toasts.push({ from: clock + delay, until: clock + delay + TOAST_MS });
   const fake = { downed: false, requests: [], launched: [], down: async () => (fake.downed = true) };
@@ -804,10 +865,12 @@ function world(opts = {}) {
     ...live(caoRun).map((t) => ({ address: t.address, labels: t.labels, ...(caoState(t) ? { status: caoState(t) } : {}) })),
     ...live(hcRun).map((t) => ({ address: t.address, cwd: t.cwd, parent: t.parent, name: t.name, status: t.state })),
   ];
-  // the git facts tree-side's lookup would find: <root>/repos/<repo> is main, <root>/repos/<repo>-feat-x is feat-x
+  // the git facts tree-side's lookup would find: <root>/repos/<repo> is main, <root>/repos/<repo>-feat-x is feat-x. U10:
+  // keyed <machine>|<folder>, a remote agent's looked up on its machine (opts.noRemote: a remote lookup never answers,
+  // the negative control's skip)
   const repos = () =>
     new Map(
-      (opts.noRepo ? [] : live(started).filter((a) => !a.machine && a.folder?.includes("/repos/"))).map((a) => {
+      (opts.noRepo ? [] : live(started).filter((a) => a.folder?.includes("/repos/") && !(opts.noRemote && a.machine))).map((a) => {
         const name = path.basename(a.folder).replace(/-feat-x$/, "");
         const branch = a.folder.endsWith("-feat-x") ? "feat-x" : "main";
         const facts = {
@@ -817,7 +880,7 @@ function world(opts = {}) {
           branch,
           shortCommit: null,
         };
-        return [`|${a.folder}`, { state: "facts", facts }];
+        return [`${a.machine ?? ""}|${a.folder}`, { state: "facts", facts }];
       }),
     );
   // opts.unsorted: T4's two stand-ins as started (k-idle first), in the lines and the order
@@ -873,7 +936,9 @@ function world(opts = {}) {
       context,
       repos: repos(),
       home: null,
-      props: {},
+      // U10: machines() as toMachineList gives it: this computer, cao-local (setupCao added it), m2 while added
+      machines: [null, "cao-local", ...(ui.m2 ? ["m2"] : [])].map((name) => ({ name, local: name === null, home: null })),
+      props: { machine: "cao-local" },
       subAgents,
       helperFolds: ui.helperFolds,
       folds,
@@ -1069,9 +1134,15 @@ function world(opts = {}) {
       else if (ui.form && ui.focus === "workdir") Object.assign(ui.form, { workdir: ui.form.workdir + args[i], dirty: true });
     }
   };
-  const runIsoFn = (r, cmd, args) => {
+  const runIsoFn = (r, cmd, args, o = {}) => {
     calls.push([cmd, ...args]);
+    if (o.session) sessionCalls.push(`${args.join(" ")} @${o.session}`);
     let out = { status: 0, stdout: "{}" };
+    // U10: m2 comes and goes with hc machine add / rm; a space on m2 needs it (opts.m2StopFails: its stop exits 1)
+    if (cmd === "hc" && args[0] === "machine" && args.includes("m2")) ui.m2 = args[1] === "add";
+    if (cmd === "hc" && o.session === "m2" && opts.m2StopFails) return { status: 1, stdout: "", stderr: "m2 stuck" };
+    if (cmd === "herdr-app" && args[1] === "space.new" && JSON.parse(args[2]).machine === "m2" && !ui.m2)
+      return { status: 1, stdout: "", stderr: "no machine m2" };
     if (cmd === "herdr-app" && args[0] === "do" && args[1] === "space.new") {
       const spec = JSON.parse(args[2]);
       const address = `${spec.machine ? `${spec.machine}/` : ""}t${10 + started.length}`;
@@ -1174,13 +1245,13 @@ function world(opts = {}) {
     now: () => clock,
     runGit: (args, o) => (gitCalls.push([args, o.cwd]), { status: 0 }),
   };
-  return { run, calls, moves, ui, fake, lines, options, gitCalls, hcRun, settingsHelpers };
+  return { run, calls, moves, ui, fake, lines, options, gitCalls, hcRun, settingsHelpers, sessionCalls, started };
 }
 
 const byId = (results) => Object.fromEntries(results.map((r) => [r.id, r]));
 // the layout switches of a run: C1, C8 (main, cao), then T1 to T8 each tree and back to cao, T9 tree, cao and tree (its
 // mod restart), cao, then C4
-const SWITCHES = ["cao", "main", "cao", ...Array.from({ length: 9 }, () => ["tree", "cao"]).flat(), "tree", "cao", "main"];
+const SWITCHES = ["cao", "main", "cao", ...Array.from({ length: 10 }, () => ["tree", "cao"]).flat(), "tree", "cao", "main"];
 const keysFolded = (w) => Object.keys(w.ui.folds).some((k) => k.endsWith("/folders/keys"));
 
 test("a good run: the welcome closed by one click on its x, then every case ok with a screenshot, its notes printed", async () => {
@@ -1235,7 +1306,8 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   // T8: m8 and m8b in the long-named repository's main, s8 in a8f, f8 in its feat-x; h8 under s8; cao-t8's s8c and w8c
   const a8 = path.join(w.run.root, "repos", T8.repo);
   const a8f = path.join(w.run.root, "folders", "a8f");
-  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").slice(-5, -1), [
+  // (n9 of T9 and T10's three spaces come after them)
+  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").slice(-8, -4), [
     ["herdr-app", ...normalStandInArgs("m8", "idle", a8)],
     ["herdr-app", ...normalStandInArgs("s8", "idle", a8f)],
     ["herdr-app", ...normalStandInArgs("m8b", "idle", a8)],
@@ -1248,12 +1320,14 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
       ["hc", ...standInArgs("cao-t8", "w8c", { labels: { "cao.caller": "s8c", "cao.profile": "developer", "cao.window": "w8c" } })],
     ],
   );
-  // T8's tree clicks: m8's merged line (focus, P6), the merged heading folded and unfolded (row 0, 22 px), then at
-  // 120 px the revealed cao-t8 <dot> supervisor at the top of the view
+  // T8's tree clicks: m8's merged line (focus, P6), the merged heading folded and unfolded (22 px), then at 120 px the
+  // revealed cao-t8 <dot> supervisor at the top of the view. U10: the repository line is the first under This computer,
+  // below cao-local's block and This computer's heading (226 px of rows in this world), no longer row 0
+  const above = 226;
   assert.deepEqual(w.moves.filter((m) => m[0] === AT.treeRowX).slice(-4), [
-    [AT.treeRowX, AT.treeListTop + 6 + 13],
-    [AT.treeRowX, AT.treeListTop + 6 + 11],
-    [AT.treeRowX, AT.treeListTop + 6 + 11],
+    [AT.treeRowX, AT.treeListTop + 6 + above + 13],
+    [AT.treeRowX, AT.treeListTop + 6 + above + 11],
+    [AT.treeRowX, AT.treeListTop + 6 + above + 11],
     [AT.treeRowX, AT.agents120.listTop + 13],
   ]);
   assert.equal(w.ui.focusAgent, "t21", "m8's click focused m8");
@@ -1312,19 +1386,21 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
       ["hc", ...subAgentArgs("t22", "idle", { name: "h8" })],
     ],
   );
-  // T6, T7, then T8: f8 when it merges the line again, then in its finally everything it started (f8 again); T9 last
+  // T6, T7, then T8: f8 when it merges the line again, then in its finally everything it started (f8 again); T9, then
+  // T10 (U10) last
   assert.deepEqual(
     w.calls.filter((c) => c[2] === "terminal.kill").map((c) => c.at(-1)),
     [
       ...["t50", "t51", "t52", "t53", "cao-local/s3", "cao-local/s4", "cao-local/s5"],
       ...["t24", "t21", "t22", "t54", "cao-local/s6", "cao-local/s7", "t23", "t24"],
       ...["t25", "cao-local/s8", "cao-local/s9"],
+      ...["m2/t26", "t27", "cao-local/t28", "cao-local/s10"],
     ],
   );
   // T9 (U8): n9 (idle, a pane) in a9f; cao-t9's s9c and w9c (no pane), w9c working until <root>/t9-flag, then idle;
   // the flag removed in the finally; its two screenshots
   const flag = path.join(w.run.root, "t9-flag");
-  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").at(-1), [
+  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").at(-4), [
     "herdr-app",
     ...normalStandInArgs(T9.agent, "idle", path.join(w.run.root, "folders", T9.folder)),
   ]);
@@ -1369,7 +1445,20 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   assert.ok(fs.existsSync(path.join(w.options.shotDir, "T5-tree.png")));
   assert.deepEqual(
     w.gitCalls.map((c) => c[1]),
-    [w.run.root, path.join(repo, "r"), path.join(repo, "r"), w.run.root, path.join(repo, "r5"), path.join(repo, "r5"), w.run.root, a8, a8],
+    [
+      ...[
+        w.run.root,
+        path.join(repo, "r"),
+        path.join(repo, "r"),
+        w.run.root,
+        path.join(repo, "r5"),
+        path.join(repo, "r5"),
+        w.run.root,
+        a8,
+        a8,
+      ],
+      ...[w.run.root, path.join(repo, "r10"), path.join(repo, "r10"), w.run.root, path.join(repo, "r10c"), path.join(repo, "r10c")],
+    ],
   );
   assert.ok(fs.statSync(path.join(notes, "b")).isDirectory());
   // T4 clicked the keys heading twice at its computed row (fold, unfold) and left it open; screenshot while folded
@@ -1386,7 +1475,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   assert.ok(fs.existsSync(path.join(w.options.shotDir, "T3-tree.png")));
   assert.deepEqual(
     w.gitCalls.map((c) => c[0][0]),
-    ["init", "commit", "worktree", "init", "commit", "worktree", "init", "commit", "worktree"],
+    Array.from({ length: 5 }, () => ["init", "commit", "worktree"]).flat(), // r (T2), r5 (T5), a8 (T8), r10 and r10c (T10)
   );
   assert.ok(fs.existsSync(path.join(w.options.shotDir, "T1-tree.png")));
   assert.ok(fs.existsSync(path.join(w.options.shotDir, "T2-tree.png")));
@@ -1399,6 +1488,71 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
     'C6: Esc with the caret in Session name asked "Discard this form?"',
     'C6: Esc with the caret in Working directory asked "Discard this form?"',
   ]);
+});
+
+// U10 (T10): m2 added, n10m on m2 and n10l here in r10, n10c on cao-local in r10c, cao-t10's supervisor s10c; then in
+// the finally the T10 terminals killed, m2 removed, its session core stopped, back to cao.
+const t10Calls = (w) => {
+  const from = w.calls.findIndex((c) => c[0] === "hc" && c[1] === "machine" && c[2] === "add");
+  const to = w.calls.findIndex((c, i) => i > from && c[2] === "layout.switch" && c.at(-1) === "cao");
+  return w.calls.slice(from, to + 1);
+};
+
+test("T10 (U10): m2 added, agents on m2, this computer and cao-local, cao-t10; then killed, m2 removed and stopped, back to cao", async () => {
+  const w = world();
+  const results = await runCases(w.run, w.options);
+  assert.deepEqual(byId(results).T10.problems, []);
+  const repos = path.join(w.run.root, "repos");
+  const calls = t10Calls(w);
+  assert.deepEqual(calls[0], ["hc", ...secondMachineArgs()]);
+  assert.deepEqual(
+    calls.filter((c) => c[2] === "space.new"),
+    [
+      ["herdr-app", ...normalStandInArgs("n10m", "idle", path.join(repos, "r10"), { machine: "m2" })],
+      ["herdr-app", ...normalStandInArgs("n10l", "idle", path.join(repos, "r10"))],
+      ["herdr-app", ...normalStandInArgs("n10c", "idle", path.join(repos, "r10c"), { machine: "cao-local" })],
+    ],
+  );
+  assert.ok(calls.some((c) => c[0] === "hc" && c.includes("cao.session=cao-t10") && c.includes("cao.terminal_id=s10c")));
+  const killed = calls.filter((c) => c[2] === "terminal.kill").map((c) => c.at(-1));
+  assert.equal(killed.length, 4);
+  assert.ok(killed.some((a) => a.startsWith("m2/")) && killed.some((a) => a.startsWith("cao-local/")));
+  const rm = calls.findIndex((c) => c[0] === "hc" && c[2] === "rm");
+  assert.deepEqual(calls[rm], ["hc", ...secondMachineRemoveArgs()]);
+  assert.ok(calls.findIndex((c) => c[2] === "terminal.kill") < rm, "the terminals go before m2");
+  assert.deepEqual(w.sessionCalls, ["server stop @m2"]);
+  assert.equal(w.ui.m2, false);
+  assert.ok(fs.existsSync(path.join(w.options.shotDir, "T10-machines.png")));
+});
+
+test("T10 (U10): no remote lookup (the negative control) fails T10 on m2's line after its 45 s bound; the finally still runs", async () => {
+  const w = world({ noRemote: true });
+  const results = await runCases(w.run, w.options);
+  const r = byId(results);
+  assert.equal(r.T10.status, "fail");
+  assert.match(r.T10.problems.join("; "), /line machine:m2 is a merged-heading, wanted merged-agent|line machine:m2 reads/);
+  for (const id of IDS.filter((x) => x !== "T10")) assert.equal(r[id].status, "ok", id);
+  assert.ok(t10Calls(w).some((c) => c[0] === "hc" && c[2] === "rm"));
+  assert.deepEqual(w.sessionCalls, ["server stop @m2"]);
+  assert.equal(w.ui.layout === "main", true, "C4 ran after it");
+});
+
+test("T10 (U10): a failed m2 stop and a failed first step are T10 problems; the remove, the stop and the switch still run", async () => {
+  const stuck = world({ m2StopFails: true });
+  assert.match(
+    byId(await runCases(stuck.run, stuck.options)).T10.problems.join("; "),
+    /m2 core: stop-failed: hc server stop exited 1: m2 stuck/,
+  );
+  const w = world();
+  const runIsoFn = w.options.runIsoFn;
+  w.options.runIsoFn = (r, cmd, args, o) =>
+    cmd === "hc" && args.includes("cao.session=cao-t10") ? { status: 1, stdout: "", stderr: "no core" } : runIsoFn(r, cmd, args, o);
+  const t10 = byId(await runCases(w.run, w.options)).T10;
+  assert.match(t10.problems.join("; "), /no core/);
+  const calls = t10Calls(w);
+  assert.ok(calls.some((c) => c[0] === "hc" && c[2] === "rm"));
+  assert.deepEqual(w.sessionCalls, ["server stop @m2"]);
+  assert.equal(calls.at(-1).at(-1), "cao");
 });
 
 test("a welcome overlay that stays after its x and one Esc fails C5, naming frame-welcome", async () => {
@@ -1893,11 +2047,13 @@ test("T8: a Sessions click that marks nothing fails T8 (Q119 B); the 120 px resi
 });
 
 // ---------- U8 (T9): time in state in the real window ----------
+// U10: T10 runs after T9 and kills its own four terminals (n10m, n10l, n10c, s10c) last.
+const T10_KILLS = 4;
 // T9's finally on every outcome: its flag removed, n9, s9c and w9c killed, back to cao; C10, C3 and C4 still run.
 const t9Cleanup = (w) => {
   assert.equal(fs.existsSync(path.join(w.run.root, "t9-flag")), false, "flag removed");
   const kills = w.calls.filter((c) => c[2] === "terminal.kill").map((c) => c.at(-1));
-  assert.deepEqual(kills.slice(-3), ["t25", "cao-local/s8", "cao-local/s9"]);
+  assert.deepEqual(kills.slice(0, -T10_KILLS).slice(-3), ["t25", "cao-local/s8", "cao-local/s9"]);
   assert.equal(w.ui.layout, "main", "C10, C3 and C4 still ran");
 };
 
@@ -1945,7 +2101,7 @@ test("T9: a stand-in that cannot start fails T9 before tree is shown; the finall
   const r = byId(await runCases(w.run, w.options));
   assert.match(r.T9.problems.join("; "), /hc run.*no core/);
   const kills = w.calls.filter((c) => c[2] === "terminal.kill").map((c) => c.at(-1));
-  assert.deepEqual(kills.slice(-2), ["t25", "cao-local/s8"], "n9 and s9c, started before the failure");
+  assert.deepEqual(kills.slice(0, -T10_KILLS).slice(-2), ["t25", "cao-local/s8"], "n9 and s9c, started before the failure");
   assert.equal(fs.existsSync(path.join(w.run.root, "t9-flag")), false);
   assert.equal(r.C4.status, "ok");
 });

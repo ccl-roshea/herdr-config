@@ -8,6 +8,8 @@
 // DISPLAY. It runs herdr-app and hc only. When the window closes, or on Ctrl-C, SIGTERM or SIGHUP, it stops what it
 // started by pid, stops the scratch cores, and says whether the operator's core and Herdr home are unchanged; a
 // further signal during that cleanup is ignored, so it cannot cut the cleanup short.
+// U10 (Q141 B): the run carries createdRoot: true (its own root), so the scratch hc sessions stop also before the gate;
+// runWindow keeps mutateRefusal as its one call gate. (Q140 A): uidOf and isDir reach the pid check beside envOf.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -15,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { BUILD_MODS, buildMods } from "./build.mjs";
 import { REFUSED_NAMES, loadFixtures, startFakeCao } from "./smoke/fake-cao.mjs";
 import { prepareHome, setupCao } from "./smoke/home.mjs";
-import { isMutating, isoEnv, makeRoot, newRun, passCoreGate, writeRunJson } from "./smoke/iso.mjs";
+import { isoEnv, makeRoot, mutateRefusal, newRun, passCoreGate, writeRunJson } from "./smoke/iso.mjs";
 import { operatorChanges, readOperatorState } from "./smoke/operator.mjs";
 import { teardown, waitFor } from "./smoke/run.mjs";
 
@@ -77,8 +79,8 @@ export function runWindow(run, cmd, args, { bg = false, timeout = 30_000, logFil
   if (!WINDOW_PROGRAMS.includes(cmd)) throw new Error(`runWindow: ${cmd} is not a window program`);
   if (session !== undefined && !/^[a-z][a-z0-9-]{0,15}$/.test(session))
     throw new Error(`runWindow: bad hc session name ${JSON.stringify(session)}`);
-  if (isMutating(cmd, args) && !run.gatePassed)
-    throw new Error(`runWindow: refused ${cmd} ${args.join(" ")}: the scratch core id is not yet proven different from the operator's`);
+  const refusal = mutateRefusal(run, cmd, args, session);
+  if (refusal) throw new Error(`runWindow: refused ${cmd} ${args.join(" ")}: ${refusal}`);
   const env = { ...windowEnv(run.root, run.display), ...(session ? { HC_SESSION: session } : {}) };
   if (!bg) {
     const r = impl.spawnSync(cmd, args, { env, cwd: run.root, encoding: "utf8", timeout });
@@ -131,10 +133,12 @@ export async function windowRun(options = {}) {
   }
   deps.log(`npm run window: built ${BUILD_MODS.join(", ")} into dist/mods/ from this checkout's sources`);
   const before = deps.readState();
-  const run = { ...newRun(deps.makeRootFn()), operator: before, display };
+  // Q141 B: this run made the root, so its teardown may stop the scratch hc sessions before the default gate
+  const run = { ...newRun(deps.makeRootFn()), operator: before, display, createdRoot: true };
   writeRunJson(run);
   const live = { fake: null, pointer: null };
-  const cleanup = teardown(run, live, { runIsoFn: deps.runFn, kill: deps.kill });
+  const { envOf, cmdlineOf, uidOf, isDir } = deps;
+  const cleanup = teardown(run, live, { runIsoFn: deps.runFn, kill: deps.kill, envOf, cmdlineOf, uidOf, isDir });
   const problems = [];
   try {
     live.fake = await deps.startFake(deps.fixtures);

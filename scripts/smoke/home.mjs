@@ -8,6 +8,8 @@
 // talks to the compositor or a core.
 // U9 (T6): sub-agent stand-ins (`hc run --bg --parent`), a quiet starter for an orphan, and the scratch settings.json's
 // layout option helpers (only under a /tmp/hs- root; never the operator's settings).
+// U10 (T10): the second scratch machine m2 (add and remove forms), SCRATCH_SESSIONS (the hc sessions teardown and reap
+// stop; Q141 B: defined in iso.mjs, re-exported here) and startMachineAgent (a normal stand-in on cao-local or m2 only).
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -49,6 +51,15 @@ export function writeSwayConfig(root) {
 }
 
 export const machineAddArgs = () => ["machine", "add", "--via", "sh -c", "--name", MACHINE, "--session", "cao"];
+
+// U10 (T10): a second scratch machine, m2, the prototype's `sh -c` form in its own hc session; removed by name (probe P4:
+// `hc machine rm <MACHINE>`; its core keeps running, so T10 then stops session m2).
+export const SECOND_MACHINE = "m2";
+export const secondMachineArgs = () => ["machine", "add", "--via", "sh -c", "--name", SECOND_MACHINE, "--session", SECOND_MACHINE];
+export const secondMachineRemoveArgs = () => ["machine", "rm", SECOND_MACHINE];
+// The hc session of every scratch machine core the smoke starts (machineAddArgs, secondMachineArgs): the one list
+// teardown and reap stop. Q141 B: it lives in iso.mjs, beside the rule that names it (mutateRefusal).
+export { SCRATCH_SESSIONS } from "./iso.mjs";
 
 // Extra labels for a CAO stand-in (U5): only cao.* keys, plain-name values, as hc label's `k=v` words.
 const CAO_LABEL = /^cao\.[a-z_]+$/;
@@ -282,6 +293,13 @@ export function setLayoutOption(root, layout, key, value) {
   } catch (e) {
     return { kind: "error", reason: `layout option: ${e.message}` };
   }
+}
+
+// U10 (T10): a normal stand-in agent in a new space on one of the smoke's machines (cao-local or m2), no labels.
+// Refuses any other machine before a call. Returns its address (<machine>/tN).
+export function startMachineAgent(run, { name, state, folder, machine }, { runIsoFn = runIso } = {}) {
+  if (![MACHINE, SECOND_MACHINE].includes(machine)) throw new Error(`machine stand-in: ${machine} is not ${MACHINE} or ${SECOND_MACHINE}`);
+  return startSpace(run, runIsoFn, name, normalStandInArgs(name, state, folder, { machine }));
 }
 
 // U5 (T5, probe P3): a CAO agent with a pane: a space on cao-local running a normal stand-in, then its cao.* labels

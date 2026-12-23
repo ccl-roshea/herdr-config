@@ -3,15 +3,17 @@
 // screenshots in test-output/smoke/<timestamp>/. The operator's core and Herdr home are read before and after, and
 // any change fails the run. There is no visible fallback: no window on headless sway fails the run. Every outside
 // call is a dependency, so the unit tests run this whole flow with stubs.
+// U10 (Q141 B): the run it builds from makeRootFn() carries createdRoot: true, so teardown stops the scratch hc sessions
+// also before the default gate. (Q140 A): teardown forwards uidOf and isDir to the pid check.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runCases } from "./cases.mjs";
 import { loadFixtures, startFakeCao } from "./fake-cao.mjs";
-import { prepareHome, setupCao, writeSwayConfig } from "./home.mjs";
-import { makeRoot, newRun, passCoreGate, runIso, writeRunJson } from "./iso.mjs";
+import { SCRATCH_SESSIONS, prepareHome, setupCao, writeSwayConfig } from "./home.mjs";
+import { makeRoot, newRun, passCoreGate, runIso, stopScratchSession, writeRunJson } from "./iso.mjs";
 import { operatorChanges, readOperatorState } from "./operator.mjs";
-import { reapStale } from "./reap.mjs";
+import { ownedByRoot, reapStale } from "./reap.mjs";
 import { helperReady, startPointer } from "./vpointer.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -26,9 +28,12 @@ export function findSockets(dir, names) {
   return wayland && swaysock ? { wayland: path.join(dir, wayland), swaysock: path.join(dir, swaysock) } : null;
 }
 
-// Ends the run's own processes by their pids (never by name), newest first; an already gone one is fine.
-export function stopProcesses(run, kill = process.kill) {
+// Ends the run's own processes by their pids (never by name), newest first; an already gone one is fine. U10
+// (supervisor rule): only a pid ownedByRoot shows ran in this run's root is signalled; any other is only forgotten.
+// owners: {envOf, cmdlineOf, uidOf, isDir} for the tests (Q140 A: uidOf and isDir).
+export function stopProcesses(run, kill = process.kill, owners = {}) {
   for (const pid of run.pids.splice(0).reverse()) {
+    if (!ownedByRoot(pid, run.root, owners)) continue;
     try {
       kill(pid, "SIGTERM");
     } catch {
@@ -76,26 +81,26 @@ async function startWindow(run, { runIsoFn, sleep }) {
 }
 
 // Also the checklist window's teardown (scripts/window.mjs), with its own spawner as runIsoFn.
-export function teardown(run, live, { runIsoFn, kill }) {
+export function teardown(run, live, { runIsoFn, kill, envOf, cmdlineOf, uidOf, isDir }) {
   let done = false;
   return async () => {
     if (done) return;
     done = true;
     live.pointer?.close();
-    stopProcesses(run, kill);
+    stopProcesses(run, kill, { envOf, cmdlineOf, uidOf, isDir });
     if (!run.gatePassed) {
       // a failure before the gate (e.g. no window) may still leave a scratch core: prove it, then stop it
       try {
         passCoreGate(run, { runIsoFn });
       } catch {
-        // no scratch core answered, or it was the operator's: stop nothing
+        // no scratch core answered, or it was the operator's (run.sameCore: no session stop either)
       }
     }
-    if (run.gatePassed) {
-      // the CAO machine (`sh -c`, session cao) starts a second scratch core in the same runtime dir; stop it too
-      runIsoFn(run, "hc", ["server", "stop"], { session: "cao" });
-      runIsoFn(run, "hc", ["server", "stop"]);
-    }
+    // the scratch machines (`sh -c`: cao, U10's m2) each run a scratch core in their own hc session in the same runtime
+    // dir; each is stopped on its own, also when the default gate did not pass (Q139 A; Q141 B: this run made the root,
+    // run.createdRoot); the outcome is not needed here
+    for (const session of SCRATCH_SESSIONS) stopScratchSession(run, session, { runIsoFn });
+    if (run.gatePassed) runIsoFn(run, "hc", ["server", "stop"]);
     await live.fake?.close();
     fs.rmSync(run.root, { recursive: true, force: true });
   };
@@ -122,7 +127,8 @@ export async function smokeRun(options = {}) {
   deps.helperReady();
   const before = deps.readState();
   deps.reap({ operator: before, runIsoFn: deps.runIsoFn, log: deps.log });
-  const run = { ...newRun(deps.makeRootFn()), operator: before };
+  // Q141 B: this run made the root, so its teardown may stop the scratch hc sessions before the default gate
+  const run = { ...newRun(deps.makeRootFn()), operator: before, createdRoot: true };
   writeRunJson(run);
   const live = { fake: null, pointer: null };
   const cleanup = teardown(run, live, deps);

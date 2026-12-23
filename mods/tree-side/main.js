@@ -1,8 +1,8 @@
 // The Agents section of the `tree` layout (block `agents`): the heading "Agents", then agents on this computer grouped
 // under a repository heading and a worktree heading (branch, or short commit when detached), then every other agent as
 // a folder heading tree (U3): agents on this computer with no repository facts (not in git, bare, or a lookup pending or
-// failed) under their folders, nested from the deepest folder they share, `~` for Herdr's home(); then remote and
-// folderless agents as plain lines. Each agent line is its name and Herdr's status
+// failed) under their folders, nested from the deepest folder they share, `~` for Herdr's home(); then folderless agents
+// as plain lines (U10: a remote agent groups the same way on its own machine). Each agent line is its name and Herdr's status
 // mark, drawn as a cao-window-side row. With no agent at all it draws one dim "No agents" line, not clickable (U11).
 // Headings sort by label, agents most urgent first (U4). A click on an agent line focuses the agent (or peeks at one
 // without a pane); a click on a heading folds or unfolds it (marker `v` open, `>` folded), the folds kept in
@@ -51,20 +51,28 @@
 // row shows a seconds time, else at 15 s, also on a hidden window; a hidden tick re-reads agents() and terminals() and
 // stamps first-seen changes, since render does not run while hidden (probe P2). It writes the probe "tree-side.tick"
 // (the period in ms) in render, only when the period changed.
-// It never runs fetch, writes a file, or writes a caowin.* key; hc only as ["read", address]. Props: machine and
-// caoPort (unused yet), hiddenRootProfiles and talkableProfiles (as cao.json, for classify).
+// U10: machines. Each render reads Herdr's machines(); while the CAO machine (prop machine, default cao-local) is listed
+// or top-level agents sit on more than one machine, each machine is a heading (`This computer` for this one) with its
+// repositories, folders and CAO sessions one level deeper. An agent on another machine gets the same three read-only git
+// commands, run there with exec's `on` (local lookups first, at most 2 remote of the 4 in flight; a remote folder with
+// facts is not looked up again, a failed one after 15 s). Each remote machine's home is read once its layout is ready
+// with exec("printenv", ["HOME"], {on}) in its own cx.spawn (homeReads, never while checking()): one read per machine,
+// at most 2 at once, expired after 20 s, a failed one tried again after 15 s doubling to 240 s; this.homes is memory
+// only, pruned when a machine goes, so its folders read `~` at its home.
+// It never runs fetch, writes a file, or writes a caowin.* key; hc only as ["read", address]. Props: machine (U10: the
+// CAO machine), caoPort (unused yet), hiddenRootProfiles and talkableProfiles (as cao.json, for classify).
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import {
-  agents, terminals, run, theme, setShared, setAgentOrder, exec, hc, checking, window, home, props, shared, layoutOptions,
+  agents, terminals, run, theme, setShared, setAgentOrder, exec, hc, checking, window, home, props, shared, layoutOptions, machines,
 } from "herdr";
 import { shapeMark } from "./ui.js";
 import { sessionSelection } from "./agents.js";
 import {
-  PART_SEP, REFRESH_MS, buildTree, caoInput, capFolds, capHelpers, clickAction, contextLeft, dueLookups, dueReads, formatAge,
-  hasSeconds, lookupRepo, lookupStep, normalEntries, orderChanged, placeSubAgents, publishOrder, readFolds, readHelperFolds,
-  readStep, refreshTick, repoKey, revealScrollStep, revealTick, seenStep, tickPeriod, toAgentEntries, toSubAgentEntries,
-  toggleFold, toggleHelpers, unfoldKeys,
+  PART_SEP, REFRESH_MS, buildTree, caoInput, capFolds, capHelpers, clickAction, contextLeft, dueHomes, dueLookups, dueReads,
+  formatAge, hasSeconds, homeStep, lookupRepo, lookupStep, normalEntries, orderChanged, placeSubAgents, publishOrder,
+  readFolds, readHelperFolds, readHome, readStep, refreshTick, repoKey, revealScrollStep, revealTick, seenStep, tickPeriod,
+  toAgentEntries, toMachineList, toSubAgentEntries, toggleFold, toggleHelpers, unfoldKeys,
 } from "./tree.js";
 
 const LINES_KEY = "tree-side.lines";
@@ -107,6 +115,7 @@ export default class TreeSide extends View {
     this.tick = null;         // U8: the one timer's Task
     this.tickMs = null;       // U8: its period
     this.sentTick = null;     // U8: the period last written to tree-side.tick
+    this.homes = new Map();   // U10: remote homes, changed only through homeStep; memory only
     if (checking()) return;
     this.setTick(REFRESH_MS, cx);
   }
@@ -149,17 +158,40 @@ export default class TreeSide extends View {
     setShared(LINES_KEY, lines);
   }
 
-  // Expires stuck lookups, prunes unused keys, then starts the due ones; each answer lands by its token.
+  // Expires stuck lookups, prunes unused keys, then starts the due ones; each answer lands by its token. U10: the key is
+  // <machine>|<folder>; a remote one runs on its machine (`on`), a local one (machine empty) here.
   lookups(entries, cx) {
     const now = Date.now();
     this.repos = lookupStep(lookupStep(this.repos, { type: "expire", now }), { type: "prune", keys: entries.map(repoKey), now });
     for (const key of dueLookups(entries, this.repos, now)) {
       this.repos = lookupStep(this.repos, { type: "start", key, now });
       const { token } = this.repos.get(key);
-      const folder = key.slice(key.indexOf("|") + 1);
+      const bar = key.indexOf("|");
+      const folder = key.slice(bar + 1);
+      const on = key.slice(0, bar) || null;
       cx.spawn(async (cx) => {
-        const outcome = await lookupRepo(exec, folder, { timeout: GIT_TIMEOUT_MS });   // never throws
+        const outcome = await lookupRepo(exec, folder, { timeout: GIT_TIMEOUT_MS, on });   // never throws
         this.repos = lookupStep(this.repos, { type: "done", key, token, outcome, now: Date.now() });
+        cx.notify();
+      });
+    }
+  }
+
+  // U10 (W1 step 2, R10.11): expires stuck home reads, prunes machines no longer listed, then reads each due remote
+  // machine's home; an answer lands by its token, a reject or bad output is a failed read (no `~` there for now).
+  homeReads(list, cx) {
+    const now = Date.now();
+    const names = (Array.isArray(list) ? list : []).map((m) => m?.name);
+    this.homes = homeStep(homeStep(this.homes, { type: "expire", now }), { type: "prune", names });
+    for (const name of dueHomes(list, this.homes, now)) {
+      this.homes = homeStep(this.homes, { type: "start", name, now });
+      const { token } = this.homes.get(name);
+      cx.spawn(async (cx) => {
+        let out = null;
+        try {
+          out = await exec("printenv", ["HOME"], { on: name, timeout: GIT_TIMEOUT_MS });
+        } catch { /* unreachable machine or timeout: a failed read, tried again after its wait */ }
+        this.homes = homeStep(this.homes, { type: "done", name, token, home: readHome(out), now: Date.now() });
         cx.notify();
       });
     }
@@ -310,9 +342,12 @@ export default class TreeSide extends View {
     const subAddrs = new Set(subs.map((s) => s.address));
     const normal = normalEntries(entries.filter((e) => !subAddrs.has(e.address)), terms);
     const placement = placeSubAgents(normalEntries(subs, terms), [...normal, ...terms].map((e) => e.address));
+    // U10: machines() each render (P2: the mod re-renders when a machine is added or removed)
+    const machineList = typeof machines === "function" ? (machines() ?? []) : [];
     if (!checking()) {
       this.lookups([...normal, ...placement.orphans], cx);   // no lookup for a CAO agent or a nested sub-agent (NFR7.4)
       this.contextReads(terms, cx);
+      this.homeReads(machineList, cx);
     }
     const h = home();
     const p = props() ?? {};
@@ -322,7 +357,9 @@ export default class TreeSide extends View {
     // U6: options.selection marks the selected CAO session's heading (Q104 A)
     const input = {
       agents: entries, caoTerms: terms, context, repos: this.repos, home: typeof h === "string" && h !== "" ? h : null,
-      props: { hiddenRootProfiles: p.hiddenRootProfiles, talkableProfiles: p.talkableProfiles },
+      // U10: the machine level (machine headings, remote keys, remote homes) and the CAO machine's name
+      machines: toMachineList(machineList, this.homes, h),
+      props: { hiddenRootProfiles: p.hiddenRootProfiles, talkableProfiles: p.talkableProfiles, machine: p.machine ?? "cao-local" },
       subAgents: placement, helperFolds: loadHelperFolds(),
       seen: this.seen,   // U8: agent lines get timeAt (also in the reveal's build, which spreads input)
       options: {

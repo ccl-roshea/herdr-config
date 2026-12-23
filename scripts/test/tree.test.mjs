@@ -9,8 +9,13 @@ import {
   PART_SEP,
   READ_TTL_MS,
   REFRESH_MS,
+  STALE_MS,
   TREE_TICK_MS,
   buildTree,
+  dueHomes,
+  homeStep,
+  readHome,
+  toMachineList,
   formatAge,
   hasSeconds,
   seenStep,
@@ -340,7 +345,7 @@ test("lookupStep prune: keys no current entry uses and unused for 5 min are drop
   assert.deepEqual([...out.keys()], ["|/kept", "|/young"]);
 });
 
-test("dueLookups: new local keys once each, and facts or failed older than 15 s; fresh, pending, remote and folderless skipped", () => {
+test("dueLookups: new local keys once each, and facts or failed older than 15 s; fresh, pending and folderless skipped", () => {
   const entries = [
     local("t1", "/w/new"),
     local("t2", "/w/new"),
@@ -349,7 +354,6 @@ test("dueLookups: new local keys once each, and facts or failed older than 15 s;
     local("t5", "/w/failed"),
     local("t6", "/w/pending"),
     local("t7", null),
-    local("m2/t1", "/w/remote", { machine: "m2" }),
   ];
   const cache = new Map([
     ["|/w/fresh", { state: "facts", token: 1, at: 90_000, facts: FACTS }],
@@ -2712,4 +2716,367 @@ test("buildTree (TC8.17, R8.12): the published lines stay the same text across t
   seen = seenStep(seen, [{ address: W, state: "working" }], t2);
   assert.notEqual(text(seen, "working"), first);
   assert.equal(lineOf(JSON.parse(text(seen, "working")), W).timeAt, t2);
+});
+
+// ---------- U10: machines ----------
+// input.machines as toMachineList gives it ({name, local, home}); null is this computer. A remote entry carries its
+// machine and its cache key is <machine>|<folder>. Lines are checked by shape (kind, depth, text, address or key).
+const M = (...list) => list.map((m) => (m !== null && typeof m === "object" ? m : { name: m, local: m === null, home: null }));
+const here = (id, folder, over = {}) => local(id, folder, { spaceName: id, ...over });
+const onM = (machine, id, folder, over = {}) => local(`${machine}/${id}`, folder, { machine, spaceName: id, ...over });
+const APP = "/x/app";
+const appFacts = () => facts(`${APP}/.git`, APP, "main");
+const R_REPOS = () => new Map([["|/w/r", facts("/w/r/.git", "/w/r", "main")]]);
+const depth0 = (lines) => lines.filter((l) => l.depth === 0).map((l) => l.key);
+
+test("buildTree (TC10.1, R10.1): without machines the lines are as before U10; a remote agent stays a plain depth-0 line", () => {
+  const input = { agents: [here("t1", "/w/r"), onM("m2", "t2", "/srv")], repos: R_REPOS() };
+  assert.deepEqual(shape(buildTree(input).lines), [
+    ["heading", 0, "r", "repo:/w/r/.git"],
+    ["heading", 1, "main", "wt:/w/r"],
+    ["agent", 2, "t1", "t1"],
+    ["agent", 0, "t2", "m2/t2"],
+  ]);
+});
+
+test("buildTree (TC10.2, AC11.1.2): only this computer's agents and cao-local not configured: no machine line, the same build", () => {
+  const input = { agents: [here("t1", "/w/r"), here("t2", "/x/f")], repos: R_REPOS(), home: HOME };
+  assert.deepEqual(buildTree({ ...input, machines: M(null) }), buildTree(input));
+  assert.deepEqual(buildTree({ ...input, machines: M(null, "m2") }), buildTree(input), "m2 listed with no agents");
+});
+
+test("buildTree (TC10.3, AC11.1.2, AC11.1.5): cao-local configured: its empty heading, then This computer, its lines one deeper", () => {
+  const input = { agents: [here("t1", "/w/r"), here("t2", "/x/f")], repos: R_REPOS(), home: HOME };
+  const base = buildTree(input).lines;
+  assert.deepEqual(buildTree({ ...input, machines: M(null, "cao-local") }).lines, [
+    heading("machine:cao-local", "cao-local", 0),
+    heading("machine:", "This computer", 0),
+    ...base.map((l) => ({ ...l, depth: l.depth + 1 })),
+  ]);
+});
+
+test("buildTree (TC10.4, AC11.1.1): agents on m2 and on this computer: headings m2, This computer, each machine's lines under it", () => {
+  assert.deepEqual(shape(buildTree({ agents: [here("t1", null), onM("m2", "t2", null)], machines: M(null, "m2") }).lines), [
+    ["heading", 0, "m2", "machine:m2"],
+    ["agent", 1, "t2", "m2/t2"],
+    ["heading", 0, "This computer", "machine:"],
+    ["agent", 1, "t1", "t1"],
+  ]);
+});
+
+test("buildTree (TC10.5, AC11.1.2): only m2's agents, with facts: no machine heading; its repository keyed repo:m2|<dir> at depth 0", () => {
+  const repos = new Map([[`m2|${APP}`, appFacts()]]);
+  assert.deepEqual(shape(buildTree({ agents: [onM("m2", "t2", APP)], repos, machines: M(null, "m2") }).lines), [
+    ["heading", 0, "app", `repo:m2|${APP}/.git`],
+    ["heading", 1, "main", `wt:m2|${APP}`],
+    ["agent", 2, "t2", "m2/t2"],
+  ]);
+});
+
+test("buildTree (TC10.6, AC7.1.1, AC11.1.5): machine headings by label, ignoring case; this computer reads This computer", () => {
+  const agents = [...["zeta", "Alpha", "cao-local", "m2"].map((m) => onM(m, "t1", null)), here("t9", null)];
+  const { lines } = buildTree({ agents, machines: M("zeta", "Alpha", "cao-local", "m2", null) });
+  assert.deepEqual(depth0(lines), ["machine:Alpha", "machine:cao-local", "machine:m2", "machine:", "machine:zeta"]);
+  assert.deepEqual(
+    lines.filter((l) => l.depth === 0).map((l) => l.parts[0]),
+    ["Alpha", "cao-local", "m2", "This computer", "zeta"],
+  );
+});
+
+test("buildTree (TC10.7, AC7.1.2, AC11.1.3, Q132 A): under cao-local its repositories, then folders, then CAO sessions by name", () => {
+  const base = {
+    repos: new Map([["cao-local|/w/r", facts("/w/r/.git", "/w/r", "main")]]),
+    caoTerms: team(sup("s1", { session: "cao-b" }), sup("s2", { session: "cao-a" })),
+    machines: M(null, "cao-local"),
+  };
+  const under = (agents) =>
+    buildTree({ ...base, agents })
+      .lines.filter((l) => l.depth === 1)
+      .map((l) => l.key);
+  const r = onM("cao-local", "t1", "/w/r");
+  assert.deepEqual(under([r]), ["repo:cao-local|/w/r/.git", "cao:cao-a", "cao:cao-b"]);
+  assert.deepEqual(under([r, onM("cao-local", "t2", "/n/notes")]), [
+    "repo:cao-local|/w/r/.git",
+    "dir:cao-local|/n/notes",
+    "cao:cao-a",
+    "cao:cao-b",
+  ]);
+  assert.deepEqual(depth0(buildTree({ ...base, agents: [r] }).lines), ["machine:cao-local"]);
+});
+
+test("buildTree (TC10.8, AC11.1.2, Q44 B): cao-local unavailable with no CAO terms: its heading stays, empty", () => {
+  const machines = M(null, { name: "cao-local", local: false, home: null, layout: "unavailable" });
+  assert.deepEqual(shape(buildTree({ agents: [here("t1", null)], machines }).lines), [
+    ["heading", 0, "cao-local", "machine:cao-local"],
+    ["heading", 0, "This computer", "machine:"],
+    ["agent", 1, "t1", "t1"],
+  ]);
+});
+
+test("buildTree compress (TC10.9, FR13.1): m2 with one chain is one merged agent line; empty cao-local and This computer keep their lines", () => {
+  const repos = new Map([
+    [`m2|${APP}`, appFacts()],
+    ["|/w/a", facts("/w/a/.git", "/w/a", "main")],
+    ["|/w/b", facts("/w/b/.git", "/w/b", "main")],
+  ]);
+  const agents = [onM("m2", "t2", APP), here("t1", "/w/a"), here("t3", "/w/b")];
+  const { lines } = buildTree({ agents, repos, machines: M(null, "cao-local", "m2"), options: { compress: true } });
+  assert.deepEqual(cut(lines), [
+    ["heading", 0, "cao-local", "machine:cao-local"],
+    ["merged-agent", 0, ["m2", "app", "main"].join(PART_SEP), "m2/t2"],
+    ["heading", 0, "This computer", "machine:"],
+    ["merged-agent", 1, ["a", "main"].join(PART_SEP), "t1"],
+    ["merged-agent", 1, ["b", "main"].join(PART_SEP), "t3"],
+  ]);
+  assert.deepEqual(lines[1].keys, ["machine:m2", `repo:m2|${APP}/.git`, `wt:m2|${APP}`]);
+});
+
+test("buildTree compress (TC10.10, AC11.1.5): This computer with one repository, worktree and agent merges into one line", () => {
+  const { lines } = buildTree({
+    agents: [here("t1", "/w/r")],
+    repos: R_REPOS(),
+    machines: M(null, "cao-local"),
+    options: { compress: true },
+  });
+  assert.deepEqual(cut(lines), [
+    ["heading", 0, "cao-local", "machine:cao-local"],
+    ["merged-agent", 0, ["This computer", "r", "main"].join(PART_SEP), "t1"],
+  ]);
+});
+
+test("buildTree (TC10.11, R10.9): the same folder on two machines: one repository under each, keyed apart", () => {
+  const repos = new Map([
+    [`|${APP}`, appFacts()],
+    [`m2|${APP}`, appFacts()],
+  ]);
+  assert.deepEqual(shape(buildTree({ agents: [here("t1", APP), onM("m2", "t2", APP)], repos, machines: M(null, "m2") }).lines), [
+    ["heading", 0, "m2", "machine:m2"],
+    ["heading", 1, "app", `repo:m2|${APP}/.git`],
+    ["heading", 2, "main", `wt:m2|${APP}`],
+    ["agent", 3, "t2", "m2/t2"],
+    ["heading", 0, "This computer", "machine:"],
+    ["heading", 1, "app", `repo:${APP}/.git`],
+    ["heading", 2, "main", `wt:${APP}`],
+    ["agent", 3, "t1", "t1"],
+  ]);
+});
+
+test("buildTree (TC10.12, R10.10): m2's agents with no facts under m2's folders, ~ at m2's home; an unknown home names no ~", () => {
+  const agents = [onM("m2", "t1", "/h/a"), onM("m2", "t2", "/h/n/b")];
+  assert.deepEqual(shape(buildTree({ agents, machines: M(null, { name: "m2", local: false, home: "/h" }) }).lines), [
+    ["heading", 0, "~", "dir:m2|/h"],
+    ["heading", 1, "a", "dir:m2|/h/a"],
+    ["agent", 2, "t1", "m2/t1"],
+    ["heading", 1, "n", "dir:m2|/h/n"],
+    ["heading", 2, "b", "dir:m2|/h/n/b"],
+    ["agent", 3, "t2", "m2/t2"],
+  ]);
+  assert.equal(buildTree({ agents, machines: M(null, "m2"), home: "/h" }).lines[0].parts[0], "h", "this computer's home is not m2's");
+});
+
+test("buildTree (TC10.13, FR7.2): a fold holds with machine headings hidden or shown; machine:m2 folds m2; order keeps its agents", () => {
+  const agents = [here("t1", "/w/r")];
+  for (const machines of [M(null), M(null, "cao-local")]) {
+    const lines = buildTree({ agents, repos: R_REPOS(), machines, folds: { "repo:/w/r/.git": true } }).lines;
+    assert.equal(lines.find((l) => l.key === "repo:/w/r/.git").folded, true);
+    assert.ok(!lines.some((l) => l.kind === "agent"));
+  }
+  const both = [...agents, onM("m2", "t2", null)];
+  const folded = buildTree({ agents: both, repos: R_REPOS(), machines: M(null, "m2"), folds: { "machine:m2": true } });
+  assert.equal(folded.lines.find((l) => l.key === "machine:m2").folded, true);
+  assert.ok(!folded.lines.some((l) => l.target?.address === "m2/t2"));
+  assert.deepEqual(folded.order, ["m2/t2", "t1"]);
+  const hidden = buildTree({ agents, repos: R_REPOS(), machines: M(null, "m2"), folds: { "machine:m2": true } }).lines;
+  assert.deepEqual(hidden, buildTree({ agents, repos: R_REPOS() }).lines);
+});
+
+test("revealKeys (TC10.14, AC11.1.3): a CAO session under cao-local reveals machine:cao-local too", () => {
+  const { lines } = buildTree({ agents: [here("t1", null)], caoTerms: team(sup("sa")), machines: M(null, "cao-local") });
+  assert.deepEqual(revealKeys(lines, "cao:cao-A"), ["cao:cao-A", "machine:cao-local"]);
+});
+
+test("buildTree (TC10.15, AC7.1.1): order follows the machines", () => {
+  const agents = [here("t1", null), onM("cao-local", "t2", null), onM("m2", "t3", null)];
+  assert.deepEqual(buildTree({ agents, machines: M(null, "cao-local", "m2") }).order, ["cao-local/t2", "m2/t3", "t1"]);
+});
+
+test("dueLookups and lookupRepo (TC10.16, FR3.8): a remote key is due; on goes to exec only for a remote lookup", async () => {
+  assert.deepEqual(dueLookups([onM("m2", "t1", "/w/remote")], new Map(), 0), ["m2|/w/remote"]);
+  const { exec, calls } = gitStub(Object.fromEntries([REPO_TOP, ans(BRANCH, 0, "main\n")]));
+  assert.equal((await lookupRepo(exec, "/w/r", { timeout: 5000, on: null })).kind, "facts");
+  assert.equal((await lookupRepo(exec, "/w/r", { timeout: 5000, on: "m2" })).kind, "facts");
+  assert.deepEqual(
+    calls.map((c) => c[2]),
+    [
+      { cwd: "/w/r", timeout: 5000 },
+      { cwd: "/w/r", timeout: 5000 },
+      { cwd: "/w/r", timeout: 5000, on: "m2" },
+      { cwd: "/w/r", timeout: 5000, on: "m2" },
+    ],
+  );
+});
+
+test("dueLookups (TC10.17, Q135 C): a remote key with facts is not looked up again; a failed one is after 15 s; local as U2", () => {
+  const at = 1000;
+  const cache = new Map([
+    ["m2|/a", { state: "facts", token: 1, at, facts: FACTS }],
+    ["m2|/b", { state: "failed", token: 1, at }],
+    ["|/c", { state: "facts", token: 1, at, facts: FACTS }],
+  ]);
+  const entries = [onM("m2", "t1", "/a"), onM("m2", "t2", "/b"), here("t3", "/c")];
+  assert.deepEqual(dueLookups(entries, cache, at + STALE_MS + 1), ["|/c", "m2|/b"]);
+  assert.deepEqual(dueLookups(entries, cache, at + STALE_MS - 1), []);
+});
+
+test("buildTree (TC10.18): bad machines: not a list is the pre-U10 build; a bad name is skipped; an unlisted machine is headed", () => {
+  const input = { agents: [here("t1", null), onM("m3", "t2", null)] };
+  assert.deepEqual(buildTree({ ...input, machines: "x" }), buildTree(input));
+  assert.deepEqual(depth0(buildTree({ ...input, machines: [{ name: 5 }, ...M(null, "m2")] }).lines), ["machine:m3", "machine:"]);
+  assert.deepEqual(
+    buildTree({ agents: [here("t1", null)], machines: [{ name: 5 }, ...M(null)] }),
+    buildTree({ agents: [here("t1", null)] }),
+  );
+  const caoX = buildTree({ agents: [here("t1", null)], machines: M(null, "cao-x", "cao-local"), props: { machine: "cao-x" } }).lines;
+  assert.deepEqual(depth0(caoX), ["machine:cao-x", "machine:"]);
+});
+
+test("buildTree (TC10.19, R10.13): a remote sub-agent of a local starter stays under it and heads no machine", () => {
+  const w = subWorld({
+    agents: [named("t6")],
+    raw: [terminal("t6", { cwd: "/f" }), subRec("m2/t8", "t6", { name: "h" })],
+    machines: M(null, "m2"),
+  });
+  assert.deepEqual(shape(w.lines), [
+    ["heading", 0, "f", "dir:|/f"],
+    ["agent", 1, "t6", "t6"],
+    ["helpers", 2, "1 helper", "helpers:t6"],
+    ["agent", 2, "h", "m2/t8"],
+  ]);
+});
+
+test("buildTree (TC10.20, Q134 C): no agents and cao-local configured: its empty heading, then No agents; not configured: No agents", () => {
+  assert.deepEqual(buildTree({ agents: [], machines: M(null, "cao-local") }), {
+    lines: [heading("machine:cao-local", "cao-local", 0), EMPTY],
+    order: [],
+  });
+  assert.deepEqual(buildTree({ agents: [], machines: M(null) }), { lines: [EMPTY], order: [] });
+});
+
+test("readHome, homeStep (TC10.21, R10.11): an absolute first line only; pending with a token; late answers dropped; expiry; prune", () => {
+  assert.equal(readHome({ code: 0, stdout: "/h\n" }), "/h");
+  for (const bad of [{ code: 1, stdout: "/h\n" }, { failed: "x" }, { code: 0, stdout: "rel\n" }, { code: 0 }, null])
+    assert.equal(readHome(bad), null, JSON.stringify(bad));
+  const started = homeStep(new Map(), { type: "start", name: "m2", now: 0 });
+  assert.deepEqual(started.get("m2"), { state: "pending", token: 1, at: 0, fails: 0, home: null });
+  const read = homeStep(started, { type: "done", name: "m2", token: 1, home: "/h", now: 1000 });
+  assert.deepEqual(read.get("m2"), { state: "home", home: "/h", token: 1, at: 1000, fails: 0 });
+  assert.equal(started.get("m2").state, "pending", "the map given is left alone");
+  assert.equal(homeStep(started, { type: "done", name: "m2", token: 0, home: "/x", now: 1000 }), started, "late");
+  assert.deepEqual(homeStep(started, { type: "done", name: "m2", token: 1, home: null, now: 500 }).get("m2"), {
+    state: "failed",
+    home: null,
+    token: 1,
+    at: 500,
+    fails: 1,
+  });
+  assert.equal(homeStep(started, { type: "expire", now: 20_000 }).get("m2").state, "pending");
+  const expired = homeStep(started, { type: "expire", now: 20_001 });
+  assert.deepEqual(expired.get("m2"), { state: "failed", home: null, token: 1, at: 20_001, fails: 1 });
+  assert.equal(homeStep(expired, { type: "done", name: "m2", token: 1, home: "/h", now: 21_000 }), expired, "late after expiry");
+  assert.deepEqual(homeStep(expired, { type: "start", name: "m2", now: 40_000 }).get("m2"), {
+    state: "pending",
+    token: 2,
+    at: 40_000,
+    fails: 1,
+    home: null,
+  });
+  const two = homeStep(read, { type: "start", name: "m9", now: 0 });
+  assert.deepEqual([...homeStep(two, { type: "prune", names: [null, "m2"] }).keys()], ["m2"]);
+  assert.equal(homeStep(two, { type: "prune", names: "x" }), two);
+  assert.equal(homeStep(two, { type: "other" }), two);
+  assert.equal(homeStep("bad", { type: "start", name: "m2", now: 0 }).get("m2").token, 1);
+});
+
+test("dueHomes (TC10.21, Q137 A): ready remote machines with no entry or a failure past its wait (15 s doubling to 240 s), at most 2", () => {
+  const now = 1_000_000;
+  const ready = (name, layout = "ready") => ({ name, layout });
+  const failed = (at, fails) => ({ state: "failed", home: null, token: 1, at, fails });
+  const homes = new Map([
+    ["m2", { state: "home", home: "/h", token: 1, at: 0, fails: 0 }],
+    ["m5", failed(now - 15_001, 1)],
+    ["m6", failed(now - 1_000, 1)],
+  ]);
+  const list = [ready(null), ready("m2"), ready("m3"), ready("m4", "loading"), ready("m5"), ready("m6")];
+  assert.deepEqual(dueHomes(list, homes, now), ["m3", "m5"]);
+  const pending = { state: "pending", home: null, token: 1, at: now - 30_000, fails: 0 };
+  assert.deepEqual(dueHomes([ready("m7")], new Map([["m7", pending]]), now), [], "pending is never due");
+  for (const [fails, wait] of [
+    [3, 60_000],
+    [5, 240_000],
+    [9, 240_000],
+  ]) {
+    assert.deepEqual(dueHomes([ready("m8")], new Map([["m8", failed(now - wait + 1, fails)]]), now), [], `${fails}`);
+    assert.deepEqual(dueHomes([ready("m8")], new Map([["m8", failed(now - wait, fails)]]), now), ["m8"], `${fails}`);
+  }
+  const onePending = new Map([...homes, ["mp", { ...pending, at: now }]]);
+  assert.deepEqual(dueHomes([ready("m3"), ready("m5"), ready("m9")], onePending, now), ["m3"]);
+  assert.deepEqual(dueHomes("bad", homes, now), []);
+  assert.deepEqual(dueHomes(list, "bad", now), []);
+});
+
+test("buildTree (TC10.22, Q136 A): same-name repositories on two machines both keep the name; on one machine the later shows its parent", () => {
+  const rf = (dir) => facts(`${dir}/.git`, dir, "main");
+  const repos = new Map([
+    ["m2|/a/herdr-config", rf("/a/herdr-config")],
+    ["|/b/herdr-config", rf("/b/herdr-config")],
+    ["|/c/rs/herdr-config", rf("/c/rs/herdr-config")],
+  ]);
+  const labels = (agents) =>
+    buildTree({ agents, repos, machines: M(null, "m2") })
+      .lines.filter((l) => l.key.startsWith("repo:"))
+      .map((l) => l.parts[0]);
+  const two = [onM("m2", "t1", "/a/herdr-config"), here("t2", "/b/herdr-config")];
+  assert.deepEqual(labels(two), ["herdr-config", "herdr-config"]);
+  assert.deepEqual(labels([...two, here("t3", "/c/rs/herdr-config")]), ["herdr-config", "herdr-config", "rs/herdr-config"]);
+});
+
+test("toMachineList (TC10.23): machines() with homes: this computer's home(), a remote home once read, else null", () => {
+  const homes = new Map([
+    ["m2", { state: "home", home: "/h", token: 1, at: 0, fails: 0 }],
+    ["m3", { state: "pending", home: null, token: 1, at: 0, fails: 0 }],
+  ]);
+  const list = [{ name: null }, { name: "m2", layout: "ready" }, { name: "m3", layout: "ready" }, { name: 5 }, null];
+  assert.deepEqual(toMachineList(list, homes, "/home/o"), [
+    { name: null, local: true, home: "/home/o" },
+    { name: "m2", local: false, home: "/h" },
+    { name: "m3", local: false, home: null },
+  ]);
+  assert.deepEqual(toMachineList([{ name: "m2" }], "bad", ""), [{ name: "m2", local: false, home: null }]);
+  assert.deepEqual(toMachineList([{ name: null }], new Map(), ""), [{ name: null, local: true, home: null }]);
+  assert.deepEqual(toMachineList("bad", homes, "/home/o"), []);
+});
+
+test("buildTree (TC10.24, Q133 A): only cao-local's CAO sessions: only its heading; an agent on m2 adds m2, no This computer", () => {
+  const caoTerms = team(sup("s1"));
+  const machines = M(null, "cao-local", "m2");
+  assert.deepEqual(depth0(buildTree({ agents: [], caoTerms, machines }).lines), ["machine:cao-local"]);
+  assert.deepEqual(depth0(buildTree({ agents: [onM("m2", "t1", null)], caoTerms, machines }).lines), ["machine:cao-local", "machine:m2"]);
+});
+
+test("dueLookups (TC10.25, R10.18): local keys first; at most 4 in flight, at most 2 of them remote", () => {
+  const entries = [
+    onM("m2", "t1", "/a"),
+    onM("m2", "t2", "/b"),
+    onM("m2", "t3", "/c"),
+    here("t4", "/x"),
+    here("t5", "/y"),
+    here("t6", "/z"),
+  ];
+  assert.deepEqual(dueLookups(entries, new Map(), 0), ["|/x", "|/y", "|/z", "m2|/a"]);
+  const remote = steps(new Map(), { type: "start", key: "m2|/a", now: 0 }, { type: "start", key: "m2|/b", now: 0 });
+  assert.deepEqual(dueLookups(entries, remote, 0), ["|/x", "|/y"]);
+  const full = steps(new Map(), ...["/p", "/q", "/r", "/s"].map((f) => ({ type: "start", key: `|${f}`, now: 0 })));
+  assert.deepEqual(dueLookups(entries, full, 0), []);
+  const oneRemote = steps(new Map(), { type: "start", key: "m2|/a", now: 0 });
+  assert.deepEqual(dueLookups(entries.slice(0, 3), oneRemote, 0), ["m2|/b"]);
 });

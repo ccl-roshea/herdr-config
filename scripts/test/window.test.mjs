@@ -66,7 +66,7 @@ test("the window's env: the operator's socket as an absolute WAYLAND_DISPLAY, no
 
 test("runWindow: no mutating call before the core gate; then the scratch env, with HC_SESSION for another session", () => {
   const root = makeRootFn();
-  const run = { root, pids: [], gatePassed: false, display: "/run/user/1000/wayland-1", runner: 1, port: 1 };
+  const run = { root, pids: [], gatePassed: false, createdRoot: true, display: "/run/user/1000/wayland-1", runner: 1, port: 1 };
   const got = [];
   const impl = {
     spawnSync: (file, args, opts) => (got.push({ file, args, env: opts.env }), { status: 0, stdout: "out" }),
@@ -75,6 +75,20 @@ test("runWindow: no mutating call before the core gate; then the scratch env, wi
   assert.throws(() => runWindow(run, "hc", ["machine", "add"], { impl }), /core id is not yet proven/);
   assert.throws(() => runWindow(run, "herdr-app", ["do", "layout.switch"], { impl }), /core id is not yet proven/);
   assert.equal(runWindow(run, "hc", ["server", "status", "--json"], { impl }).stdout, "out");
+  // U10 (Q139 A): a bare `hc server stop` in a scratch session may run before the gate (a dead default core); the
+  // default core's stop may not, nor a session stop once the gate found the operator's core
+  runWindow(run, "hc", ["server", "stop"], { session: "m2", impl });
+  assert.equal(got.at(-1).env.HC_SESSION, "m2");
+  assert.throws(() => runWindow(run, "hc", ["server", "stop"], { impl }), /core id is not yet proven/);
+  assert.throws(() => runWindow({ ...run, sameCore: true }, "hc", ["server", "stop"], { session: "m2", impl }), /operator's core/);
+  // Q141 B: before the gate, not in a root this run did not create; never a session outside SCRATCH_SESSIONS
+  const calls = got.length;
+  assert.throws(
+    () => runWindow({ ...run, createdRoot: false }, "hc", ["server", "stop"], { session: "m2", impl }),
+    /not created by this run/,
+  );
+  assert.throws(() => runWindow(run, "hc", ["server", "stop"], { session: "m3", impl }), /not a scratch hc session/);
+  assert.equal(got.length, calls);
   run.gatePassed = true;
   runWindow(run, "hc", ["server", "stop"], { session: "cao", impl });
   assert.equal(got.at(-1).env.HC_SESSION, "cao");
@@ -108,7 +122,7 @@ function world({ appUp = true, scratchId = "c-scratch", states = [], socket = ()
   let reads = 0;
   let nextPid = 700;
   const runFn = (run, cmd, args, opts = {}) => {
-    calls.push({ cmd, args, gate: run.gatePassed, session: opts.session, bg: !!opts.bg });
+    calls.push({ cmd, args, gate: run.gatePassed, session: opts.session, bg: !!opts.bg, created: run.createdRoot });
     if (opts.bg) {
       run.pids.push(nextPid++);
       return app;
@@ -129,6 +143,8 @@ function world({ appUp = true, scratchId = "c-scratch", states = [], socket = ()
     log: (l) => lines.push(l),
     sleep: async () => {},
     kill: (pid, sig) => kills.push([pid, sig]),
+    // the app ran in the window's scratch root (a real run reads /proc/<pid>/environ before it signals)
+    envOf: () => ({ XDG_RUNTIME_DIR: path.join(made.at(-1), "run") }),
     stopped: new Promise(() => {}),
   };
   return { deps, calls, kills, lines, app, fake, reads: () => reads };
@@ -154,7 +170,7 @@ test("a full window run: app, gate, CAO machine, intro; it waits for the app to 
   const stops = w.calls.filter((c) => c.cmd === "hc" && c.args.join(" ") === "server stop");
   assert.deepEqual(
     stops.map((c) => c.session),
-    ["cao", undefined],
+    ["cao", "m2", undefined],
   );
   assert.equal(w.fake.closed, true);
   assert.equal(fs.existsSync(r.root), false);
@@ -163,6 +179,43 @@ test("a full window run: app, gate, CAO machine, intro; it waits for the app to 
   assert.equal(w.calls[0].cmd, "build", "the mods are built before anything else runs");
   assert.match(w.lines[0], /built cao-window-side, .* into dist\/mods\/ from this checkout's sources/);
   for (const c of w.calls.slice(1)) assert.ok(WINDOW_PROGRAMS.includes(c.cmd), c.cmd);
+});
+
+// U10 (Q141 B, Q140 A): windowRun's run is marked createdRoot: true, so its teardown stops cao and m2 also before the
+// default gate; uidOf and isDir reach the pid check beside envOf and cmdlineOf.
+test("Q141 B: windowRun's run carries createdRoot: true; teardown before the gate stops cao and m2, not the default core", async () => {
+  const w = world({ appUp: false });
+  const runFn = w.deps.runFn;
+  w.deps.runFn = (run, cmd, args, opts) =>
+    cmd === "hc" && args[1] === "status" ? { status: 1, stdout: "", stderr: "no core" } : runFn(run, cmd, args, opts);
+  const r = await windowRun(w.deps);
+  assert.equal(r.ok, false);
+  for (const c of w.calls.filter((c) => c.cmd !== "build")) assert.equal(c.created, true, `${c.cmd} ${c.args.join(" ")}`);
+  assert.deepEqual(
+    w.calls.filter((c) => c.cmd === "hc" && c.args[1] === "stop").map((c) => [c.session, c.gate]),
+    [
+      ["cao", false],
+      ["m2", false],
+    ],
+  );
+});
+
+test("Q140 A: windowRun forwards uidOf and isDir: the app's pid of another user is not signalled", async () => {
+  for (const [uid, want] of [
+    [process.getuid() + 1, []],
+    [process.getuid(), [[700, "SIGTERM"]]],
+  ]) {
+    const w = world();
+    w.deps.envOf = () => null;
+    w.deps.cmdlineOf = () => ["sway", "-c", path.join(made.at(-1), "sway.conf")];
+    w.deps.uidOf = () => uid;
+    w.deps.isDir = () => true;
+    const done = windowRun(w.deps);
+    await new Promise((r) => setImmediate(r));
+    w.app.emit("exit", 0);
+    await done;
+    assert.deepEqual(w.kills, want, String(uid));
+  }
 });
 
 test("a build that fails is refused before the operator is read or a root is made", async () => {
