@@ -1,7 +1,8 @@
+// Changed by herdr-config from CAO v2.6.0 examples/herdr-app-cao-window: the wheel skips tabs whose terminal has no pane (wheelTarget, ticket #31).
 // The top bar: one 34 px block above the pane, always drawn, and the window's drag strip. Left: the
 // agent tabs of the focused session (its talkable agents plus pinned workers, tabViews), one tab for one shown agent
 // and none when no agent is shown, each named as CAO names the agent's tab (agentName), the conductor like the rest and with no tag of
-// its role; a tab runs agent.focus. The strip scrolls sideways when the tabs are more than fit, as Herdr's own tabs do, and keeps the
+// its role; a tab click focuses it through focusTerminal (a peek when it has no pane, #31). The strip scrolls sideways when the tabs are more than fit, as Herdr's own tabs do, and keeps the
 // focused tab in view (the mechanism is copied from mods/tabs/main.js of Herdr, lines cited at each part below). Right, outside
 // the scrolling strip so they never move: a thin divider, then the Flows and Workflows buttons, bare words with no count (barButtonLabel;
 // the lists' own headers carry the counts).
@@ -19,12 +20,12 @@ import { h_flex, ScrollHandle } from "gpui-base";
 import { exec, spaces, terminals, focused, layout, run, theme, props, shared, setShared, checking, window, settings } from "herdr";
 import { callCao } from "./cao.js";
 import { createStore } from "./store.js";
-import { programMark, crownIcon, focusTerminal } from "./ui.js";
+import { programMark, crownIcon, focusTerminal, hasPane } from "./ui.js";
 import { tabViews, CROWN_MARK } from "./agents.js";
 import { buildModel, shownBlock, applyOutcome } from "./logic.js";
 import { flowRows, publishedFlows, flowsPollDue } from "./flows.js";
 import { workflowsPollDue, WORKFLOW_RUNS_LIMIT } from "./workflows-view.js";
-import { barButtonLabel, rsideStep, rsideLayoutStep, initialLayoutState, listView, initialSwipe, wheelTabStep, topBarInset, sidebarHidden } from "./shell.js";
+import { barButtonLabel, rsideStep, rsideLayoutStep, initialLayoutState, listView, initialSwipe, wheelTabStep, wheelTarget, topBarInset, sidebarHidden } from "./shell.js";
 
 const RSIDE_BLOCK = "cao-window-panel";
 // The icons of the two buttons: drawings of this mod's own folder (24 grid, outline in the text colour, as Herdr's file.svg and
@@ -95,11 +96,12 @@ export default class CaoTabs extends View {
   }
 
   // A turn of the wheel over the bar: one tab back or forward by Herdr's rule (wheelTabStep), the neighbour focused as a click on it does.
-  // The strip scrolls the new focused tab into view by itself (render). No neighbour, nothing.
+  // A tab whose terminal has no pane is skipped (wheelTarget, #31). The strip scrolls the new focused tab into view by itself (render).
+  // No neighbour with a pane, nothing.
   wheel(e, ctx) {
     const r = wheelTabStep(this.swipe, e, Date.now());
     this.swipe = r.swipe;
-    const next = r.step === 0 || ctx.active < 0 ? undefined : ctx.tabs[ctx.active + r.step];
+    const next = wheelTarget(ctx.tabs, ctx.active, r.step, hasPane);
     if (next !== undefined) focusTerminal(next.term.address);
   }
 

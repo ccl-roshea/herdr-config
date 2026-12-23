@@ -1038,9 +1038,10 @@ function world(opts = {}) {
   // U6: a Sessions click selects (with the at stamp in tree); in tree it reveals the CAO session's line (opts.noReveal:
   // no scroll): its keys and the headings above unfolded (revealKeys), and tree-side.scroll puts it at the top of the
   // view (the agents block's px less its 31 px header and border), as far as the content allows.
-  // Q113 X: every Sessions row here is a no-pane CAO session: in cao the click is upstream's pane.focus and its toast;
-  // in tree it opens a peek (opts.peekFixOff: the toast instead, at once or opts.lateToast 1 s later; opts.noPeek:
-  // neither). The Sessions list: the fixture CAO sessions, then the live CAO stand-ins' sessions in start order.
+  // Q113 X: every Sessions row here is a no-pane CAO session: in tree the click opens a peek (opts.peekFixOff: the
+  // toast instead, at once or opts.lateToast 1 s later; opts.noPeek: neither). #31: in cao too (opts.caoFixOff:
+  // upstream's pane.focus and its toast, at once or opts.lateToast 1 s later; opts.caoNoPeek: neither).
+  // The Sessions list: the fixture CAO sessions, then the live CAO stand-ins' sessions in start order.
   const sessions = () => [...new Set([...NAMES, ...live(caoRun).map((t) => t.labels["cao.session"])])];
   const H = (l) => (l.kind === "agent" || l.kind === "merged-agent" ? 26 : 22);
   const reveal = (name) => {
@@ -1058,8 +1059,9 @@ function world(opts = {}) {
   const toastOn = (tag) => opts.toastOn === tag && toast();
   const selectRow = (name) => {
     ui.selection = { kind: "session", name, ...(ui.layout === "tree" || opts.caoStamps ? { at: clock } : {}) };
-    if (ui.layout !== "tree" || opts.peekFixOff) toast(opts.lateToast ? 1_000 : 0);
-    else if (!opts.noPeek) ui.peek = true;
+    const cao = ui.layout !== "tree";
+    if (cao ? opts.caoFixOff : opts.peekFixOff) toast(opts.lateToast ? 1_000 : 0);
+    else if (!(cao ? opts.caoNoPeek : opts.noPeek)) ui.peek = true;
     toastOn(`sessions-${name}`);
     if (ui.layout === "tree" && !opts.noReveal) reveal(name);
   };
@@ -1373,8 +1375,8 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   assert.equal(w.ui.rside.open, false);
   assert.deepEqual(w.ui.folds, {}, "keys, cao-t7 and T8's repository all left open");
   // Q113 X: each T7 Sessions click peeks the no-pane cao-t7 and T7 closes it (T6 closes its own once); T8 closes the
-  // peek of its Sessions click and of its click on cao-t8 <dot> supervisor
-  assert.equal(w.calls.filter((c) => c[2] === "overlay.close").length, 5);
+  // peek of its Sessions click and of its click on cao-t8 <dot> supervisor; #31: C10 closes the peek of its click
+  assert.equal(w.calls.filter((c) => c[2] === "overlay.close").length, 6);
   assert.equal(w.ui.peek, false);
   assert.deepEqual(w.ui.selection, { kind: "session", name: "cao-alpha" });
   for (const f of ["T7-reveal.png", "T7-panel.png", "T7.png", "T8-merged.png", "T8-split.png", "T8-marked.png", "T8.png", "C10.png"])
@@ -2057,9 +2059,12 @@ test("T7: buttons that do nothing fail T7; a stand-in that cannot start fails it
 });
 
 // Q113 X: the negative control's path (no peek, pane.focus's toast) fails T7 on the toast check, not only on the
-// missing peek; a toast up to 2 s late is still caught; C10 keeps upstream's toast in cao and reads none.
-test("T7: a Sessions click that toasts fails T7 on the toast check (late too); C10 still passes", async () => {
-  for (const opts of [{ peekFixOff: true }, { peekFixOff: true, lateToast: true }]) {
+// missing peek; a toast up to 2 s late is still caught. #31: the same toast in cao (caoFixOff) now fails C10 too.
+test("T7: a Sessions click that toasts fails T7 on the toast check (late too); in cao it fails C10", async () => {
+  for (const opts of [
+    { peekFixOff: true, caoFixOff: true },
+    { peekFixOff: true, caoFixOff: true, lateToast: true },
+  ]) {
     const w = world(opts);
     const r = byId(await runCases(w.run, w.options));
     assert.deepEqual(
@@ -2069,7 +2074,11 @@ test("T7: a Sessions click that toasts fails T7 on the toast check (late too); C
     );
     assert.ok(fs.existsSync(path.join(w.options.shotDir, "T7-reveal.png")), "the shot shows the toast");
     t7Cleanup(w);
-    assert.equal(r.C10.status, "ok");
+    assert.deepEqual(
+      r.C10.problems.slice(0, 1),
+      ['after the Sessions click on cao-alpha: 1 new toast shown (overlays ["toast"])'],
+      JSON.stringify(opts),
+    );
   }
 });
 
@@ -2280,6 +2289,37 @@ test("C10: a click stamp in cao, or a row that selects nothing, fails C10", asyn
   const w2 = world({ clickNothing: true });
   const r2 = byId(await runCases(w2.run, w2.options));
   assert.match(r2.C10.problems.join("; "), /caowin\.selection is null, wanted cao-alpha/);
+});
+
+// #31 (FR4): in cao a Sessions click on the no-pane cao-alpha peeks; C10 passes only with no toast or error for 2 s, the
+// peek shown, then closed (settled) before C3, and the selection; the later cases still pass.
+test("C10 (#31): the fixed click peeks, C10 closes the peek before C3, and C3, T11, C4 pass", async () => {
+  const w = world();
+  const box = {};
+  const down = w.fake.down;
+  w.fake.down = async () => ((box.peekAtC3 = w.ui.peek), down());
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual([r.C10.status, r.C10.problems], ["ok", []]);
+  assert.equal(box.peekAtC3, false, "no peek open when C3 starts");
+  for (const id of ["C3", "T11", "C4"]) assert.equal(r[id].status, "ok", `${id}: ${r[id].problems.join("; ")}`);
+  assert.deepEqual(w.ui.selection, { kind: "session", name: "cao-alpha" });
+});
+
+test("C10 (#31): upstream's toast in cao (at once or 1 s late) fails C10; no peek fails it too", async () => {
+  for (const opts of [{ caoFixOff: true }, { caoFixOff: true, lateToast: true }]) {
+    const w = world(opts);
+    const r = byId(await runCases(w.run, w.options));
+    assert.deepEqual(
+      r.C10.problems,
+      ['after the Sessions click on cao-alpha: 1 new toast shown (overlays ["toast"])'],
+      JSON.stringify(opts),
+    );
+    assert.equal(r.T7.status, "ok", "tree keeps its peek");
+  }
+  const w = world({ caoNoPeek: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.C10.problems, ["no peek after the Sessions click on cao-alpha"]);
+  assert.equal(r.C4.status, "ok");
 });
 
 // ---------- U12 (T11, T10's no-dim check): CAO failure states in the real window ----------

@@ -144,25 +144,16 @@ test("samples: one passing; a late guard, a direct run in tick, a third timer, a
   assert.deepEqual(guardProblems(sample({ init: "this.x = Date.now();" }), SAMPLE_FROZEN), ["init: 5 calls besides new methods, want 4"]);
 });
 
-// Q113 X: openRow (upstream, frozen 2: focusTerminal and this.selectSession) reaches the peek only through the new
-// guarded method peekRow; a direct terminal.peek in openRow, or peekRow with its guard second, fails.
-const PEEK_FROZEN = { ...SAMPLE_FROZEN, openRow: 2 };
-const OPEN_ROW = "openRow(s) { const t = s.terms[0]; if (t && !this.peekRow(t)) focusTerminal(t.address); this.selectSession(s.name); }";
-const PEEK_ROW =
-  'peekRow(t) { if (!this.treeSessions) return false; const a = sessionClickAction(t.address, agents(), panes()); if (a.kind !== "peek") return false; run("terminal.peek", a.args); return true; }';
+// #31: openRow is upstream's again (frozen 2: focusTerminal and this.selectSession); focusTerminal (lib/ui.js) peeks a
+// terminal with no pane, so the mod has no peek of its own. A direct terminal.peek in openRow fails.
+const OPEN_FROZEN = { ...SAMPLE_FROZEN, openRow: 2 };
+const OPEN_ROW = "openRow(s) { const t = s.talkable[0] ?? s.terms[0]; if (t) focusTerminal(t.address); this.selectSession(s.name); }";
 
-test("samples (Q113 X): openRow calling a guarded peekRow passes; a direct peek in openRow, a late peekRow guard fail", () => {
-  assert.deepEqual(guardProblems(sample({ extra: `${OPEN_ROW}\n${PEEK_ROW}` }), PEEK_FROZEN), []);
+test("samples (#31): upstream's openRow passes; a direct peek in openRow fails", () => {
+  assert.deepEqual(guardProblems(sample({ extra: OPEN_ROW }), OPEN_FROZEN), []);
   const direct =
     'openRow(s) { const t = s.terms[0]; if (t) run("terminal.peek", { terminal: t.address }); else focusTerminal(t.address); this.selectSession(s.name); }';
-  assert.deepEqual(guardProblems(sample({ extra: direct }), PEEK_FROZEN), ["openRow: 3 calls besides new methods, want 2"]);
-  const late = PEEK_ROW.replace("if (!this.treeSessions) return false; const a", "const a").replace(
-    'if (a.kind !== "peek")',
-    'if (!this.treeSessions) return false; if (a.kind !== "peek")',
-  );
-  assert.deepEqual(guardProblems(sample({ extra: `${OPEN_ROW}\n${late}` }), PEEK_FROZEN), [
-    "peekRow: new method does not open with if (!this.treeSessions) return",
-  ]);
+  assert.deepEqual(guardProblems(sample({ extra: direct }), OPEN_FROZEN), ["openRow: 3 calls besides new methods, want 2"]);
 });
 
 test("samples: a guard with an else, a removed upstream method, a new top-level call fail", () => {

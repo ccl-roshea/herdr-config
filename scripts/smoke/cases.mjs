@@ -1088,10 +1088,11 @@ async function toastFreeStatus(ctx, who) {
   return s.status;
 }
 // T7's error check (P7): a toast beyond T7's start baseline, or any status error (statusProblems), named by where.
-const t7ErrorCheck = (ctx, baseline, where) =>
+// layout: the layout status must show (C10 passes cao).
+const t7ErrorCheck = (ctx, baseline, where, layout = "tree") =>
   watch(() => {
     const s = readStatus(ctx.run, ctx.runIsoFn);
-    const problems = s.problem ? [s.problem] : [...toastProblems(s.status.overlays, baseline), ...statusProblems(s.status, "tree")];
+    const problems = s.problem ? [s.problem] : [...toastProblems(s.status.overlays, baseline), ...statusProblems(s.status, layout)];
     return problems.map((p) => `${where}: ${p}`);
   }, ctx.sleep);
 // overlay.close (as T6), then the settle wait (Q114 B): status polled SETTLE_POLL_MS apart until peekSettle says
@@ -1114,9 +1115,17 @@ async function closePeek(ctx, focus, shotName = "T7-peek-settle") {
 }
 // Q113 X: after a Sessions click on the no-pane cao-t7: no toast or error, a peek opened (P7 d), then closed (P7 e),
 // since an open peek is modal and the next click would only close it (P7 f).
-// where: the click, for the problems; shotName: the settle timeout's screenshot (T8 names its own).
-async function t7AfterSessionsClick(ctx, baseline, focus, where = `after the Sessions click on ${T7.session}`, shotName = undefined) {
-  const errors = await t7ErrorCheck(ctx, baseline, where);
+// where: the click, for the problems; shotName: the settle timeout's screenshot (T8 names its own); layout: as
+// t7ErrorCheck (C10: cao).
+async function t7AfterSessionsClick(
+  ctx,
+  baseline,
+  focus,
+  where = `after the Sessions click on ${T7.session}`,
+  shotName = undefined,
+  layout = "tree",
+) {
+  const errors = await t7ErrorCheck(ctx, baseline, where, layout);
   if (errors.length) return errors;
   const peek = await poll(() => (overlays(ctx).includes(PEEK) ? [] : [`no peek ${where}`]), ctx.sleep);
   return peek.length ? peek : closePeek(ctx, focus, shotName);
@@ -1749,12 +1758,25 @@ async function t11(ctx) {
 }
 
 // C10 (U6, NFR4.3): in cao, a click on the first fixture CAO session's row, found by name, writes {kind, name} only.
+// #31 (FR4): that CAO session's terminal has no pane, so the click peeks it: C10 starts once no toast shows
+// (toastFreeStatus), then after the click no toast or error for 2 s, the peek shown and closed with T7's settle wait
+// (t7AfterSessionsClick, layout cao; timeout shot C10-peek-settle). A peek still open after a failure is closed too,
+// so C3 never starts under one. The selection is checked on every outcome.
 async function c10(ctx) {
+  const start = await toastFreeStatus(ctx, "C10");
+  const focus = focusOf(start);
   const geometry = { top: AT.caoSessionsTop, pitch: AT.sessionPitch, x: AT.sessionX, maxY: AT.caoSessionsBottom };
   const row = sessionRowPoint(sessionsOrder(ctx, T8.session), ctx.names[0], geometry);
   if (row.kind === "error") return [row.reason];
   await click(ctx, row.point);
-  return [...(await poll(() => selectionProblems(readShared(ctx.run.root), ctx.names[0]), ctx.sleep)), ...statusCheck("cao")(ctx)];
+  const where = `after the Sessions click on ${ctx.names[0]}`;
+  const problems = await t7AfterSessionsClick(ctx, start.overlays ?? [], focus, where, "C10-peek-settle", "cao");
+  if (overlays(ctx).includes(PEEK)) problems.push(...(await closePeek(ctx, focus, "C10-peek-settle")).map((p) => `closing the peek: ${p}`));
+  return [
+    ...problems,
+    ...(await poll(() => selectionProblems(readShared(ctx.run.root), ctx.names[0]), ctx.sleep)),
+    ...statusCheck("cao")(ctx),
+  ];
 }
 
 const poller = (check) => (ctx) => poll(() => check(ctx), ctx.sleep);
@@ -1781,7 +1803,7 @@ export const CASES = [
   { id: "T8", title: "tree compresses one-child chains", run: t8 },
   { id: "T9", title: "tree shows time in state", run: t9 },
   { id: "T10", title: "tree groups by machine", run: t10 },
-  { id: "C10", title: "cao Sessions click writes no click stamp", run: c10 },
+  { id: "C10", title: "cao Sessions click peeks a no-pane CAO session, no toast, no click stamp", run: c10 },
   {
     id: "C3",
     title: "server down shown",
