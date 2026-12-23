@@ -1,6 +1,8 @@
-// Layout check: layouts/cao.json names only CAO mods that exist, on machine cao-local, keeps Herdr's own brand
-// row, and never the unported brand or toast mods; layouts/tree.json is Herdr 0.1.21's `main` (the fixture) plus the
-// CAO blocks and tree-side (checkTreeLayout); no other shipped layout runs a CAO mod. Reads files, never writes one.
+// Layout check: layouts/cao.json and layouts/tree.json are each Herdr 0.1.21's `main` (the fixture) plus named edits,
+// undone by one undoEdits and then compared deep-equal: cao's CAO blocks (checkCaoLayout), tree's CAO blocks and
+// tree-side (checkTreeLayout). CAO blocks name only CAO mods that exist, on machine cao-local, never the unported brand
+// or toast mods; no other shipped layout runs a CAO mod. Why: the layouts follow the Herdr the hosts run (#23). Reads
+// files, never writes one.
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -48,37 +50,38 @@ function caoBlockProblems(all, modExists) {
 
 const hiddenPanel = (all) => all.some((b) => b.id === PANEL && b.content.mod === PANEL && b.hidden === true);
 
-export function checkCaoLayout(layout, modExists) {
-  const all = blocks(layout);
-  const problems = [];
-  if (!all.some((b) => b.id === "brand" && !CAO_MOD.test(b.content.mod))) problems.push(`no block "brand" of Herdr's own`);
-  problems.push(...caoBlockProblems(all, modExists));
-  if (all.some((b) => b.content.mod === "cao-window-tabs") && !hiddenPanel(all))
-    problems.push(`no hidden block "${PANEL}" running ${PANEL}, which the cao-window-tabs buttons open`);
-  // U6 (CT4): `cao` stays as upstream, so no block there sets treeSessions, whatever its value.
-  for (const { id, content } of all)
-    if (Object.hasOwn(content.props ?? {}, TREE_SESSIONS)) problems.push(`${id}: ${TREE_SESSIONS} is set; only layouts/tree.json sets it`);
-  return problems;
-}
+// ---------- the 0.1.21 fixture, shared by layouts/cao.json and layouts/tree.json ----------
 
-// ---------- layouts/tree.json (functional-spec.md, layout-check rules 1-6) ----------
-
-export const TREE_FIXTURE = "test/fixtures/main-0.1.21.json";
-const TREE_MOD = "tree-side";
-// The blocks tree.json adds to the fixture; `status` takes work-bottom's place and `agents` keeps its place.
-const TREE_ADDED = new Set(["cao-sessions", PANEL]);
+export const FIXTURE = "test/fixtures/main-0.1.21.json";
 const nodeById = (node, id) => (node?.id === id ? node : (node?.children ?? []).map((c) => nodeById(c, id)).find(Boolean));
 
-// Rule 1: tree.json with its changes undone: the added blocks out, work-bottom back for status, the fixture's agents
-// content and size back. Returns a new tree; the input is left alone.
-function undoTree(node, fixture) {
-  if (node?.id === "status") return nodeById(fixture, "work-bottom");
-  if (node?.id === "agents") {
-    const was = nodeById(fixture, "agents");
-    return { ...node, size: was?.size, content: was?.content };
+// The named edits a layout makes to the fixture. added: block ids the fixture does not have. replaced: a layout block
+// id -> [fixture block id, ...keys]: with no keys the fixture block comes back whole; with keys only those come back,
+// so the block's other keys (place, size, min, window_drag) must already be the fixture block's.
+const TREE_EDITS = { added: ["cao-sessions", PANEL], replaced: { status: ["work-bottom"], agents: ["agents", "size", "content"] } };
+// #23 (FR1.1-FR1.4, Q169 A, Q170 A): Sessions and Agents in spaces' and agents' places, the CAO tabs in tabs' place,
+// the panel block after panel, status for work-bottom.
+const CAO_EDITS = {
+  added: [PANEL],
+  replaced: {
+    "cao-sessions": ["spaces", "id", "content"],
+    "cao-agents": ["agents", "id", "content"],
+    "cao-window-tabs": ["tabs", "id", "content"],
+    status: ["work-bottom"],
+  },
+};
+const CAO_NAMED = [...Object.keys(CAO_EDITS.replaced), ...CAO_EDITS.added];
+
+// The layout with its edits undone. Returns a new tree; the input is left alone.
+function undoEdits(node, fixture, edits) {
+  const swap = edits.replaced[node?.id];
+  if (swap) {
+    const [from, ...keys] = swap;
+    const was = nodeById(fixture, from);
+    return keys.length ? { ...node, ...Object.fromEntries(keys.map((k) => [k, was?.[k]])) } : was;
   }
   if (!Array.isArray(node?.children)) return node;
-  return { ...node, children: node.children.filter((c) => !TREE_ADDED.has(c?.id)).map((c) => undoTree(c, fixture)) };
+  return { ...node, children: node.children.filter((c) => !edits.added.includes(c?.id)).map((c) => undoEdits(c, fixture, edits)) };
 }
 
 // Where a and b first differ, as a path whose array steps name the node id, or null when they are equal.
@@ -94,11 +97,41 @@ function firstDiff(a, b, where) {
   return where;
 }
 
-// tree: layouts/tree.json; fixture: Herdr 0.1.21's `main` (TREE_FIXTURE). Problem lines; an empty list is a pass.
+// ---------- layouts/cao.json ----------
+
+// layout: layouts/cao.json; fixture: Herdr 0.1.21's `main` (FIXTURE). Problem lines; an empty list is a pass.
+export function checkCaoLayout(layout, fixture, modExists) {
+  const problems = [];
+  const at = firstDiff(undoEdits(layout, fixture, CAO_EDITS), fixture, "layout");
+  if (at) problems.push(`differs from ${FIXTURE} at ${at} (outside the ${CAO_NAMED.join(", ")} blocks)`);
+  // the edits must be made: the fixture alone, undone, equals itself
+  for (const id of CAO_NAMED)
+    if (!CAO_MOD.test(nodeById(layout, id)?.content?.mod ?? "")) problems.push(`no block "${id}" running a cao-window-* mod`);
+  return [...problems, ...checkCaoBlocks(layout, modExists)];
+}
+
+// The CAO-block rules of layouts/cao.json, wherever its blocks sit.
+export function checkCaoBlocks(layout, modExists) {
+  const all = blocks(layout);
+  const problems = caoBlockProblems(all, modExists);
+  if (all.some((b) => b.content.mod === "cao-window-tabs") && !hiddenPanel(all))
+    problems.push(`no hidden block "${PANEL}" running ${PANEL}, which the cao-window-tabs buttons open`);
+  // U6 (CT4): `cao` stays as upstream, so no block there sets treeSessions, whatever its value.
+  for (const { id, content } of all)
+    if (Object.hasOwn(content.props ?? {}, TREE_SESSIONS)) problems.push(`${id}: ${TREE_SESSIONS} is set; only layouts/tree.json sets it`);
+  return problems;
+}
+
+// ---------- layouts/tree.json (functional-spec.md, layout-check rules 1-6) ----------
+
+const TREE_MOD = "tree-side";
+
+// tree: layouts/tree.json; fixture: Herdr 0.1.21's `main` (FIXTURE). Problem lines; an empty list is a pass. Rule 1:
+// tree.json with TREE_EDITS undone equals the fixture.
 export function checkTreeLayout(tree, fixture, modExists) {
   const problems = [];
-  const at = firstDiff(undoTree(tree, fixture), fixture, "layout");
-  if (at) problems.push(`differs from ${TREE_FIXTURE} at ${at} (outside the agents, cao-sessions, status and ${PANEL} blocks)`);
+  const at = firstDiff(undoEdits(tree, fixture, TREE_EDITS), fixture, "layout");
+  if (at) problems.push(`differs from ${FIXTURE} at ${at} (outside the agents, cao-sessions, status and ${PANEL} blocks)`);
   const agents = nodeById(tree, "agents");
   if (agents?.content?.mod !== TREE_MOD) problems.push(`agents: runs ${agents?.content?.mod}, want ${TREE_MOD}`);
   else if (!modExists(TREE_MOD)) problems.push(`agents: mod ${TREE_MOD} has no folder in mods/ or dist/mods/`);
@@ -137,9 +170,8 @@ export function checkLayouts(root, ported) {
   for (const rel of ["layouts/cao.json", ...names.filter((n) => n !== "layouts/cao.json" && !ported.includes(n)).sort()]) {
     try {
       const layout = read(rel);
-      if (rel === "layouts/cao.json") problems.push(...checkCaoLayout(layout, modExists).map((p) => `${rel}: ${p}`));
-      else if (rel === "layouts/tree.json")
-        problems.push(...checkTreeLayout(layout, read(TREE_FIXTURE), modExists).map((p) => `${rel}: ${p}`));
+      if (rel === "layouts/cao.json") problems.push(...checkCaoLayout(layout, read(FIXTURE), modExists).map((p) => `${rel}: ${p}`));
+      else if (rel === "layouts/tree.json") problems.push(...checkTreeLayout(layout, read(FIXTURE), modExists).map((p) => `${rel}: ${p}`));
       else problems.push(...checkOtherLayout(layout, rel));
     } catch (e) {
       problems.push(e.message);

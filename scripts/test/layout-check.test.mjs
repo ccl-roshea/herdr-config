@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkCaoLayout, checkLayouts, checkOtherLayout, checkTreeLayout } from "../lib/layout-check.mjs";
+import { checkCaoBlocks, checkCaoLayout, checkLayouts, checkOtherLayout, checkTreeLayout } from "../lib/layout-check.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "layout-check-test-"));
@@ -17,36 +17,36 @@ const side = (machine = "cao-local") => block("cao-sessions", "cao-window-side",
 const all = () => true;
 
 test("a layout with Herdr's brand and a cao-window-side block on cao-local passes", () => {
-  assert.deepEqual(checkCaoLayout(layout(brand, side()), all), []);
+  assert.deepEqual(checkCaoBlocks(layout(brand, side()), all), []);
 });
 
 test("a cao-window-* mod with no folder fails, naming it", () => {
-  const problems = checkCaoLayout(layout(brand, side()), () => false);
+  const problems = checkCaoBlocks(layout(brand, side()), () => false);
   assert.equal(problems.length, 1);
   assert.match(problems[0], /cao-sessions.*cao-window-side.*no folder/);
 });
 
 test("a cao-window-* block whose machine is not cao-local fails", () => {
-  assert.match(checkCaoLayout(layout(brand, side("cao")), all)[0], /cao-sessions: machine is "cao", want "cao-local"/);
-  assert.equal(checkCaoLayout(layout(brand, block("x", "cao-window-side")), all).length, 1, "no props at all");
+  assert.match(checkCaoBlocks(layout(brand, side("cao")), all)[0], /cao-sessions: machine is "cao", want "cao-local"/);
+  assert.equal(checkCaoBlocks(layout(brand, block("x", "cao-window-side")), all).length, 1, "no props at all");
 });
 
-test("no brand block of Herdr's own fails", () => {
-  assert.match(checkCaoLayout(layout(side()), all)[0], /brand/);
-  const caoBrand = block("brand", "cao-window-brand", { machine: "cao-local" });
-  const problems = checkCaoLayout(layout(caoBrand, side()), all);
-  assert.ok(problems.some((p) => /no block "brand" of Herdr's own/.test(p)));
-  assert.ok(problems.some((p) => /cao-window-brand is not shipped/.test(p)));
+// #23 (FR2.1): no "brand" rule any more (the fixture check covers Herdr's own blocks); the unshipped brand mod still fails.
+test("a block naming cao-window-brand fails; a layout with no brand block passes the CAO-block rules", () => {
+  assert.deepEqual(checkCaoBlocks(layout(side()), all), []);
+  assert.deepEqual(checkCaoBlocks(layout(block("brand", "cao-window-brand", { machine: "cao-local" }), side()), all), [
+    "brand: cao-window-brand is not shipped",
+  ]);
 });
 
 test("a block naming cao-window-toast fails", () => {
-  const problems = checkCaoLayout(layout(brand, side(), block("t", "cao-window-toast", { machine: "cao-local" })), all);
+  const problems = checkCaoBlocks(layout(brand, side(), block("t", "cao-window-toast", { machine: "cao-local" })), all);
   assert.deepEqual(problems, ["t: cao-window-toast is not shipped"]);
 });
 
 test("Herdr's built-in mods are not checked for folders", () => {
   const seen = [];
-  checkCaoLayout(layout(brand, block("files", "files"), block("ch", "changes"), side()), (m) => (seen.push(m), true));
+  checkCaoBlocks(layout(brand, block("files", "files"), block("ch", "changes"), side()), (m) => (seen.push(m), true));
   assert.deepEqual(seen, ["cao-window-side"]);
 });
 
@@ -61,10 +61,18 @@ test("another shipped layout that names a cao-window-* mod fails; one without pa
 test("checkLayouts reads layouts/: cao.json against the mods, the other layouts for CAO mods, ported references skipped", () => {
   const root = path.join(tmp, "repo");
   fs.mkdirSync(path.join(root, "layouts"), { recursive: true });
-  fs.mkdirSync(path.join(root, "mods/cao-window-side"), { recursive: true });
-  fs.writeFileSync(path.join(root, "layouts/cao.json"), JSON.stringify(layout(brand, side())));
+  for (const m of ["cao-window-side", "cao-window-tabs", "cao-window-status", "cao-window-panel"])
+    fs.mkdirSync(path.join(root, "mods", m), { recursive: true });
+  // #23: cao.json is checked against the 0.1.21 fixture too
+  fs.cpSync(path.join(repo, FIXTURE), path.join(root, FIXTURE));
+  fs.cpSync(path.join(repo, "layouts/cao.json"), path.join(root, "layouts/cao.json"));
   fs.writeFileSync(path.join(root, "layouts/cao-window.json"), JSON.stringify(layout(side("cao"))));
   assert.deepEqual(checkLayouts(root, ["layouts/cao-window.json"]), []);
+  fs.rmSync(path.join(root, "mods/cao-window-tabs"), { recursive: true });
+  assert.deepEqual(checkLayouts(root, ["layouts/cao-window.json"]), [
+    "layouts/cao.json: cao-window-tabs: mod cao-window-tabs has no folder in mods/ or dist/mods/",
+  ]);
+  fs.mkdirSync(path.join(root, "mods/cao-window-tabs"));
   fs.writeFileSync(path.join(root, "layouts/focus.json"), JSON.stringify(layout(side())));
   assert.equal(checkLayouts(root, ["layouts/cao-window.json"]).length, 1);
   fs.writeFileSync(path.join(root, "layouts/focus.json"), "{");
@@ -92,27 +100,27 @@ const panelBlock = (over = {}, props = C5_PROPS) => ({ ...block("cao-window-pane
 const c5Side = (props = {}) => block("cao-sessions", "cao-window-side", { ...C5_PROPS, section: "sessions", ...props });
 
 test("a layout with the tabs mod and no cao-window-panel block fails, naming the missing id", () => {
-  assert.deepEqual(checkCaoLayout(layout(brand, c5Side(), tabsBlock()), all), [
+  assert.deepEqual(checkCaoBlocks(layout(brand, c5Side(), tabsBlock()), all), [
     'no hidden block "cao-window-panel" running cao-window-panel, which the cao-window-tabs buttons open',
   ]);
 });
 
 test("a panel block under another id fails", () => {
-  const problems = checkCaoLayout(layout(brand, tabsBlock(), panelBlock({ id: "rside" })), all);
+  const problems = checkCaoBlocks(layout(brand, tabsBlock(), panelBlock({ id: "rside" })), all);
   assert.ok(problems.some((p) => /no hidden block "cao-window-panel"/.test(p)));
 });
 
 test("a cao-window-panel block that is not hidden fails", () => {
-  assert.equal(checkCaoLayout(layout(brand, tabsBlock(), panelBlock({ hidden: false })), all).length, 1);
+  assert.equal(checkCaoBlocks(layout(brand, tabsBlock(), panelBlock({ hidden: false })), all).length, 1);
   const { hidden, ...shown } = panelBlock();
   assert.equal(hidden, true);
-  assert.match(checkCaoLayout(layout(brand, tabsBlock(), shown), all)[0], /no hidden block "cao-window-panel"/);
+  assert.match(checkCaoBlocks(layout(brand, tabsBlock(), shown), all)[0], /no hidden block "cao-window-panel"/);
 });
 
 test("a hidden cao-window-panel block running cao-window-panel satisfies the tabs mod", () => {
-  assert.deepEqual(checkCaoLayout(layout(brand, c5Side(), tabsBlock(), panelBlock()), all), []);
+  assert.deepEqual(checkCaoBlocks(layout(brand, c5Side(), tabsBlock(), panelBlock()), all), []);
   assert.equal(
-    checkCaoLayout(layout(brand, tabsBlock(), panelBlock({ content: { mod: "files" } })), all).length,
+    checkCaoBlocks(layout(brand, tabsBlock(), panelBlock({ content: { mod: "files" } })), all).length,
     1,
     "the id alone is not enough: it must run cao-window-panel",
   );
@@ -120,27 +128,27 @@ test("a hidden cao-window-panel block running cao-window-panel satisfies the tab
 
 // W2a.2: every cao-window-* block carries one set of props, apart from section and host.
 test("a cao-window-* block whose machine differs from the others fails, naming the prop", () => {
-  const problems = checkCaoLayout(layout(brand, c5Side(), tabsBlock({ ...C5_PROPS, machine: "cao" })), all);
+  const problems = checkCaoBlocks(layout(brand, c5Side(), tabsBlock({ ...C5_PROPS, machine: "cao" })), all);
   assert.ok(problems.includes("cao-window-tabs: prop machine differs from cao-sessions"), problems.join("\n"));
 });
 
 test("a cao-window-* block whose quietMinutes differs fails, naming the prop", () => {
-  assert.deepEqual(checkCaoLayout(layout(brand, c5Side(), tabsBlock(), panelBlock({}, { ...C5_PROPS, quietMinutes: 5 })), all), [
+  assert.deepEqual(checkCaoBlocks(layout(brand, c5Side(), tabsBlock(), panelBlock({}, { ...C5_PROPS, quietMinutes: 5 })), all), [
     "cao-window-panel: prop quietMinutes differs from cao-sessions",
   ]);
-  assert.deepEqual(checkCaoLayout(layout(brand, c5Side({ talkableProfiles: ["x"] }), panelBlock()), all), [
+  assert.deepEqual(checkCaoBlocks(layout(brand, c5Side({ talkableProfiles: ["x"] }), panelBlock()), all), [
     "cao-window-panel: prop talkableProfiles differs from cao-sessions",
   ]);
   const { caoPort, ...noPort } = C5_PROPS;
   assert.equal(caoPort, 9889);
-  assert.deepEqual(checkCaoLayout(layout(brand, c5Side(), panelBlock({}, noPort)), all), [
+  assert.deepEqual(checkCaoBlocks(layout(brand, c5Side(), panelBlock({}, noPort)), all), [
     "cao-window-panel: prop caoPort differs from cao-sessions",
   ]);
 });
 
 test("cao-window-* blocks equal apart from section and host pass", () => {
   const dialogHost = panelBlock({ id: "cao-dialog", hidden: false }, { ...C5_PROPS, host: "dialog" });
-  assert.deepEqual(checkCaoLayout(layout(brand, c5Side(), c5Side({ section: "agents" }), tabsBlock(), panelBlock(), dialogHost), all), []);
+  assert.deepEqual(checkCaoBlocks(layout(brand, c5Side(), c5Side({ section: "agents" }), tabsBlock(), panelBlock(), dialogHost), all), []);
 });
 
 test("the real layouts/cao.json runs the CAO status mod in block status, at Herdr's size, with the C5 props", () => {
@@ -152,13 +160,14 @@ test("the real layouts/cao.json runs the CAO status mod in block status, at Herd
   assert.deepEqual(status.content, { mod: "cao-window-status", props: C5_PROPS });
 });
 
-test("the real layouts/cao.json runs the CAO tabs mod in block cao-window-tabs, at upstream's size, with the C5 props, in place of Herdr's tabs", () => {
+// #23 (FR1.2, Q170 A): the fixture's tabs block keys: 46 px, window_drag, no min.
+test("the real layouts/cao.json runs the CAO tabs mod in block cao-window-tabs, at the 0.1.21 tabs block's size, with the C5 props, in place of Herdr's tabs", () => {
   const cao = JSON.parse(fs.readFileSync(path.join(repo, "layouts/cao.json"), "utf8"));
   const blocks = (node) => [node, ...(node.children ?? []).flatMap(blocks)];
   const tabs = blocks(cao).find((n) => n.id === "cao-window-tabs");
   assert.ok(tabs, 'a block with id "cao-window-tabs"');
-  assert.deepEqual(tabs.size, { px: 34 });
-  assert.equal(tabs.min, 34);
+  assert.deepEqual(tabs.size, { px: 46 });
+  assert.equal(Object.hasOwn(tabs, "min"), false, "no min, as the fixture's tabs block");
   assert.equal(tabs.window_drag, true);
   assert.deepEqual(tabs.content, { mod: "cao-window-tabs", props: C5_PROPS });
   assert.equal(
@@ -295,10 +304,10 @@ test("tree.json: tree-side's hiddenRootProfiles and talkableProfiles equal every
 test("checkLayouts checks layouts/tree.json with the tree rules, not the only-cao.json rule", () => {
   const root = path.join(tmp, "tree-repo");
   fs.mkdirSync(path.join(root, "layouts"), { recursive: true });
-  for (const m of ["cao-window-side", "cao-window-status", "cao-window-panel", "tree-side"])
+  for (const m of ["cao-window-side", "cao-window-status", "cao-window-panel", "cao-window-tabs", "tree-side"])
     fs.mkdirSync(path.join(root, "dist/mods", m), { recursive: true });
   fs.cpSync(path.join(repo, FIXTURE), path.join(root, FIXTURE));
-  fs.writeFileSync(path.join(root, "layouts/cao.json"), JSON.stringify(layout(brand, side())));
+  fs.cpSync(path.join(repo, "layouts/cao.json"), path.join(root, "layouts/cao.json"));
   fs.cpSync(path.join(repo, "layouts/tree.json"), path.join(root, "layouts/tree.json"));
   assert.deepEqual(checkLayouts(root, []), []);
   fs.writeFileSync(path.join(root, "layouts/tree.json"), JSON.stringify(treeWith((t) => (nodeOf(t, "agents").content.mod = "sheet-side"))));
@@ -307,10 +316,76 @@ test("checkLayouts checks layouts/tree.json with the tree rules, not the only-ca
   assert.match(checkLayouts(root, []).join("\n"), /test\/fixtures\/main-0\.1\.21\.json: missing/);
 });
 
+// #23 (FR1, FR2): layout `cao` is Herdr 0.1.21's `main` (the fixture) plus named CAO edits, checked as `tree` is.
+const checkCao = (cao, modExists = all) => checkCaoLayout(cao, readRepo(FIXTURE), modExists);
+// The fixture with FR1's edits, built here on its own (not from cao.json): FR1.1 Sessions and Agents in spaces' and
+// agents' places, FR1.2 the CAO tabs in tabs' place, FR1.3 the panel block after panel, FR1.4 status for work-bottom.
+// Each replaced block keeps the fixture block's place and keys; only its id and content change.
+function caoFromFixture() {
+  const cao = readRepo(FIXTURE);
+  const swap = (id, newId, content) => Object.assign(nodeOf(cao, id), { id: newId, content });
+  swap("spaces", "cao-sessions", { mod: "cao-window-side", props: { ...C5_PROPS, section: "sessions" } });
+  swap("agents", "cao-agents", { mod: "cao-window-side", props: { ...C5_PROPS, section: "agents" } });
+  swap("tabs", "cao-window-tabs", { mod: "cao-window-tabs", props: C5_PROPS });
+  const work = nodeOf(cao, "work");
+  const status = { id: "status", type: "block", size: { px: 28 }, content: { mod: "cao-window-status", props: C5_PROPS } };
+  work.children = work.children.map((c) => (c.id === "work-bottom" ? status : c));
+  const sheet = nodeOf(cao, "sheet");
+  const panel = { ...panelBlock(), size: { px: 368 }, hidden: true, min: 280, max: 900 };
+  sheet.children.splice(sheet.children.findIndex((c) => c.id === "panel") + 1, 0, panel);
+  return structuredClone(cao);
+}
+// A deep copy of caoFromFixture() with one change made by `change(copy)`.
+const caoWith = (change) => {
+  const copy = caoFromFixture();
+  change(copy);
+  return copy;
+};
+
+test("#23: the real layouts/cao.json is the 0.1.21 fixture plus the named CAO edits, and passes the cao rules", () => {
+  assert.deepEqual(readRepo("layouts/cao.json"), caoFromFixture());
+  assert.deepEqual(checkCao(readRepo("layouts/cao.json")), []);
+  assert.deepEqual(checkCao(caoFromFixture()), []);
+});
+
+test("#23: a cao with one change outside the edits fails, naming the path", () => {
+  const top = checkCao(caoWith((c) => (nodeOf(c, "sidebar-top").size = { px: 50 })));
+  assert.equal(top.length, 1, top.join("\n"));
+  assert.match(top[0], /differs from test\/fixtures\/main-0\.1\.21\.json at .*\[sidebar-top\]\.size/);
+  assert.match(checkCao(caoWith((c) => delete c.options.helpers)).join("\n"), /at layout\.options/, "a root option dropped");
+  assert.match(checkCao(caoWith((c) => delete nodeOf(c, "sidebar-lists").divider)).join("\n"), /\[sidebar-lists\]\.divider/);
+  assert.match(checkCao(caoWith((c) => (nodeOf(c, "cao-sessions").min = 34))).join("\n"), /\[spaces\]\.min/, "FR1.1: the fixture's min");
+  assert.match(checkCao(caoWith((c) => (nodeOf(c, "cao-window-tabs").min = 34))).join("\n"), /\[tabs\]\.min/, "FR1.2: no min");
+  const moved = caoWith((c) => {
+    const work = nodeOf(c, "work");
+    work.children = [...work.children.slice(1), work.children[0]];
+  });
+  assert.match(checkCao(moved).join("\n"), /differs from .* at layout\.children\[work\]/, "FR1.2: tabs' place");
+});
+
+test("#23: a cao built from the fixture with no CAO block, or a named block not running a CAO mod, still fails", () => {
+  assert.deepEqual(checkCao(readRepo(FIXTURE)), [
+    'no block "cao-sessions" running a cao-window-* mod',
+    'no block "cao-agents" running a cao-window-* mod',
+    'no block "cao-window-tabs" running a cao-window-* mod',
+    'no block "status" running a cao-window-* mod',
+    'no block "cao-window-panel" running a cao-window-* mod',
+  ]);
+  const notCao = checkCao(caoWith((c) => (nodeOf(c, "cao-agents").content = { mod: "sheet-side", props: { part: "agents" } })));
+  assert.deepEqual(notCao, ['no block "cao-agents" running a cao-window-* mod']);
+  const offLocal = checkCao(caoWith((c) => (nodeOf(c, "status").content.props.machine = "cao")));
+  assert.ok(offLocal.includes('status: machine is "cao", want "cao-local"'), offLocal.join("\n"));
+  const shown = checkCao(caoWith((c) => (nodeOf(c, "cao-window-panel").hidden = false)));
+  assert.ok(
+    shown.some((p) => /no hidden block "cao-window-panel"/.test(p)),
+    shown.join("\n"),
+  );
+});
+
 // U6 (NFR4.2, CT4): treeSessions turns on the Sessions block's buttons, polls and panel sync in `tree` only.
 test("TL6.1: the real tree.json and cao.json pass the treeSessions rule", () => {
   assert.deepEqual(checkTree(readRepo("layouts/tree.json")), []);
-  assert.deepEqual(checkCaoLayout(readRepo("layouts/cao.json"), all), []);
+  assert.deepEqual(checkCao(readRepo("layouts/cao.json")), []);
   assert.equal(nodeOf(readRepo("layouts/tree.json"), "cao-sessions").content.props.treeSessions, true);
 });
 
@@ -352,8 +427,8 @@ test("TL6.5: treeSessions true, false or null on any block but cao-sessions fail
 test("TL6.4: cao.json with treeSessions on any block fails", () => {
   const cao = readRepo("layouts/cao.json");
   nodeOf(cao, "cao-sessions").content.props.treeSessions = true;
-  assert.deepEqual(checkCaoLayout(cao, all), ["cao-sessions: treeSessions is set; only layouts/tree.json sets it"]);
-  assert.deepEqual(checkCaoLayout(layout(brand, block("s", "cao-window-side", { machine: "cao-local", treeSessions: false })), all), [
+  assert.deepEqual(checkCao(cao), ["cao-sessions: treeSessions is set; only layouts/tree.json sets it"]);
+  assert.deepEqual(checkCaoBlocks(layout(brand, block("s", "cao-window-side", { machine: "cao-local", treeSessions: false })), all), [
     "s: treeSessions is set; only layouts/tree.json sets it",
   ]);
 });
