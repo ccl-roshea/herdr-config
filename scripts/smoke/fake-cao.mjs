@@ -1,6 +1,6 @@
 // The fake cao-server (BR2.1, BR2.2): a node http server on 127.0.0.1, on a port of its own (bound before any
 // caller learns it), answering every route upstream's lib/*.js calls (contract C2) and /health from the fixtures
-// in test/smoke/fixtures/. Anything else is a 404 with a JSON error. down() closes the listener.
+// in test/smoke/fixtures/. Anything else is a 404 with a JSON error. down() closes the listener; up() listens again on the same port.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -226,5 +226,11 @@ export async function startFakeCao(fixtures = loadFixtures()) {
       server.close(() => resolve());
       server.closeAllConnections();
     });
-  return { port, url: `http://127.0.0.1:${port}`, requests, launched, down: stop, close: stop };
+  // up() (#48 revision 1): listens again on the same port after down(), with the same fixtures and request log
+  const up = () =>
+    new Promise((resolve, reject) => {
+      if (server.listening) return resolve();
+      server.once("error", reject).listen(port, "127.0.0.1", () => (server.off("error", reject), resolve()));
+    });
+  return { port, url: `http://127.0.0.1:${port}`, requests, launched, down: stop, up, close: stop };
 }
