@@ -10,6 +10,8 @@
 // #45-#47: T12 (after T11, server still down: the focus mark and the bar need no CAO call) adds m2 again for a machine heading with one child chain, moves the focus mark
 // by a click and by agent.focus, presses the bar's Schedules and Workflows, probes a peek and a hidden left sidebar
 // (notes), and shoots the window at 1000 px wide.
+// #47 R-01, R-02: T13 (after C10, server up) presses the bar's Schedules with the left sidebar hidden (the list loads by
+// itself), shows the sidebar (the panel stays), then restarts the scratch Herdr (ctx.restartWindow): the panel is hidden.
 import fs from "node:fs";
 import path from "node:path";
 import { runIso, stopScratchSession } from "./iso.mjs";
@@ -1828,22 +1830,128 @@ async function t12(ctx, notes) {
   if (state.sidebarHidden)
     step(() => must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "layout.show", "--id", "sidebar"]), "layout.show sidebar"));
   if (state.narrow) step(() => must(ctx.runIsoFn(ctx.run, "swaymsg", [T12_WIDE]), "swaymsg floating disable"));
-  // an open list is closed by its own bar button, as T7 closes its own (the window back at full width first; tree only,
-  // where the bar is)
-  const open = readShared(ctx.run.root)["caowin.rside"];
-  if (open?.open === true && AT.treeBar[open.list] && readStatus(ctx.run, ctx.runIsoFn).status?.layout === "tree") {
-    try {
-      await click(ctx, AT.treeBar[open.list]);
-      problems.push(...(await poll(() => t12PanelCheck(ctx, { open: false }), ctx.sleep)).map((p) => `in the finally: ${p}`));
-    } catch (e) {
-      problems.push(e.message);
-    }
-  }
+  // the window back at full width first
+  problems.push(...(await closeBarList(ctx)));
   killAll(ctx, state.started);
   if (state.m2) step(() => must(ctx.runIsoFn(ctx.run, "hc", secondMachineRemoveArgs()), `hc ${secondMachineRemoveArgs().join(" ")}`));
   const o = stopScratchSession(ctx.run, "m2", { runIsoFn: ctx.runIsoFn });
   if (o.kind === "refused" || o.kind === "stop-failed") problems.push(`m2 core: ${o.kind}: ${o.reason}`);
   step(() => layoutSwitch(ctx, "cao"));
+  await ctx.sleep(SETTLE_MS);
+  return [...problems, ...statusCheck("cao")(ctx)];
+}
+
+// #47 (T12, T13 finally): an open list is closed by its own bar button, as T7 closes its own (tree only, where the bar
+// is); the problems seen, prefixed "in the finally".
+async function closeBarList(ctx) {
+  const open = readShared(ctx.run.root)["caowin.rside"];
+  if (!(open?.open === true && AT.treeBar[open.list] && readStatus(ctx.run, ctx.runIsoFn).status?.layout === "tree")) return [];
+  try {
+    await click(ctx, AT.treeBar[open.list]);
+    return (await poll(() => t12PanelCheck(ctx, { open: false }), ctx.sleep)).map((p) => `in the finally: ${p}`);
+  } catch (e) {
+    return [e.message];
+  }
+}
+
+// ---------- #47 R-01, R-02 (T13): the bar with the left sidebar hidden, and after a Herdr restart ----------
+
+const FLOWS_OPEN = { open: true, list: "flows" };
+const sidebar = (ctx, verb) =>
+  must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", `layout.${verb}`, "--id", "sidebar"]), `layout.${verb} sidebar`);
+const rectOf = (r) => JSON.stringify({ x: r?.x, y: r?.y, width: r?.width, height: r?.height });
+
+// T13 (R-01): the press fetched GET /flows itself (a request after sent) and published a fresh view of the fixture flows:
+// caowin.flowsView.at no earlier than 1 s before the press at t0 (the mod and this runner read the same machine clock;
+// the 1 s is slack for when each read it), with one row per fixture flow.
+function barFetchProblems(shared, requests, { sent, t0, flows }) {
+  const fetched = requests.slice(sent).some((r) => r.method === "GET" && r.path === "/flows");
+  const out = fetched ? [] : ["no GET /flows reached the fake CAO server after the bar's Schedules press"];
+  const view = shared["caowin.flowsView"];
+  if (!(Number.isFinite(view?.at) && view.at >= t0 - 1000))
+    out.push(`caowin.flowsView.at is ${JSON.stringify(view?.at ?? null)}, wanted a number >= ${t0 - 1000} (the press at ${t0}, less 1 s)`);
+  const n = Array.isArray(view?.rows) ? view.rows.length : 0;
+  if (n !== flows) out.push(`caowin.flowsView has ${n} rows, wanted ${flows} (the fixture flows)`);
+  return out;
+}
+
+// T13 after a restart: status in tree, no welcome, the panel hidden and caowin.rside closed.
+const restartedCheck = (ctx) => () => {
+  const s = readStatus(ctx.run, ctx.runIsoFn);
+  if (s.problem) return [s.problem];
+  const welcome = JSON.stringify(s.status.overlays ?? []).includes(WELCOME) ? [`${WELCOME} still listed`] : [];
+  return [...statusProblems(s.status, "tree"), ...welcome, ...t12PanelCheck(ctx, { open: false })];
+};
+
+// T13 steps (server up, before C3): tree with the panel closed; the left sidebar hidden (T12's R-07 way); the bar's
+// Schedules loads the list by itself (R-01, shot T13-hidden); the sidebar shown again, the panel stays open for 5 s
+// (R-02 kept, shot T13-shown); the scratch Herdr restarted with the panel left open: the window where it was, the
+// panel hidden and caowin.rside closed (R-02 hidden, shot T13-restart).
+async function t13Steps(ctx, state) {
+  layoutSwitch(ctx, "tree");
+  let problems = await poll(() => [...statusCheck("tree")(ctx), ...t12PanelCheck(ctx, { open: false })], ctx.sleep);
+  if (problems.length) return problems.map((p) => `before the press: ${p}`);
+  sidebar(ctx, "hide");
+  state.sidebarHidden = true;
+  layoutSwitch(ctx, "cao");
+  await ctx.sleep(SETTLE_MS);
+  layoutSwitch(ctx, "tree");
+  await ctx.sleep(SETTLE_MS);
+  const sent = ctx.fake.requests.length;
+  const t0 = ctx.now();
+  await click(ctx, AT.treeBar.flows);
+  problems = await poll(
+    () => [
+      ...t12PanelCheck(ctx, FLOWS_OPEN),
+      ...barFetchProblems(readShared(ctx.run.root), ctx.fake.requests, { sent, t0, flows: ctx.flows }),
+    ],
+    ctx.sleep,
+  );
+  const shots = [shot(ctx, "T13-hidden")];
+  if (problems.length)
+    return [...problems, `left sidebar hidden, clicked the bar's flows at (${AT.treeBar.flows[0]}, ${AT.treeBar.flows[1]})`];
+  sidebar(ctx, "show");
+  state.sidebarHidden = false;
+  problems = await watch(() => t12PanelCheck(ctx, FLOWS_OPEN), ctx.sleep, T12_SYNC_MS);
+  shots.push(shot(ctx, "T13-shown"));
+  if (problems.length) return problems.map((p) => `left sidebar shown again: ${p}`);
+  problems = t12PanelCheck(ctx, FLOWS_OPEN);
+  if (problems.length) return problems.map((p) => `before the restart: ${p}`);
+  const before = ctx.rect;
+  await ctx.restartWindow();
+  const { rect, rectProblem } = await windowRect(ctx);
+  if (!rect) return [`after the Herdr restart: ${rectProblem}`];
+  ctx.rect = rect;
+  const moved =
+    rectOf(rect) === rectOf(before) ? [] : [`the Herdr window moved after the restart: was ${rectOf(before)}, now ${rectOf(rect)}`];
+  await dismissWelcome(ctx);
+  problems = await poll(restartedCheck(ctx), ctx.sleep);
+  shots.push(shot(ctx, "T13-restart"));
+  return [...moved, ...problems.map((p) => `after the Herdr restart: ${p}`), ...shots.map((s) => s.problem).filter(Boolean)];
+}
+
+// T13: every outcome shows the left sidebar if hidden, closes an open list with its own bar button and switches back
+// to cao; each step on its own.
+async function t13(ctx) {
+  const state = { sidebarHidden: false };
+  let problems;
+  try {
+    problems = await t13Steps(ctx, state);
+  } catch (e) {
+    problems = [e.message];
+  }
+  if (state.sidebarHidden)
+    try {
+      sidebar(ctx, "show");
+    } catch (e) {
+      problems.push(e.message);
+    }
+  problems.push(...(await closeBarList(ctx)));
+  try {
+    layoutSwitch(ctx, "cao");
+  } catch (e) {
+    problems.push(e.message);
+  }
   await ctx.sleep(SETTLE_MS);
   return [...problems, ...statusCheck("cao")(ctx)];
 }
@@ -1997,6 +2105,7 @@ export const CASES = [
   { id: "T9", title: "tree shows time in state", run: t9 },
   { id: "T10", title: "tree groups by machine", run: t10 },
   { id: "C10", title: "cao Sessions click peeks a no-pane CAO session, no toast, no click stamp", run: c10 },
+  { id: "T13", title: "tree: the bar with the left sidebar hidden, and after a Herdr restart", run: t13 },
   {
     id: "C3",
     title: "server down shown",
@@ -2042,10 +2151,26 @@ async function windowRect(ctx) {
 
 export async function runCases(
   run,
-  { runIsoFn = runIso, runGit, fake, names, profile, pointer, shotDir, log = console.log, sleep = realSleep, now = Date.now },
+  {
+    runIsoFn = runIso,
+    runGit,
+    fake,
+    names,
+    flows,
+    profile,
+    pointer,
+    shotDir,
+    log = console.log,
+    sleep = realSleep,
+    now = Date.now,
+    // T13: smokeRun's restart of the scratch app; a caller without one fails T13 loudly
+    restartWindow = async () => {
+      throw new Error("no restartWindow: T13 needs the one smokeRun passes");
+    },
+  },
 ) {
   fs.mkdirSync(shotDir, { recursive: true });
-  const ctx = { run, runIsoFn, runGit, fake, names, profile, pointer, shotDir, log, sleep, now };
+  const ctx = { run, runIsoFn, runGit, fake, names, flows, profile, pointer, shotDir, log, sleep, now, restartWindow };
   const { reads, ms, ...rect } = await windowRect(ctx);
   Object.assign(ctx, rect);
   if (reads > 1) log(`note window: ${rect.rect ? "Herdr window found" : "no Herdr window"} after ${reads} reads, ${ms} ms`);

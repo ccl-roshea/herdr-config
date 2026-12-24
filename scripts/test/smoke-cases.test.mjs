@@ -130,12 +130,13 @@ const IDS = [
   "T9",
   "T10",
   "C10",
+  "T13",
   "C3",
   "T11",
   "T12",
   "C4",
 ];
-test("the cases run C1, C2, C5 to C9 on cao with the server up, T1 to T10 (tree, server up), C10 (cao), C3 (down), T11 and T12 (tree, down; Q146 B), C4", () => {
+test("the cases run C1, C2, C5 to C9 on cao with the server up, T1 to T10 (tree, server up), C10 (cao), T13 (tree, server up), C3 (down), T11 and T12 (tree, down; Q146 B), C4", () => {
   assert.deepEqual(
     CASES.map((c) => c.id),
     IDS,
@@ -903,6 +904,8 @@ function world(opts = {}) {
     sawCheck: false,
     // #33: the welcome stays listed until this clock after the input that closed it (opts.welcomeCloseDelay)
     welcomeUntil: 0,
+    // T13: caowin.flowsView as the side mod publishes it (a bar press with the sidebar hidden reads it again)
+    flowsView: { rows: [], at: 1 },
   };
   // #33: swaymsg and status reads so far (opts.windowLate, swaymsgFails, welcomeStatusFails), and the clock at each
   // close input on the welcome (a click on its x or an Esc; opts.welcomeIgnores: the first n do nothing)
@@ -1081,7 +1084,7 @@ function world(opts = {}) {
         "caowin.selection": ui.selection,
         "caowin.rside": ui.rside,
         // opts.noViews: no list views, as while the server is down (T12 after C3)
-        "caowin.flowsView": opts.noViews ? null : { rows: [], at: 1 },
+        "caowin.flowsView": opts.noViews ? null : ui.flowsView,
         "caowin.workflowsView": opts.noViews ? null : { rows: [], at: 1 },
         ...(ui.scroll ? { "tree-side.scroll": ui.scroll } : {}),
       }),
@@ -1213,7 +1216,14 @@ function world(opts = {}) {
     if (ui.layout === "tree" && !ui.form && !ui.help && bar) {
       if (opts.barStuck) return;
       const r = ui.rside ?? { open: false };
-      return void (ui.rside = r.open && r.list === bar ? { ...r, open: false } : { ...r, open: true, list: bar });
+      ui.rside = r.open && r.list === bar ? { ...r, open: false } : { ...r, open: true, list: bar };
+      // T13 (R-01): with the left sidebar hidden, a press that opens Schedules fetches GET /flows itself (the server up)
+      // and publishes the view (opts.noBarFetch: no fetch)
+      if (ui.rside.open && bar === "flows" && ui.sidebarHidden && !fake.downed && !opts.noBarFetch) {
+        fake.requests.push({ method: "GET", path: "/flows", query: {}, body: null });
+        ui.flowsView = { rows: [{ name: "daily" }], at: clock };
+      }
+      return;
     }
     if (ui.layout === "tree" && !ui.form && !ui.help && pressTree(at)) return;
     if (ui.layout === "cao" && !ui.form && !ui.help && sessionAt(at, AT.caoSessionsTop)) return selectRow(sessionAt(at, AT.caoSessionsTop));
@@ -1294,7 +1304,11 @@ function world(opts = {}) {
       if (!opts.noAgentFocus) ui.focusAgent = args.at(-1);
     } else if (cmd === "herdr-app" && args[1] === "terminal.peek") ui.peek = true;
     // #47 (T12): the left sidebar hidden or shown (the bar's presses work either way here)
-    else if (cmd === "herdr-app" && ["layout.hide", "layout.show"].includes(args[1])) ui.sidebarHidden = args[1] === "layout.hide";
+    // T13 (R-02): opts.showCloses: showing the sidebar closes an open panel (the record and the block)
+    else if (cmd === "herdr-app" && ["layout.hide", "layout.show"].includes(args[1])) {
+      ui.sidebarHidden = args[1] === "layout.hide";
+      if (args[1] === "layout.show" && opts.showCloses && ui.rside?.open) ui.rside = { ...ui.rside, open: false };
+    }
     // T6: hc run with no labels (a sub-agent or the quiet starter) prints its address; hc ls lists every terminal
     const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
     if (cmd === "hc" && args[0] === "run" && !args.includes("--label")) {
@@ -1336,7 +1350,13 @@ function world(opts = {}) {
     if (cmd === "herdr-app" && args[0] === "shot") fs.writeFileSync(args[1], "png");
     if (cmd === "swaymsg" && ++swayReads <= (opts.swaymsgFails ?? 0)) out = { status: 1, stdout: "", stderr: "swaymsg: no socket" };
     else if (cmd === "swaymsg")
-      out = { status: 0, stdout: JSON.stringify(tree(opts.noWindow || swayReads <= (opts.windowLate ?? 0) ? null : APP)) };
+      // T13: opts.movedAfterRestart: the window comes back 40 px to the right after the restart
+      out = {
+        status: 0,
+        stdout: JSON.stringify(
+          tree(opts.noWindow || swayReads <= (opts.windowLate ?? 0) ? null : ui.moved ? { ...APP, rect: { ...APP.rect, x: 40 } } : APP),
+        ),
+      };
     if (cmd === "wtype") typeKeys(args);
     // a labelled stand-in terminal makes its CAO session appear in the Sessions list
     const caoStandIn = cmd === "hc" && args[0] === "run" && args.includes("--label");
@@ -1377,6 +1397,16 @@ function world(opts = {}) {
     runIsoFn,
     fake,
     names: NAMES,
+    flows: 1,
+    // T13 (R-02): a Herdr restart: the Sessions block's first sync closes the open record and hides the panel
+    // (opts.restartKeeps: kept; opts.restartThrows: the restart fails)
+    restartWindow: async () => {
+      calls.push(["restart"]);
+      if (opts.restartThrows) throw new Error("herdr-app pid 501 did not end within 30 s");
+      ui.moved = opts.movedAfterRestart === true;
+      if (!opts.restartKeeps && ui.rside?.open) ui.rside = { ...ui.rside, open: false };
+      write();
+    },
     profile: "developer",
     pointer,
     shotDir: path.join(root, "shots"),
@@ -1411,9 +1441,9 @@ function atFirstDo(w, see) {
 
 const byId = (results) => Object.fromEntries(results.map((r) => [r.id, r]));
 // the layout switches of a run: C1, C8 (main, cao), then T1 to T8 each tree and back to cao, T9 tree, cao and tree (its
-// mod restart), cao, T10 tree and cao, (U12) T11 after C3 tree and cao, (#47) T12 tree, cao, tree (its hidden-sidebar
-// probe) and cao, then C4
-const SWITCHES = ["cao", "main", "cao", ...Array.from({ length: 14 }, () => ["tree", "cao"]).flat(), "main"];
+// mod restart), cao, T10 tree and cao, (#47 R-02) T13 tree, cao, tree (its hidden sidebar) and cao, (U12) T11 after C3
+// tree and cao, (#47) T12 tree, cao, tree (its hidden-sidebar probe) and cao, then C4
+const SWITCHES = ["cao", "main", "cao", ...Array.from({ length: 16 }, () => ["tree", "cao"]).flat(), "main"];
 const keysFolded = (w) => Object.keys(w.ui.folds).some((k) => k.endsWith("/folders/keys"));
 
 test("a good run: the welcome closed by one click on its x, then every case ok with a screenshot, its notes printed", async () => {
@@ -1509,11 +1539,17 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   assert.ok(!w.lines.some((l) => l.startsWith("note window") || l.startsWith("note welcome")), "one try, no note");
   for (const r of results) assert.ok(fs.existsSync(r.screenshot), r.id);
   assert.ok(fs.existsSync(path.join(w.options.shotDir, "C6-esc.png")));
-  // C7 reached the server with the typed name and the first fixture profile; the stored name is in caowin.colors
+  // C7 reached the server with the typed name and the first fixture profile; the stored name is in caowin.colors.
+  // T13's bar press with the sidebar hidden fetched GET /flows (T12's, after C3, reaches no server)
   assert.deepEqual(
     w.fake.requests.map((r) => [r.method, r.path, r.query.session_name, r.query.agent_profile]),
-    [["POST", "/sessions", "c7-smoke", "developer"]],
+    [
+      ["POST", "/sessions", "c7-smoke", "developer"],
+      ["GET", "/flows", undefined, undefined],
+    ],
   );
+  for (const f of ["T13-hidden.png", "T13-shown.png", "T13-restart.png", "T13.png"])
+    assert.ok(fs.existsSync(path.join(w.options.shotDir, f)), f);
   assert.ok("cao-c7-smoke" in readShared(w.run.root)["caowin.colors"]);
   assert.ok(
     w.calls.some((c) => c[0] === "hc" && c[1] === "run" && c.includes("cao.session=cao-c7-smoke")),
@@ -2564,8 +2600,8 @@ test("T12: m2 added, n12m, n12c, n12l and s12c; the focus moved by a click and t
   const { flows, workflows } = AT.treeBar;
   assert.deepEqual(
     w.moves.filter((m) => m[1] === flows[1] && (m[0] === flows[0] || m[0] === workflows[0])),
-    [flows, workflows, workflows, flows, flows],
-    "Schedules, Workflows, Workflows; then Schedules with the sidebar hidden, and again to close",
+    [flows, flows, workflows, workflows, flows, flows],
+    "T13: Schedules once (the restart closed the panel); T12: Schedules, Workflows, Workflows; then Schedules with the sidebar hidden, and again to close",
   );
   assert.equal(w.ui.rside?.open === true, false, "panel closed");
   assert.ok(calls.some((c) => c[0] === "hc" && c.join(" ") === ["hc", ...secondMachineRemoveArgs()].join(" ")));
@@ -2700,4 +2736,95 @@ test("T11 (Q147 A): a CAO stand-in that never shows in tree-side.lines fails T11
     "tree-side.lines has no line cao:cao-t11",
     "T11 stop (Q147 A): the CAO stand-in did not show in tree-side.lines with the fake CAO server down; report to the supervisor, do not weaken T11",
   ]);
+});
+
+// T13 (#47 R-01, R-02): its calls from its sidebar hide (the run's first) to its switch back to cao (the second after it).
+const t13Calls = (w) => {
+  const from = w.calls.findIndex((c) => c[2] === "layout.hide");
+  const caos = w.calls.flatMap((c, i) => (i > from && c[2] === "layout.switch" && c.at(-1) === "cao" ? [i] : []));
+  return w.calls.slice(from, caos[1] + 1);
+};
+const t13Steps = (w) =>
+  t13Calls(w)
+    .filter((c) => c[0] === "restart" || ["layout.hide", "layout.show", "layout.switch"].includes(c[2]))
+    .map((c) => (c[0] === "restart" ? "restart" : `${c[2]} ${c.at(-1)}`));
+const barFlowsPresses = (w) => w.moves.filter((m) => m[0] === AT.treeBar.flows[0] && m[1] === AT.treeBar.flows[1]).length;
+
+test("T13 (#47): the bar's Schedules with the sidebar hidden loads the list; shown again it stays; a Herdr restart closes it; back to cao", async () => {
+  const w = world();
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.T13.problems, []);
+  assert.equal(r.C3.status, "ok", "C3 runs after it");
+  assert.deepEqual(t13Steps(w), [
+    "layout.hide sidebar",
+    "layout.switch cao",
+    "layout.switch tree",
+    "layout.show sidebar",
+    "restart",
+    "layout.switch cao",
+  ]);
+  assert.equal(w.fake.requests.filter((q) => q.method === "GET" && q.path === "/flows").length, 1);
+  // T13's one press, then T12's three Schedules presses
+  assert.equal(barFlowsPresses(w), 4);
+});
+
+test("T13 (R-01): a bar press that fetches nothing fails T13 naming GET /flows, before the restart; the panel is closed and back to cao", async () => {
+  const w = world({ noBarFetch: true });
+  const r = byId(await runCases(w.run, w.options));
+  const text = r.T13.problems.join("; ");
+  assert.match(text, /no GET \/flows reached the fake CAO server after the bar's Schedules press/);
+  assert.match(text, /caowin\.flowsView has 0 rows, wanted 1/);
+  assert.match(text, /caowin\.flowsView\.at is 1, wanted a number >= /);
+  assert.deepEqual(t13Steps(w), [
+    "layout.hide sidebar",
+    "layout.switch cao",
+    "layout.switch tree",
+    "layout.show sidebar",
+    "layout.switch cao",
+  ]);
+  assert.equal(barFlowsPresses(w), 5, "T13's press and its finally's close, then T12's three");
+  assert.ok(!text.includes("in the finally"));
+  assert.equal(r.C3.status, "ok");
+});
+
+test("T13 (R-02): a panel that closes when the sidebar shows again fails T13; one still shown after the restart fails it", async () => {
+  const w = world({ showCloses: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T13.problems.join("; "), /^left sidebar shown again: the selected bar button is none, wanted flows/);
+  assert.ok(!t13Calls(w).some((c) => c[0] === "restart"), "stopped before the restart");
+  const k = world({ restartKeeps: true });
+  const rk = byId(await runCases(k.run, k.options));
+  assert.match(rk.T13.problems.join("; "), /after the Herdr restart: the selected bar button is flows, wanted none/);
+  assert.match(rk.T13.problems.join("; "), /after the Herdr restart: block cao-window-panel is shown, wanted hidden/);
+  assert.equal(barFlowsPresses(k), 5, "the finally closed the panel with its own button");
+  assert.equal(t13Steps(k).at(-1), "layout.switch cao");
+});
+
+test("T13: a restart that throws fails T13 with its reason; the finally closes the panel and switches back to cao", async () => {
+  const w = world({ restartThrows: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.T13.problems, ["herdr-app pid 501 did not end within 30 s"]);
+  assert.deepEqual(t13Steps(w), [
+    "layout.hide sidebar",
+    "layout.switch cao",
+    "layout.switch tree",
+    "layout.show sidebar",
+    "restart",
+    "layout.switch cao",
+  ]);
+  assert.equal(barFlowsPresses(w), 5);
+  assert.equal(r.C3.status, "ok");
+  const none = world();
+  delete none.options.restartWindow;
+  const rn = byId(await runCases(none.run, none.options));
+  assert.match(rn.T13.problems.join("; "), /no restartWindow/);
+});
+
+test("T13: a window that comes back elsewhere after the restart fails T13 naming both places", async () => {
+  const w = world({ movedAfterRestart: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(
+    r.T13.problems.join("; "),
+    /the Herdr window moved after the restart: was \{"x":0,"y":0,"width":1600,"height":1000\}, now \{"x":40,/,
+  );
 });

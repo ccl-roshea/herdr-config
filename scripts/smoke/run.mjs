@@ -5,6 +5,7 @@
 // call is a dependency, so the unit tests run this whole flow with stubs.
 // U10 (Q141 B): the run it builds from makeRootFn() carries createdRoot: true, so teardown stops the scratch hc sessions
 // also before the default gate. (Q140 A): teardown forwards uidOf and isDir to the pid check.
+// T13 (#47 R-02): the cases get restartWindow, which restarts the scratch app by its own pid (never by name).
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +14,7 @@ import { loadFixtures, startFakeCao } from "./fake-cao.mjs";
 import { SCRATCH_SESSIONS, prepareHome, setupCao, writeSwayConfig } from "./home.mjs";
 import { makeRoot, newRun, passCoreGate, runIso, stopScratchSession, writeRunJson } from "./iso.mjs";
 import { operatorChanges, readOperatorState } from "./operator.mjs";
-import { ownedByRoot, reapStale } from "./reap.mjs";
+import { isAlive, ownedByRoot, reapStale } from "./reap.mjs";
 import { helperReady, startPointer } from "./vpointer.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -76,8 +77,25 @@ async function startSway(run, { runIsoFn, sleep }) {
 async function startWindow(run, { runIsoFn, sleep }) {
   const log = path.join(run.root, "app.log");
   runIsoFn(run, "herdr-app", [], { bg: true, logFile: log });
+  run.appPid = run.pids.at(-1);
   if (!(await waitFor(() => runIsoFn(run, "herdr-app", ["status"]).status === 0, WINDOW_MS, sleep)))
     throw new Error(`herdr-app did not answer status within ${WINDOW_MS / 1000} s on headless sway\n${tail(log)}`);
+}
+
+// T13 (#47 R-02): restarts the scratch app with its last state left on disk. Signals run.appPid only, and only when
+// ownedByRoot shows it ran in this run's root (never by name, never another pid); waits for it to end, forgets it, and
+// starts the app again (startWindow waits for `herdr-app status`). The scratch core keeps running. Throws on a refusal
+// or a pid that does not end.
+export async function restartWindow(run, { runIsoFn, sleep, kill = process.kill, alive = isAlive, envOf, cmdlineOf, uidOf, isDir }) {
+  const pid = run.appPid;
+  if (!Number.isInteger(pid) || !ownedByRoot(pid, run.root, { envOf, cmdlineOf, uidOf, isDir }))
+    throw new Error(`restartWindow refused: herdr-app pid ${pid} is not this run's own`);
+  kill(pid, "SIGTERM");
+  if (!(await waitFor(() => !alive(pid), WINDOW_MS, sleep)))
+    throw new Error(`herdr-app pid ${pid} did not end within ${WINDOW_MS / 1000} s`);
+  run.pids = run.pids.filter((p) => p !== pid);
+  writeRunJson(run);
+  await startWindow(run, { runIsoFn, sleep });
 }
 
 // Also the checklist window's teardown (scripts/window.mjs), with its own spawner as runIsoFn.
@@ -149,7 +167,9 @@ export async function smokeRun(options = {}) {
       runIsoFn: deps.runIsoFn,
       fake: live.fake,
       names: deps.fixtures.sessions.map((s) => s.name),
+      flows: deps.fixtures.flows.length,
       profile: deps.fixtures.profiles[0].name,
+      restartWindow: () => restartWindow(run, deps),
       pointer: live.pointer,
       shotDir,
       log: deps.log,

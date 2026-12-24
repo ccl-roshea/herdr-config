@@ -2,7 +2,9 @@
 // host modules and node cannot load it. mods/cao-window-side/main.js (ported) holds every U6 behaviour in new methods
 // whose first statement is `if (!this.treeSessions) return ...;` (no else); each upstream method keeps its frozen
 // number of calls, less its calls of a new method (init: one more, the props() of `this.treeSessions = ...`); the top
-// level outside the class keeps its count; exactly two `*.timer.every` calls. Reads the file; never runs it.
+// level outside the class keeps its count; exactly two `*.timer.every` calls. #47: also `if (!this.listPolls) return`
+// (listPolls = treeSessions or section "bar"), barView behind render's section "bar" dispatch, and the run mark RUN's two
+// top-level calls, each only with its exact line. Reads the file; never runs it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -68,16 +70,23 @@ const calls = (node) => [...nodes(node)].filter((n) => n.type === "CallExpressio
 const isThisCall = (n, names) =>
   n.callee.type === "MemberExpression" && n.callee.object.type === "ThisExpression" && names.has(n.callee.property.name);
 
-// `if (!this.treeSessions) return ...;` with no else.
-const isGuard = (s) =>
+// `if (!this.<flag>) return ...;` with no else; flag treeSessions, or (#47) listPolls.
+const isGuard = (s, flags = ["treeSessions"]) =>
   s?.type === "IfStatement" &&
   s.alternate === null &&
   s.test.type === "UnaryExpression" &&
   s.test.operator === "!" &&
   s.test.argument.type === "MemberExpression" &&
   s.test.argument.object.type === "ThisExpression" &&
-  s.test.argument.property.name === "treeSessions" &&
+  flags.includes(s.test.argument.property.name) &&
   (s.consequent.type === "ReturnStatement" || (s.consequent.type === "BlockStatement" && s.consequent.body[0]?.type === "ReturnStatement"));
+
+// #47: listPolls is true only in layout tree (treeSessions, or the bar's section), so a listPolls guard keeps `cao` as
+// it was; barView runs only from render's `if (this.section === "bar") return this.barView(t)`, a section no `cao` block
+// has; RUN (the bar's run mark) adds two top-level calls. Each allowance holds only with its exact line in the source.
+const LIST_POLLS = 'this.listPolls = this.treeSessions || this.section === "bar";';
+const BAR_DISPATCH = 'if (this.section === "bar") return this.barView(t);';
+const RUN_MARK = "const RUN = `${Date.now()}-${Math.random()}`;";
 
 function guardProblems(source, frozen = FROZEN) {
   const ast = espree.parse(source, { ecmaVersion: "latest", sourceType: "module" });
@@ -86,8 +95,14 @@ function guardProblems(source, frozen = FROZEN) {
   const cls = decls.find((d) => d.type === "ClassDeclaration");
   const methods = cls ? cls.body.body.filter((m) => m.type === "MethodDefinition") : [];
   const fresh = new Set(methods.map((m) => m.key.name).filter((n) => !Object.hasOwn(frozen, n)));
+  const listPollsOk = source.includes(LIST_POLLS);
+  const flags = listPollsOk ? ["treeSessions", "listPolls"] : ["treeSessions"];
+  if (!listPollsOk && methods.some((m) => fresh.has(m.key.name) && isGuard(m.value.body.body[0], ["listPolls"])))
+    problems.push('listPolls: init does not set it to this.treeSessions || this.section === "bar"');
+  const barOnly = (name) => name === "barView" && source.includes(BAR_DISPATCH);
   for (const m of methods.filter((x) => fresh.has(x.key.name)))
-    if (!isGuard(m.value.body.body[0])) problems.push(`${m.key.name}: new method does not open with if (!this.treeSessions) return`);
+    if (!isGuard(m.value.body.body[0], flags) && !barOnly(m.key.name) && !(isGuard(m.value.body.body[0], ["listPolls"]) && !listPollsOk))
+      problems.push(`${m.key.name}: new method does not open with if (!this.treeSessions) return`);
   for (const m of methods.filter((x) => !fresh.has(x.key.name))) {
     const n = calls(m.value).filter((c) => !isThisCall(c, fresh)).length;
     const want = frozen[m.key.name] + (ALLOWED_EXTRA[m.key.name] ?? 0);
@@ -96,7 +111,8 @@ function guardProblems(source, frozen = FROZEN) {
   for (const name of Object.keys(frozen))
     if (name !== "(top level)" && !methods.some((m) => m.key.name === name)) problems.push(`${name}: upstream method missing`);
   const top = decls.filter((d) => d !== cls).reduce((s, d) => s + calls(d).length, 0);
-  if (top !== frozen["(top level)"]) problems.push(`top level: ${top} calls, want ${frozen["(top level)"]}`);
+  const wantTop = frozen["(top level)"] + (source.includes(RUN_MARK) ? 2 : 0);
+  if (top !== wantTop) problems.push(`top level: ${top} calls, want ${wantTop}`);
   const timers = calls(ast).filter(
     (c) => c.callee.type === "MemberExpression" && c.callee.property.name === "every" && c.callee.object.property?.name === "timer",
   ).length;
@@ -161,6 +177,27 @@ test("samples: a guard with an else, a removed upstream method, a new top-level 
   assert.deepEqual(guardProblems(withElse, SAMPLE_FROZEN), ["clickStamp: new method does not open with if (!this.treeSessions) return"]);
   assert.deepEqual(guardProblems(sample(), { ...SAMPLE_FROZEN, gone: 0 }), ["gone: upstream method missing"]);
   assert.deepEqual(guardProblems(`${sample()}\nf();`, SAMPLE_FROZEN), ["top level: 3 calls, want 2"]);
+});
+
+// #47 (section "bar", layout tree's cao-tree-bar block only): a new method may open with `if (!this.listPolls) return`
+// when init sets listPolls to exactly treeSessions or section "bar" (both false in every `cao` block); barView needs no
+// guard when render sends section "bar" to it and returns; the top level may add the two calls of the run mark RUN.
+const BAR_INIT = 'this.listPolls = this.treeSessions || this.section === "bar";';
+const BAR_RENDER = 'render(cx) { const t = 1; if (this.section === "bar") return this.barView(t); return t; }';
+const RUN_LINE = "const RUN = `${Date.now()}-${Math.random()}`;";
+const BAR_FROZEN = { ...SAMPLE_FROZEN, render: 0 };
+const barSample = ({ init = BAR_INIT, render = BAR_RENDER, top = RUN_LINE, extra = "" } = {}) =>
+  `${top}\n${sample({ init, extra: `${render}\n  barView(t) { const b = h(); return b; }\n  pollFlows() { if (!this.listPolls) return; get(); }\n  ${extra}` })}`;
+
+test("samples (#47): a listPolls guard, barView behind render's section dispatch and RUN pass; each without its condition fails", () => {
+  assert.deepEqual(guardProblems(barSample(), BAR_FROZEN), []);
+  assert.deepEqual(guardProblems(barSample({ init: "this.listPolls = true;" }), BAR_FROZEN), [
+    'listPolls: init does not set it to this.treeSessions || this.section === "bar"',
+  ]);
+  assert.deepEqual(guardProblems(barSample({ render: "render(cx) { const t = 1; return this.barView(t); }" }), BAR_FROZEN), [
+    "barView: new method does not open with if (!this.treeSessions) return",
+  ]);
+  assert.deepEqual(guardProblems(barSample({ top: "const RUN = Date.now();" }), BAR_FROZEN), ["top level: 3 calls, want 2"]);
 });
 
 // ---------- U12 (R12.3, R12.4, NFR7.2, NFR7.3, NFR5.4): CAO failure states, treeSessions only ----------
