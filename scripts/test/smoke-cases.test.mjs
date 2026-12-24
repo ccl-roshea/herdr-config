@@ -49,6 +49,12 @@ import {
   treeProblems,
   treeRowPoint,
   underProblems,
+  foldedKeys,
+  handoverProblems,
+  refreshProblems,
+  sessionsMarkProblems,
+  T13_FLOW,
+  T14,
 } from "../smoke/cases.mjs";
 import { normalStandInArgs, quietArgs, secondMachineArgs, secondMachineRemoveArgs, standInArgs, subAgentArgs } from "../smoke/home.mjs";
 import { makeRoot, newRun } from "../smoke/iso.mjs";
@@ -58,6 +64,7 @@ import {
   caoInput,
   clickAction,
   contextLeft,
+  focusedSessionName,
   formatAge,
   hasSeconds,
   normalEntries,
@@ -134,9 +141,10 @@ const IDS = [
   "C3",
   "T11",
   "T12",
+  "T14",
   "C4",
 ];
-test("the cases run C1, C2, C5 to C9 on cao with the server up, T1 to T10 (tree, server up), C10 (cao), T13 (tree, server up), C3 (down), T11 and T12 (tree, down; Q146 B), C4", () => {
+test("the cases run C1, C2, C5 to C9 on cao with the server up, T1 to T10 (tree, server up), C10 (cao), T13 (tree, server up), C3 (down), T11, T12 and T14 (tree, down; Q146 B), C4", () => {
   assert.deepEqual(
     CASES.map((c) => c.id),
     IDS,
@@ -906,6 +914,11 @@ function world(opts = {}) {
     welcomeUntil: 0,
     // T13: caowin.flowsView as the side mod publishes it (a bar press with the sidebar hidden reads it again)
     flowsView: { rows: [], at: 1 },
+    // #48 (T13): the fake server's flow names (fetchFn POST / DELETE change them) and when the shown list last fetched
+    flowNames: ["daily"],
+    flowsAt: -Infinity,
+    // #51 (T14): caowin.sessionsMark as the Sessions copy writes it in tree (kept as last written elsewhere)
+    sessionsMark: null,
   };
   // #33: swaymsg and status reads so far (opts.windowLate, swaymsgFails, welcomeStatusFails), and the clock at each
   // close input on the welcome (a click on its x or an Esc; opts.welcomeIgnores: the first n do nothing)
@@ -922,7 +935,20 @@ function world(opts = {}) {
   const sessionCalls = [];
   const TOAST_MS = 8_000;
   const toast = (delay = 0) => ui.toasts.push({ from: clock + delay, until: clock + delay + TOAST_MS });
-  const fake = { downed: false, requests: [], launched: [], down: async () => (fake.downed = true) };
+  const fake = { downed: false, url: "http://fake.invalid", requests: [], launched: [], down: async () => (fake.downed = true) };
+  // #48 (T13): one GET /flows of the shown list, published with the fake server's flows at this clock
+  const fetchFlows = () => {
+    fake.requests.push({ method: "GET", path: "/flows", query: {}, body: null });
+    ui.flowsView = { rows: ui.flowNames.map((name) => ({ name })), at: clock };
+    ui.flowsAt = clock;
+  };
+  // #48 (FR2.1): with the left sidebar hidden and Schedules open in tree, the bar's tick fetches every 30 s (the server
+  // up; opts.noBarPoll: never, as before #48; opts.noBarFetch: a bar that fetches nothing at all)
+  const barPoll = () => {
+    const open = ui.rside?.open === true && ui.rside.list === "flows";
+    const off = opts.noBarPoll || opts.noBarFetch;
+    if (ui.layout === "tree" && ui.sidebarHidden && open && !fake.downed && !off && clock - ui.flowsAt >= 30_000) fetchFlows();
+  };
   // U7 (NFR Design review): tree-side.lines and tree-side.order come from the real buildTree(..., {compress: true}) on
   // the agents() and terminals() this scratch core would list, as tree-side's render builds them.
   // The stand-ins space.new started ({address, name, folder, state, machine, killed}); agents() lists them (opts.treeDrops:
@@ -1074,6 +1100,11 @@ function world(opts = {}) {
     if (ui.layout === "tree" && !(opts.stampOkOnly && fake.downed)) ui.cao = { auth: false, unreachable: fake.downed, checkedAt: clock };
     else if (ui.cao.unreachable !== fake.downed) ui.cao = { auth: false, unreachable: fake.downed };
     const tree = ui.layout === "tree" ? build() : null;
+    // #51 (T14): in tree the Sessions copy writes the focused agent's CAO session (opts.noFollow: never, as before #51)
+    if (tree && !opts.noFollow) {
+      const terms = herdrTerminals().map((t) => ({ address: t.address, session: t.labels?.["cao.session"] }));
+      ui.sessionsMark = focusedSessionName(terms, { terminal: ui.focusAgent });
+    }
     fs.writeFileSync(
       path.join(root, "app/shared.json"),
       JSON.stringify({
@@ -1086,6 +1117,7 @@ function world(opts = {}) {
         // opts.noViews: no list views, as while the server is down (T12 after C3)
         "caowin.flowsView": opts.noViews ? null : ui.flowsView,
         "caowin.workflowsView": opts.noViews ? null : { rows: [], at: 1 },
+        "caowin.sessionsMark": ui.sessionsMark,
         ...(ui.scroll ? { "tree-side.scroll": ui.scroll } : {}),
       }),
     );
@@ -1219,10 +1251,7 @@ function world(opts = {}) {
       ui.rside = r.open && r.list === bar ? { ...r, open: false } : { ...r, open: true, list: bar };
       // T13 (R-01): with the left sidebar hidden, a press that opens Schedules fetches GET /flows itself (the server up)
       // and publishes the view (opts.noBarFetch: no fetch)
-      if (ui.rside.open && bar === "flows" && ui.sidebarHidden && !fake.downed && !opts.noBarFetch) {
-        fake.requests.push({ method: "GET", path: "/flows", query: {}, body: null });
-        ui.flowsView = { rows: [{ name: "daily" }], at: clock };
-      }
+      if (ui.rside.open && bar === "flows" && ui.sidebarHidden && !fake.downed && !opts.noBarFetch) fetchFlows();
       return;
     }
     if (ui.layout === "tree" && !ui.form && !ui.help && pressTree(at)) return;
@@ -1300,14 +1329,23 @@ function world(opts = {}) {
       ui.peek = ui.peek && opts.peekStays === true;
     } else if (cmd === "herdr-app" && args[1] === "layout.resize") ui.agentsPx = args.includes("--px") ? Number(args.at(-1)) : null;
     // #46 (T12): agent.focus moves the focus (opts.noAgentFocus: none); terminal.peek opens a peek and leaves it
+    // #51 (T14): opts.focusSelects: a focus move in tree also writes caowin.selection (what FR1.5 forbids)
     else if (cmd === "herdr-app" && args[1] === "agent.focus") {
       if (!opts.noAgentFocus) ui.focusAgent = args.at(-1);
+      const name = labelled[args.at(-1)]?.["cao.session"];
+      if (opts.focusSelects && ui.layout === "tree" && name) ui.selection = { kind: "session", name, at: clock };
     } else if (cmd === "herdr-app" && args[1] === "terminal.peek") ui.peek = true;
     // #47 (T12): the left sidebar hidden or shown (the bar's presses work either way here)
     // T13 (R-02): opts.showCloses: showing the sidebar closes an open panel (the record and the block)
     else if (cmd === "herdr-app" && ["layout.hide", "layout.show"].includes(args[1])) {
       ui.sidebarHidden = args[1] === "layout.hide";
       if (args[1] === "layout.show" && opts.showCloses && ui.rside?.open) ui.rside = { ...ui.rside, open: false };
+      // #48 (FR2.3): shown again in tree with Schedules open, the Sessions copy's poll is due: one fetch (the server up;
+      // opts.doublePoll: the bar fetches too, as two pollers would)
+      if (args[1] === "layout.show" && ui.layout === "tree" && ui.rside?.open && ui.rside.list === "flows" && !fake.downed) {
+        fetchFlows();
+        if (opts.doublePoll) fetchFlows();
+      }
     }
     // T6: hc run with no labels (a sub-agent or the quiet starter) prints its address; hc ls lists every terminal
     const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
@@ -1411,8 +1449,19 @@ function world(opts = {}) {
     pointer,
     shotDir: path.join(root, "shots"),
     log: (l) => lines.push(l),
-    // U8: time passes for tree-side too: each sleep is followed by a render (shared.json written at the new clock)
-    sleep: async (ms) => ((clock += ms), write()),
+    // U8: time passes for tree-side too: each sleep is followed by a render (shared.json written at the new clock);
+    // #48: and by the bar's poll
+    sleep: async (ms) => ((clock += ms), barPoll(), write()),
+    // #48 (T13): the case's own calls on the fake server: POST /flows adds a name, DELETE /flows/<name> removes it
+    // (opts.fakeCallFails: a 500)
+    fetchFn: async (url, init) => {
+      const u = new URL(url);
+      fake.requests.push({ method: init.method, path: u.pathname, query: {}, body: init.body ? JSON.parse(init.body) : null });
+      if (opts.fakeCallFails) return { ok: false, status: 500 };
+      if (init.method === "POST" && u.pathname === "/flows") ui.flowNames.push(JSON.parse(init.body).name);
+      if (init.method === "DELETE") ui.flowNames = ui.flowNames.filter((n) => `/flows/${n}` !== u.pathname);
+      return { ok: true, status: init.method === "POST" ? 201 : 200 };
+    },
     now: () => clock,
     runGit: (args, o) => (gitCalls.push([args, o.cwd]), { status: 0 }),
   };
@@ -1442,8 +1491,8 @@ function atFirstDo(w, see) {
 const byId = (results) => Object.fromEntries(results.map((r) => [r.id, r]));
 // the layout switches of a run: C1, C8 (main, cao), then T1 to T8 each tree and back to cao, T9 tree, cao and tree (its
 // mod restart), cao, T10 tree and cao, (#47 R-02) T13 tree, cao, tree (its hidden sidebar) and cao, (U12) T11 after C3
-// tree and cao, (#47) T12 tree, cao, tree (its hidden-sidebar probe) and cao, then C4
-const SWITCHES = ["cao", "main", "cao", ...Array.from({ length: 16 }, () => ["tree", "cao"]).flat(), "main"];
+// tree and cao, (#47) T12 tree, cao, tree (its hidden-sidebar probe) and cao, (#51) T14 tree and cao, then C4
+const SWITCHES = ["cao", "main", "cao", ...Array.from({ length: 17 }, () => ["tree", "cao"]).flat(), "main"];
 const keysFolded = (w) => Object.keys(w.ui.folds).some((k) => k.endsWith("/folders/keys"));
 
 test("a good run: the welcome closed by one click on its x, then every case ok with a screenshot, its notes printed", async () => {
@@ -1499,8 +1548,8 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   // T8: m8 and m8b in the long-named repository's main, s8 in a8f, f8 in its feat-x; h8 under s8; cao-t8's s8c and w8c
   const a8 = path.join(w.run.root, "repos", T8.repo);
   const a8f = path.join(w.run.root, "folders", "a8f");
-  // (n9 of T9, T10's three spaces, T11's n11 and T12's three spaces come after them)
-  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").slice(-12, -8), [
+  // (n9 of T9, T10's three spaces, T11's n11, T12's three spaces and T14's three come after them)
+  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").slice(-15, -11), [
     ["herdr-app", ...normalStandInArgs("m8", "idle", a8)],
     ["herdr-app", ...normalStandInArgs("s8", "idle", a8f)],
     ["herdr-app", ...normalStandInArgs("m8b", "idle", a8)],
@@ -1524,15 +1573,27 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
     [AT.treeRowX, AT.treeListTop + 6 + above + 11],
     [AT.treeRowX, AT.agents120.listTop + 13],
   ]);
-  // #46: T12's agent.focus calls come last (T8's focus click on m8 is pinned by its own negative test)
+  // #46: T12's agent.focus calls, then (#51) T14's, come last (T8's focus click on m8 is pinned by its own negative test)
   assert.equal(
     w.ui.focusAgent,
     w.calls
       .filter((c) => c[2] === "agent.focus")
       .at(-1)
       .at(-1),
-    "T12's last agent.focus",
+    "T14's last agent.focus",
   );
+  // #51 (T14): a14, b14 then n14 focused; the Sessions mark followed to none
+  assert.deepEqual(
+    w.calls
+      .filter((c) => c[2] === "agent.focus")
+      .slice(-3)
+      .map((c) => c.at(-1)),
+    w.started.slice(-3).map((a) => a.address),
+  );
+  assert.equal(w.ui.sessionsMark, null);
+  for (const f of ["T14-early.png", "T14-focus-a.png", "T14-focus-b.png", "T14-focus-none.png", "T14.png"])
+    assert.ok(fs.existsSync(path.join(w.options.shotDir, f)), f);
+  assert.ok(w.lines.some((l) => l.startsWith("note T14 early (R-01): shot T14-early 150 ms after agent.focus")));
   const firstDo = w.calls.findIndex((c) => c[1] === "do");
   assert.ok(!w.calls.slice(0, firstDo).some((c) => c[0] === "wtype"), "no Esc needed for the welcome");
   // #33 (C2): the window found at the first read and the welcome closed by the first input print no note
@@ -1540,15 +1601,21 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   for (const r of results) assert.ok(fs.existsSync(r.screenshot), r.id);
   assert.ok(fs.existsSync(path.join(w.options.shotDir, "C6-esc.png")));
   // C7 reached the server with the typed name and the first fixture profile; the stored name is in caowin.colors.
-  // T13's bar press with the sidebar hidden fetched GET /flows (T12's, after C3, reaches no server)
+  // T13's bar press with the sidebar hidden fetched GET /flows (T12's, after C3, reaches no server); #48: T13 added its
+  // flow, the bar's poll fetched it with no press, the shown sidebar's hand-over fetched once, T13's finally removed it
   assert.deepEqual(
     w.fake.requests.map((r) => [r.method, r.path, r.query.session_name, r.query.agent_profile]),
     [
       ["POST", "/sessions", "c7-smoke", "developer"],
       ["GET", "/flows", undefined, undefined],
+      ["POST", "/flows", undefined, undefined],
+      ["GET", "/flows", undefined, undefined],
+      ["GET", "/flows", undefined, undefined],
+      ["DELETE", `/flows/${T13_FLOW}`, undefined, undefined],
     ],
   );
-  for (const f of ["T13-hidden.png", "T13-shown.png", "T13-restart.png", "T13.png"])
+  assert.deepEqual(w.ui.flowNames, ["daily"], "T13 left the fake server's flows as it found them");
+  for (const f of ["T13-hidden.png", "T13-refresh.png", "T13-shown.png", "T13-restart.png", "T13.png"])
     assert.ok(fs.existsSync(path.join(w.options.shotDir, f)), f);
   assert.ok("cao-c7-smoke" in readShared(w.run.root)["caowin.colors"]);
   assert.ok(
@@ -1597,7 +1664,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
     ],
   );
   // T6, T7, then T8: f8 when it merges the line again, then in its finally everything it started (f8 again); T9, then
-  // T10 (U10), then (U12) T11 after C3, then (#46) T12 last
+  // T10 (U10), then (U12) T11 after C3, then (#46) T12, then (#51) T14 last
   assert.deepEqual(
     w.calls.filter((c) => c[2] === "terminal.kill").map((c) => c.at(-1)),
     [
@@ -1607,13 +1674,14 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
       ...["m2/t26", "t27", "cao-local/t28", "cao-local/s10"],
       ...["cao-local/t29", "cao-local/s11"],
       ...["m2/t30", "cao-local/t31", "t32", "cao-local/s12"],
+      ...["cao-local/t33", "cao-local/t34", "t35"],
     ],
   );
   // T9 (U8): n9 (idle, a pane) in a9f; cao-t9's s9c and w9c (no pane), w9c working until <root>/t9-flag, then idle;
   // the flag removed in the finally; its two screenshots
   const flag = path.join(w.run.root, "t9-flag");
-  // (#46: T12's three spaces after T10's three and T11's one)
-  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").at(-8), [
+  // (#46: T12's three spaces after T10's three and T11's one; #51: T14's three after them)
+  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").at(-11), [
     "herdr-app",
     ...normalStandInArgs(T9.agent, "idle", path.join(w.run.root, "folders", T9.folder)),
   ]);
@@ -2364,8 +2432,8 @@ test("T8: a Sessions click with no mark passes T8 (#46); one that reveals nothin
 
 // ---------- U8 (T9): time in state in the real window ----------
 // U10: T10 runs after T9 and kills its own four terminals (n10m, n10l, n10c, s10c); U12: T11 its two (n11, s11c); #46:
-// T12 its four (n12m, n12c, n12l, s12c) last.
-const T10_KILLS = 10;
+// T12 its four (n12m, n12c, n12l, s12c); #51: T14 its three (a14, b14, n14) last.
+const T10_KILLS = 13;
 // T9's finally on every outcome: its flag removed, n9, s9c and w9c killed, back to cao; C10, C3 and C4 still run.
 const t9Cleanup = (w) => {
   assert.equal(fs.existsSync(path.join(w.run.root, "t9-flag")), false, "flag removed");
@@ -2559,7 +2627,13 @@ test("T11 (U12, Q146 B): after C3, n11 on cao-local and cao-t11's s11c; since ri
 
 // ---------- #45, #46, #47 (T12) ----------
 // T12's calls: everything after T11's last kill (cao-local/s11)
-const t12Calls = (w) => w.calls.slice(w.calls.findLastIndex((c) => c[2] === "terminal.kill" && c.at(-1) === "cao-local/s11") + 1);
+// (#51: up to T14's first space, a14)
+const t14Start = (w) => w.calls.findIndex((c) => c[2] === "space.new" && JSON.parse(c[3]).name === T14.a.agent);
+const t12Calls = (w) =>
+  w.calls.slice(
+    w.calls.findLastIndex((c) => c[2] === "terminal.kill" && c.at(-1) === "cao-local/s11") + 1,
+    t14Start(w) === -1 ? undefined : t14Start(w),
+  );
 
 test("T12: m2 added, n12m, n12c, n12l and s12c; the focus moved by a click and two agent.focus; the bar pressed; killed, m2 removed, back to cao", async () => {
   const w = world();
@@ -2610,8 +2684,8 @@ test("T12: m2 added, n12m, n12c, n12l and s12c; the focus moved by a click and t
       .filter((c) => c[2] === "layout.switch")
       .map((c) => c.at(-1))
       .slice(-2),
-    ["cao", "main"],
-    "back to cao, then C4",
+    ["tree", "cao"],
+    "back to cao after its hidden-sidebar probe (#51: T14, then C4, follow)",
   );
   // R-03: T12-open, taken while Schedules' list is open (its selected fill seen by eye)
   for (const f of ["T12-machine.png", "T12-focus-click.png", "T12-focus-cao.png", "T12-open.png", "T12-narrow.png", "T12.png"])
@@ -2644,12 +2718,13 @@ test("T12 (#46): no mark (the negative control) fails T12 after the click; a foc
   const w2 = world({ noAgentFocus: true });
   const r2 = byId(await runCases(w2.run, w2.options));
   assert.deepEqual(r2.T12.problems, ["the marked line is m2/t30, wanted cao-local/t31", "after agent.focus cao-local/t31"]);
+  // T12's switches end in cao (#51: T14, then C4, follow)
   assert.deepEqual(
     t12Calls(w2)
       .filter((c) => c[2] === "layout.switch")
       .map((c) => c.at(-1))
       .slice(-2),
-    ["cao", "main"],
+    ["tree", "cao"],
   );
 });
 
@@ -2763,9 +2838,129 @@ test("T13 (#47): the bar's Schedules with the sidebar hidden loads the list; sho
     "restart",
     "layout.switch cao",
   ]);
-  assert.equal(w.fake.requests.filter((q) => q.method === "GET" && q.path === "/flows").length, 1);
+  // the press's fetch, then (#48) the bar's poll of the added flow with no press, then the hand-over's one fetch
+  assert.equal(w.fake.requests.filter((q) => q.method === "GET" && q.path === "/flows").length, 3);
   // T13's one press, then T12's three Schedules presses
   assert.equal(barFlowsPresses(w), 4);
+  for (const f of ["T13-refresh.png", "T13-shown.png"]) assert.ok(fs.existsSync(path.join(w.options.shotDir, f)), f);
+});
+
+// #48 (FR2.1): a bar that does not poll (before #48) never shows the added flow: T13 fails after 35 s with the sidebar
+// still hidden, before it shows it; the finally removes the flow and switches back to cao.
+test("T13 (#48): no bar poll fails T13 naming the added flow with no press; the finally removes it and switches back to cao", async () => {
+  const w = world({ noBarPoll: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.T13.problems, [`left sidebar hidden, no press, 35 s: caowin.flowsView has no row ${T13_FLOW}`]);
+  assert.deepEqual(t13Steps(w), [
+    "layout.hide sidebar",
+    "layout.switch cao",
+    "layout.switch tree",
+    "layout.show sidebar",
+    "layout.switch cao",
+  ]);
+  assert.deepEqual(w.ui.flowNames, ["daily"], "the finally removed the flow");
+  assert.equal(r.C3.status, "ok");
+});
+
+// #48 (FR2.3): two pollers at the hand-over (two GET /flows in the 5 s after showing) fail T13 before the restart; a
+// fake server call that fails fails T13 with its status.
+test("T13 (#48): two GET /flows at the hand-over fail T13 before the restart; a failed call on the fake server fails it", async () => {
+  const w = world({ doublePoll: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.T13.problems, ["left sidebar shown again: 2 GET /flows in the 5 s after the sidebar was shown, wanted at most 1"]);
+  assert.ok(!t13Calls(w).some((c) => c[0] === "restart"), "stopped before the restart");
+  const f = world({ fakeCallFails: true });
+  const rf = byId(await runCases(f.run, f.options));
+  assert.deepEqual(rf.T13.problems, ["POST /flows on the fake CAO server answered 500"]);
+});
+
+test("refreshProblems and handoverProblems (#48): the added row, and at most one GET /flows", () => {
+  assert.deepEqual(refreshProblems({ "caowin.flowsView": { rows: [{ name: "daily" }, { name: "x" }] } }, "x"), []);
+  assert.deepEqual(refreshProblems({ "caowin.flowsView": { rows: [{ name: "daily" }] } }, "x"), ["caowin.flowsView has no row x"]);
+  assert.deepEqual(refreshProblems({}, "x"), ["caowin.flowsView has no row x"]);
+  const get = { method: "GET", path: "/flows" };
+  assert.deepEqual(handoverProblems([]), []);
+  assert.deepEqual(handoverProblems([get, { method: "GET", path: "/workflows" }]), []);
+  assert.deepEqual(handoverProblems([get, get]), ["2 GET /flows in the 5 s after the sidebar was shown, wanted at most 1"]);
+});
+
+// ---------- #51 (T14): the Sessions highlight follows the focus ----------
+
+test("sessionsMarkProblems and foldedKeys (#51): the mark wanted; a changed selection or fold is named", () => {
+  const lines = [{ key: "cao:x", folded: true }, { key: "a" }, { key: "b", folded: false }];
+  assert.deepEqual(foldedKeys(lines), ["cao:x"]);
+  assert.deepEqual(foldedKeys(null), []);
+  const was = { selection: { kind: "session", name: "cao-alpha" }, folded: ["cao:x"] };
+  const shared = { "caowin.sessionsMark": "cao-t14a", "caowin.selection": was.selection, "tree-side.lines": lines };
+  assert.deepEqual(sessionsMarkProblems(shared, "cao-t14a", was), []);
+  assert.deepEqual(sessionsMarkProblems({ ...shared, "caowin.sessionsMark": undefined }, null, was), [], "no key reads as null");
+  assert.deepEqual(sessionsMarkProblems(shared, "cao-t14b", was), ['caowin.sessionsMark is "cao-t14a", wanted "cao-t14b"']);
+  assert.deepEqual(sessionsMarkProblems({ ...shared, "caowin.selection": { kind: "session", name: "cao-t14a" } }, "cao-t14a", was), [
+    'caowin.selection changed to {"kind":"session","name":"cao-t14a"}, was {"kind":"session","name":"cao-alpha"}',
+  ]);
+  assert.deepEqual(sessionsMarkProblems({ ...shared, "tree-side.lines": [] }, "cao-t14a", was), [
+    'the folded lines changed to [], were ["cao:x"]',
+  ]);
+});
+
+test("T14 (#51): a14 then b14 then n14 focused in tree: the mark follows (cao-t14a, cao-t14b, null), selection and folds kept; killed, back to cao", async () => {
+  const w = world();
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.T14.problems, []);
+  assert.equal(r.C4.status, "ok", "C4 runs after it");
+  const calls = w.calls.slice(t14Start(w));
+  const spaces = calls.filter((c) => c[2] === "space.new").map((c) => JSON.parse(c[3]));
+  assert.deepEqual(
+    spaces.map((s) => [s.name, s.machine ?? null]),
+    [
+      [T14.a.agent, "cao-local"],
+      [T14.b.agent, "cao-local"],
+      [T14.plain, null],
+    ],
+  );
+  const [a, b, n] = w.started.slice(-3).map((s) => s.address);
+  assert.deepEqual(
+    calls.filter((c) => c[0] === "hc" && c[1] === "label").map((c) => [c[2], c.find((x) => x.startsWith("cao.session="))]),
+    [
+      [a, `cao.session=${T14.a.session}`],
+      [b, `cao.session=${T14.b.session}`],
+    ],
+  );
+  assert.deepEqual(
+    calls.filter((c) => c[2] === "agent.focus").map((c) => c.at(-1)),
+    [a, b, n],
+  );
+  assert.deepEqual(
+    calls.filter((c) => c[2] === "terminal.kill").map((c) => c.at(-1)),
+    [a, b, n],
+  );
+  assert.deepEqual(
+    calls.filter((c) => c[2] === "layout.switch").map((c) => c.at(-1)),
+    ["tree", "cao", "main"],
+    "T14, then C4",
+  );
+  assert.deepEqual(
+    r.T14.notes.filter((x) => x.startsWith("T14 T14-")).map((x) => x.replace(/ within \d+ ms/, "")),
+    [
+      'T14 T14-focus-a: caowin.sessionsMark "cao-t14a" of agent.focus',
+      'T14 T14-focus-b: caowin.sessionsMark "cao-t14b" of agent.focus',
+      "T14 T14-focus-none: caowin.sessionsMark null of agent.focus",
+    ],
+  );
+});
+
+test("T14 (#51): a Sessions block that does not follow focus fails T14 on caowin.sessionsMark after 5 s; one that selects fails it on caowin.selection", async () => {
+  const w = world({ noFollow: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T14.problems[0], /^after agent\.focus cao-local\/t\d+: caowin\.sessionsMark is null, wanted "cao-t14a"$/);
+  assert.equal(w.ui.layout, "main", "the finally switched back to cao, then C4 ran");
+  assert.ok(w.calls.slice(t14Start(w)).filter((c) => c[2] === "terminal.kill").length === 3, "the finally killed all three");
+  const s = world({ focusSelects: true });
+  const rs = byId(await runCases(s.run, s.options));
+  assert.match(
+    rs.T14.problems.join("; "),
+    /after agent\.focus cao-local\/t\d+: caowin\.selection changed to \{"kind":"session","name":"cao-t14a"/,
+  );
 });
 
 test("T13 (R-01): a bar press that fetches nothing fails T13 naming GET /flows, before the restart; the panel is closed and back to cao", async () => {

@@ -69,6 +69,8 @@ import {
 import { termOf } from "../../lib/logic.js";
 import { sessionSelection } from "../../lib/agents.js";
 import { initialLayoutState, rsideLayoutStep } from "../../lib/shell.js";
+import { flowsPollDue } from "../../lib/flows.js";
+import * as treeLib from "../../lib/tree.js";
 
 const agent = (address, over = {}) => ({
   address,
@@ -3552,4 +3554,48 @@ test("revealStep and revealTick (#46, FR2.9): a focus change is no reveal event 
   const tick = revealTick(s, sel("cao-A"), linesOf);
   assert.deepEqual(tick, { state: s, keys: [] });
   assert.equal(linesOf.calls, 0);
+});
+
+// ---------- release 1: #51 (Sessions follows focus), #48 (the bar polls the open list) ----------
+// Through the module namespace: a name the module lacks is undefined here, so only these cases fail before the fix.
+
+// #51 (FR1.1, FR1.3, FR1.4): the CAO session of the focused agent, read as tree-side does (shown, else terminal) and
+// matched exactly to a terminal's address; null when the focused pane is no CAO terminal or the input is bad.
+test("focusedSessionName (#51, FR1.1, FR1.3, FR1.4): shown beats terminal; exact match only; no CAO terminal or bad input: null", () => {
+  const terms = [
+    { address: "cao-local/t3", session: "cao-a" },
+    { address: "cao-local/t7", session: "cao-b" },
+  ];
+  assert.equal(treeLib.focusedSessionName(terms, { terminal: "cao-local/t3" }), "cao-a");
+  assert.equal(treeLib.focusedSessionName(terms, { shown: "cao-local/t7", terminal: "cao-local/t3" }), "cao-b", "shown beats terminal");
+  assert.equal(treeLib.focusedSessionName(terms, { terminal: "t3" }), null, "t3 and cao-local/t3 are two terminals");
+  assert.equal(treeLib.focusedSessionName(terms, { terminal: "w1" }), null, "a plain pane: no session");
+  assert.equal(treeLib.focusedSessionName([{ address: "cao-local/t9" }], { terminal: "cao-local/t9" }), null, "no session label");
+  assert.equal(treeLib.focusedSessionName("nope", { terminal: "cao-local/t3" }), null);
+  assert.equal(treeLib.focusedSessionName(terms, undefined), null);
+  assert.equal(treeLib.focusedSessionName(terms, null), null);
+  assert.equal(treeLib.focusedSessionName(terms, {}), null);
+});
+
+// #48 (FR2.3, FR2.4): the list the bar block polls: the open one, only while the Sessions block is not shown.
+test("barPollList (#48, FR2.3, FR2.4): the open list while Sessions is hidden; null with Sessions shown, layout unknown, record closed", () => {
+  assert.equal(treeLib.barPollList({ open: true, list: "flows" }, barTree(true)), "flows");
+  assert.equal(treeLib.barPollList({ open: true, list: "workflows" }, barTree(true)), "workflows");
+  assert.equal(treeLib.barPollList({ open: true, list: "flows" }, barTree(false)), null, "Sessions shown: it polls");
+  assert.equal(treeLib.barPollList({ open: true, list: "flows" }, null), null, "layout not known");
+  assert.equal(treeLib.barPollList({ open: false, list: "flows" }, barTree(true)), null, "no list open: no poll (FR2.4)");
+  assert.equal(treeLib.barPollList({ open: true, list: "nope" }, barTree(true)), null, "no such list");
+  assert.equal(treeLib.barPollList(undefined, barTree(true)), null);
+});
+
+// #48 (FR2.1, FR2.2): a failed load stamps lastAt like any fetch; the bar still names the list, and the next tick 30 s
+// later is due again, with no press.
+test("barPollList and flowsPollDue (#48 retry, FR2.1, FR2.2): after a failed load the bar's list is due again at +30 s", () => {
+  const rside = { open: true, list: "flows" };
+  const failedAt = 1_000_000;
+  const due = (now) => flowsPollDue({ shown: true, inFlight: false, lastAt: failedAt, stamp: 1, seenStamp: 1 }, now);
+  assert.equal(treeLib.barPollList(rside, barTree(true)), "flows");
+  assert.equal(due(failedAt + 29_999), false);
+  assert.equal(treeLib.barPollList(rside, barTree(true)), "flows", "still the bar's list after the failure");
+  assert.equal(due(failedAt + 30_000), true, "due again with no press");
 });

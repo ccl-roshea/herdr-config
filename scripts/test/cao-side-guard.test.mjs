@@ -341,3 +341,64 @@ test("samples (U12): one passing; a late guard, tick on HEALTH_MS, a second writ
   );
   assert.equal(sessionsBodyText(cls({ sessionsBody: 'sessionsBody() { return this.unreachableDim() && "none"; }' })), false);
 });
+
+// ---------- release 1: #51 (Sessions follows focus), #48 (the bar polls the open list) ----------
+
+const isKeysSelection = (source, c) => source.slice(c.arguments[0]?.start, c.arguments[0]?.end) === "KEYS.selection";
+
+// #51 (FR1.1, FR1.2, FR1.5, FR1.6): sessionLineView marks the row through this.highlightedSession(...); highlightedSession
+// and followFocus exist and open with the treeSessions guard (layout cao keeps the stored selection); tick calls
+// this.followFocus; neither new method selects a session or writes KEYS.selection.
+function focusProblems(source) {
+  const methods = methodsOf(source);
+  const problems = [];
+  const selected = [...nodes(methods.sessionLineView ?? {})].find((n) => n.type === "VariableDeclarator" && n.id.name === "selected");
+  const init = selected?.init;
+  if (!(
+    init?.type === "BinaryExpression" &&
+    init.operator === "===" &&
+    init.left.type === "CallExpression" &&
+    isThisCall(init.left, new Set(["highlightedSession"]))
+  ))
+    problems.push("sessionLineView: selected is not this.highlightedSession(...) === s.name");
+  for (const name of ["highlightedSession", "followFocus"]) {
+    if (!methods[name]) {
+      problems.push(`${name}: missing`);
+      continue;
+    }
+    if (!isGuard(methods[name].body.body[0])) problems.push(`${name}: does not open with if (!this.treeSessions) return`);
+    if (thisCalls(methods[name], "selectSession").length > 0) problems.push(`${name}: calls this.selectSession`);
+    if (calls(methods[name]).some((c) => isStoreSet(c) && isKeysSelection(source, c))) problems.push(`${name}: writes KEYS.selection`);
+  }
+  if (!methods.tick || thisCalls(methods.tick, "followFocus").length === 0) problems.push("tick: does not call this.followFocus()");
+  return problems;
+}
+
+test("mods/cao-window-side/main.js (#51): the Sessions highlight follows focus through guarded new methods, never the selection", () => {
+  assert.deepEqual(focusProblems(fs.readFileSync(path.join(repo, FILE), "utf8")), []);
+});
+
+// #48 (FR2.3, FR2.5): init's one Sessions timer also starts for the bar (no third timer); tick opens with
+// `if (this.tickBar(cx)) return;`; tickBar opens with the listPolls guard; still exactly two timer.every.
+const BAR_TIMER = 'if (this.section === "sessions" || this.section === "bar") cx.timer.every(TICK_MS, (cx) => this.tick(cx));';
+const TICK_BAR = "if (this.tickBar(cx)) return;";
+function barPollProblems(source) {
+  const methods = methodsOf(source);
+  const problems = [];
+  const initText = methods.init ? source.slice(methods.init.start, methods.init.end) : "";
+  if (!initText.includes(BAR_TIMER)) problems.push(`init: no line ${BAR_TIMER}`);
+  const first = methods.tick?.body.body[0];
+  if (!first || source.slice(first.start, first.end) !== TICK_BAR) problems.push(`tick: does not open with ${TICK_BAR}`);
+  if (!methods.tickBar) problems.push("tickBar: missing");
+  else if (!isGuard(methods.tickBar.body.body[0], ["listPolls"])) problems.push("tickBar: does not open with if (!this.listPolls) return");
+  const ast = espree.parse(source, { ecmaVersion: "latest", sourceType: "module" });
+  const timers = calls(ast).filter(
+    (c) => c.callee.type === "MemberExpression" && c.callee.property.name === "every" && c.callee.object.property?.name === "timer",
+  );
+  if (timers.length !== 2) problems.push(`${timers.length} timer.every calls, want 2`);
+  return problems;
+}
+
+test("mods/cao-window-side/main.js (#48): the bar ticks on the Sessions timer line, tick hands it to guarded tickBar, two timers", () => {
+  assert.deepEqual(barPollProblems(fs.readFileSync(path.join(repo, FILE), "utf8")), []);
+});
