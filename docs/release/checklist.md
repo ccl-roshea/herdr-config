@@ -31,3 +31,5 @@ Wayland, by hand:
 - [ ] Tab in the `New session` form moves from Session name to Working directory.
 - [ ] A layout swap closes an open form.
 - [ ] Close on an edited form asks before it discards it.
+- [ ] Layout `tree`, times while the window is hidden: hide the window on another workspace, let an agent that has no
+      pane change state, and show the window again after 2 minutes. The agent's line says `2m`, not a few seconds.
