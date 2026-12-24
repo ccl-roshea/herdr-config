@@ -1,6 +1,6 @@
 // Layout check: layouts/cao.json and layouts/tree.json are each Herdr 0.1.21's `main` (the fixture) plus named edits,
 // undone by one undoEdits and then compared deep-equal: cao's CAO blocks (checkCaoLayout), tree's CAO blocks and
-// tree-side (checkTreeLayout). CAO blocks name only CAO mods that exist, on machine cao-local, never the unported brand
+// tree-side (checkTreeLayout), and (#47) tree's top-bar row: sheet-tabs untouched, then the cao-tree-bar block. CAO blocks name only CAO mods that exist, on machine cao-local, never the unported brand
 // or toast mods; no other shipped layout runs a CAO mod. Why: the layouts follow the Herdr the hosts run (#23). Reads
 // files, never writes one.
 import fs from "node:fs";
@@ -57,8 +57,16 @@ const nodeById = (node, id) => (node?.id === id ? node : (node?.children ?? []).
 
 // The named edits a layout makes to the fixture. added: block ids the fixture does not have. replaced: a layout block
 // id -> [fixture block id, ...keys]: with no keys the fixture block comes back whole; with keys only those come back,
-// so the block's other keys (place, size, min, window_drag) must already be the fixture block's.
-const TREE_EDITS = { added: ["cao-sessions", PANEL], replaced: { status: ["work-bottom"], agents: ["agents", "size", "content"] } };
+// so the block's other keys (place, size, min, window_drag) must already be the fixture block's. wrapped: a row id -> the
+// id of its child that stands in for it: undone, the row is that child with the row's size (#47: the top-bar row is
+// sheet-tabs' 46 px, the tabs block in it the fixture's but for its size; the row's other children go).
+const TREE_EDITS = {
+  added: ["cao-sessions", PANEL],
+  replaced: { status: ["work-bottom"], agents: ["agents", "size", "content"] },
+  wrapped: { "top-bar": "tabs" },
+};
+// #47 (FR3.1, FR3.5, FR3.7): cao-window-side's `bar` section, in the top-bar row right of sheet-tabs.
+const BAR = "cao-tree-bar";
 // #23 (FR1.1-FR1.4, Q169 A, Q170 A): Sessions and Agents in spaces' and agents' places, the CAO tabs in tabs' place,
 // the panel block after panel, status for work-bottom.
 const CAO_EDITS = {
@@ -80,6 +88,8 @@ function undoEdits(node, fixture, edits) {
     const was = nodeById(fixture, from);
     return keys.length ? { ...node, ...Object.fromEntries(keys.map((k) => [k, was?.[k]])) } : was;
   }
+  const inner = edits.wrapped?.[node?.id] && node.children?.find((c) => c?.id === edits.wrapped[node.id]);
+  if (inner) return { ...inner, size: node.size };
   if (!Array.isArray(node?.children)) return node;
   return { ...node, children: node.children.filter((c) => !edits.added.includes(c?.id)).map((c) => undoEdits(c, fixture, edits)) };
 }
@@ -131,7 +141,15 @@ const TREE_MOD = "tree-side";
 export function checkTreeLayout(tree, fixture, modExists) {
   const problems = [];
   const at = firstDiff(undoEdits(tree, fixture, TREE_EDITS), fixture, "layout");
-  if (at) problems.push(`differs from ${FIXTURE} at ${at} (outside the agents, cao-sessions, status and ${PANEL} blocks)`);
+  if (at) problems.push(`differs from ${FIXTURE} at ${at} (outside the agents, cao-sessions, status, ${PANEL} and top-bar blocks)`);
+  const bar = nodeById(tree, "top-bar")?.children?.find((c) => c?.id === BAR);
+  if (!bar) problems.push(`no block "${BAR}" in the top-bar row`);
+  else {
+    if (bar.content?.mod !== "cao-window-side") problems.push(`${BAR}: runs ${bar.content?.mod}, want cao-window-side`);
+    else if (bar.content.props?.section !== "bar")
+      problems.push(`${BAR}: section is ${JSON.stringify(bar.content.props?.section)}, want "bar"`);
+    if (bar.window_drag !== true) problems.push(`${BAR}: window_drag is not true`);
+  }
   const agents = nodeById(tree, "agents");
   if (agents?.content?.mod !== TREE_MOD) problems.push(`agents: runs ${agents?.content?.mod}, want ${TREE_MOD}`);
   else if (!modExists(TREE_MOD)) problems.push(`agents: mod ${TREE_MOD} has no folder in mods/ or dist/mods/`);

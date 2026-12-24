@@ -333,15 +333,52 @@
       "resizable": false,
       "children": [
         {
-          "id": "tabs",
-          "type": "block",
+          "id": "top-bar",
+          "type": "row",
           "size": {
             "px": 46
           },
-          "window_drag": true,
-          "content": {
-            "mod": "sheet-tabs"
-          }
+          "resizable": false,
+          "children": [
+            {
+              "id": "tabs",
+              "type": "block",
+              "size": {
+                "weight": 1
+              },
+              "window_drag": true,
+              "content": {
+                "mod": "sheet-tabs"
+              }
+            },
+            {
+              "id": "cao-tree-bar",
+              "type": "block",
+              "size": {
+                "px": 210
+              },
+              "window_drag": true,
+              "content": {
+                "mod": "cao-window-side",
+                "props": {
+                  "machine": "cao-local",
+                  "caoPort": 9889,
+                  "talkableProfiles": [],
+                  "hiddenRootProfiles": [
+                    "memory_manager"
+                  ],
+                  "quietMinutes": 10,
+                  "holdMaxSeconds": 120,
+                  "draftProfile": null,
+                  "draftProviders": [
+                    "claude_code"
+                  ],
+                  "contextPercentRegex": null,
+                  "section": "bar"
+                }
+              }
+            }
+          ]
         },
         {
           "id": "work-body",

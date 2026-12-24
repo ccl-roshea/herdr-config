@@ -7,6 +7,9 @@
 // passes only when the tree copy stamped caowin.cao after T11's switch to tree and every CAO line is dimmed [Q146 B].
 // #33: before the cases, the run waits up to 10 s for Herdr's window and up to 10 s for the welcome to close.
 // #23: AT.caoSessionsBottom re-measured for layout `cao` rebuilt from Herdr 0.1.21's `main`.
+// #45-#47: T12 (after T11, server still down: the focus mark and the bar need no CAO call) adds m2 again for a machine heading with one child chain, moves the focus mark
+// by a click and by agent.focus, presses the bar's Schedules and Workflows, probes a peek and a hidden left sidebar
+// (notes), and shoots the window at 1000 px wide.
 import fs from "node:fs";
 import path from "node:path";
 import { runIso, stopScratchSession } from "./iso.mjs";
@@ -76,6 +79,10 @@ export const AT = {
   agentsChrome: 31,
   agents120: { px: 120, sessionsTop: 502, sessionsBottom: 846, flows: [188, 464], workflows: [216, 464], listTop: 879, listBottom: 967 },
   agents131: { px: 131, sessionsTop: 496, sessionsBottom: 835, flows: [188, 458], workflows: [216, 458], listTop: 868, listBottom: 967 },
+  // #47 (T12): tree's cao-tree-bar block (the window's right 210 px, y 0-46): the centres of its Schedules and Workflows
+  // buttons (block left + 8 padding + divider 4 + 1 + 4, gap 4; a button 8 + icon 14 + 5 + its word + 8).
+  // shortcut: estimated from the drawing code at 1600 px and zoom 1, not measured; re-measure from T12-machine.png.
+  treeBar: { flows: [1455, 23], workflows: [1550, 23] },
 };
 // The status bar's "?" ends the bar at the window's bottom-right corner.
 const barHelp = (rect) => [rect.width - 19, rect.height - 14];
@@ -143,17 +150,11 @@ export function repoProblems(lines, { repo, worktrees, depth = 0 }) {
 // ---------- U10: machines ----------
 
 // The depth one under the machine heading holding machineKey (`machine:` this computer, `machine:cao-local`), for the
-// checks that name a depth (T2, T5, T8). They expect a plain heading: the earlier cases' agents keep each machine at
-// more than one child chain, so a merged machine line (or none) is a named problem, never a silently wrong depth.
+// checks that name a depth (T2, T5, T8). #45: a machine heading never merges, so no plain heading is a named problem,
+// never a silently wrong depth.
 export function machineBase(lines, machineKey) {
-  const list = Array.isArray(lines) ? lines : [];
-  const l = list.find((x) => lineHas(x, machineKey));
+  const l = (Array.isArray(lines) ? lines : []).find((x) => lineHas(x, machineKey));
   if (l?.kind === "heading") return { kind: "depth", depth: l.depth + 1 };
-  if (l)
-    return {
-      kind: "merged",
-      reason: `${machineKey} is merged with its only child: the relative checks expect T1-T5's agents still running`,
-    };
   return { kind: "missing", reason: `tree-side.lines has no machine heading ${machineKey}` };
 }
 
@@ -219,15 +220,15 @@ export function treeRowPoint(lines, key, { top, x, maxY, scrollY = 0 }) {
   return { kind: "point", point: [x, y] };
 }
 
-// U6 (T7): the revealed heading key is a line, marked and open, and tree-side.scroll ({key, y, height}, in the scroll
-// area's content, the 6 px padding counted, the 30 px header not) holds its row in view. U7: the line found by lineHas
-// (a merged CAO line too); Q123 C: its whole team (every line after it deeper than it) in view as well.
+// U6 (T7): the revealed heading key is a line, open, and tree-side.scroll ({key, y, height}, in the scroll area's
+// content, the 6 px padding counted, the 30 px header not) holds its row in view. U7: the line found by lineHas (a merged
+// CAO line too); Q123 C: its whole team (every line after it deeper than it) in view as well. #46 (FR2.4): the reveal
+// no longer marks the line, and the mark follows the focus, so its mark is not checked here.
 export function revealProblems(lines, scroll, key) {
   const team = teamOf(lines, key);
   if (team === null) return [`tree-side.lines has no line ${key}`];
   const { list, first: i, last } = team;
   const out = [];
-  if (list[i].marked !== true) out.push(`${key} is not marked`);
   if (list[i].folded === true) out.push(`${key} is folded`);
   if (scroll?.key !== key) return [...out, `tree-side.scroll is for ${scroll?.key}, wanted ${key}`];
   if (!Number.isFinite(scroll.y) || !Number.isFinite(scroll.height)) return [...out, "tree-side.scroll has no numeric y and height"];
@@ -1136,7 +1137,7 @@ async function t7AfterSessionsClick(
 }
 
 // T7 after the stand-ins are up and tree is shown (Q109 A): agents resized so the team is below the visible list; a
-// click on cao-t7's Sessions row reveals it (in view, marked, open, tree-side.scroll); a click on the now visible
+// click on cao-t7's Sessions row reveals it (in view, open, tree-side.scroll; #46: not marked for it); a click on the now visible
 // heading (its point from tree-side.scroll) folds it; a second Sessions click unfolds and reveals it again; then
 // Schedules opens the panel, Workflows switches, Workflows again closes it. Screenshots revealed and panel open.
 // U7 (Q123 C): the size is AT.agents131, made for cao-t7's whole team (s7, w7 under it, o7) measured in tree-side.lines;
@@ -1192,7 +1193,7 @@ async function t7Steps(ctx, state) {
     await click(ctx, at);
     problems = await poll(() => panelCheck(ctx, want), ctx.sleep);
     if (problems.length) return problems;
-    panel ??= shot(ctx, "T7-panel"); // Schedules open, the team revealed and marked, the two buttons
+    panel ??= shot(ctx, "T7-panel"); // Schedules open, the team revealed, the two buttons
   }
   problems = await t7ErrorCheck(ctx, baseline, "after the panel clicks");
   return [...problems, revealed.problem, panel.problem].filter(Boolean);
@@ -1285,7 +1286,7 @@ const t8Point = (ctx, key, geometry = treeGeometry()) => {
 // T8 (Q122 A) at weight 3: the merged lines (and T8-merged with the middle cut), a click on m8's line focuses it (P6),
 // m8b makes a merged heading whose fold click folds the deepest heading (Q116 A), f8 splits it with main still folded
 // (T8-split), f8 killed merges it folded again, an unfold click opens it. Then last, the agents block at 120 px: a
-// Sessions click on cao-t8 marks and reveals `cao-t8 <dot> supervisor` (Q119 B, T8-marked) and peeks (closed with the
+// Sessions click on cao-t8 reveals `cao-t8 <dot> supervisor` (Q119 B, T8-marked: #46, the reveal only) and peeks (closed with the
 // settle wait), and a click on that line peeks too (closed). The error check after each click; its baseline is the
 // overlays at T8's start. Every started address goes to state.started at once, for the finally.
 async function t8Steps(ctx, state) {
@@ -1401,7 +1402,7 @@ async function t8Resized(ctx, state, baseline) {
     const s = readShared(ctx.run.root);
     return revealProblems(s["tree-side.lines"], s["tree-side.scroll"], T8_KEY);
   }, ctx.sleep);
-  const marked = shot(ctx, "T8-marked"); // U6's mark on `cao-t8 <dot> supervisor`
+  const marked = shot(ctx, "T8-marked"); // U6's reveal of `cao-t8 <dot> supervisor` (#46: no selection mark)
   if (problems.length) return [...problems, `clicked (${row.point[0]}, ${row.point[1]})`];
   problems = await t7AfterSessionsClick(ctx, baseline, state.focus, `after the Sessions click on ${T8.session}`, "T8-peek-settle");
   if (problems.length) return problems;
@@ -1605,7 +1606,8 @@ async function t10Steps(ctx, state) {
   const supLabels = { "cao.profile": "supervisor", "cao.window": T10.supervisor };
   add(startTerminal(ctx.run, standInArgs(T10.session, T10.supervisor, { labels: supLabels }), { runIsoFn: ctx.runIsoFn }));
   layoutSwitch(ctx, "tree");
-  const m2Keys = ["machine:m2", `repo:m2|${path.join(r10, ".git")}`, `wt:m2|${r10}`];
+  const m2Repo = `repo:m2|${path.join(r10, ".git")}`;
+  const m2Keys = [m2Repo, `wt:m2|${r10}`];
   const caoRepo = `repo:cao-local|${path.join(r10c, ".git")}`;
   const caoKey = `cao:${T10.session}`;
   const problems = await poll(
@@ -1616,7 +1618,9 @@ async function t10Steps(ctx, state) {
       return [
         ...statusCheck("tree")(ctx),
         ...machineProblems(lines, ["cao-local", "m2", "This computer"]),
-        ...mergedProblems(lines, { key: "machine:m2", kind: "merged-agent", parts: ["m2", T10.repo, "main"], keys: m2Keys, address: n10m }),
+        // #45: machine:m2 keeps its own line; its one chain merges one level deeper
+        ...mergedProblems(lines, { key: "machine:m2", kind: "heading", parts: ["m2"], depth: 0 }),
+        ...mergedProblems(lines, { key: m2Repo, kind: "merged-agent", parts: [T10.repo, "main"], keys: m2Keys, address: n10m, depth: 1 }),
         ...underMachineProblems(lines, "machine:cao-local", caoRepo),
         ...underMachineProblems(lines, "machine:cao-local", caoKey),
         ...(before ? [] : [`${T10.caoRepo} is not above ${T10.session} under cao-local`]),
@@ -1655,6 +1659,191 @@ async function t10(ctx) {
   } catch (e) {
     problems.push(e.message);
   }
+  await ctx.sleep(SETTLE_MS);
+  return [...problems, ...statusCheck("cao")(ctx)];
+}
+
+// ---------- #45, #46, #47 (T12): the machine line, the focus mark, the bar ----------
+
+// T12 (#45, FR1.1): the machine heading holding machineKey is a plain heading, alone on its line, with exactly one
+// line one level under it (its one child chain, merged).
+export function machineLineProblems(lines, machineKey) {
+  const list = Array.isArray(lines) ? lines : [];
+  const at = list.findIndex((l) => lineHas(l, machineKey));
+  if (at === -1) return [`tree-side.lines has no line ${machineKey}`];
+  const out = list[at].kind === "heading" ? [] : [`${machineKey} is a ${list[at].kind} line, wanted a heading alone on its line`];
+  const n = blockAfter(list, at).filter((l) => l?.depth === list[at].depth + 1).length;
+  if (n !== 1) out.push(`${machineKey} has ${n} lines one level under it, wanted its one child chain`);
+  return out;
+}
+
+// T12 (#46, FR2.1, FR2.3): exactly one line is marked, and it is address's line.
+export function focusProblems(lines, address) {
+  const marked = (Array.isArray(lines) ? lines : []).filter((l) => l?.marked === true);
+  if (marked.length !== 1) return [`${marked.length} lines marked, wanted 1 (${address})`];
+  const got = marked[0].target?.address ?? marked[0].key;
+  return got === address ? [] : [`the marked line is ${got}, wanted ${address}`];
+}
+
+// T12 (#47, FR3.3): the bar button drawn selected is open's (flows, workflows, or null for none). The bar draws its
+// selected fill from caowin.rside (lib/tree.js barButtons), so the record is what is read; the fill itself is seen on
+// the screenshots.
+export function barProblems(rside, open) {
+  const selected = rside?.open === true ? rside.list : null;
+  return selected === open ? [] : [`the selected bar button is ${selected ?? "none"}, wanted ${open ?? "none"}`];
+}
+
+export const T12 = { repo: "r12", caoRepo: "r12c", remote: "n12m", onCao: "n12c", here: "n12l", session: "cao-t12", supervisor: "s12c" };
+const T12_NARROW = "floating enable, resize set width 1000 px height 1000 px, move position 0 0";
+const T12_WIDE = "floating disable";
+const T12_SYNC_MS = 5_000; // FR3.7: the Sessions block's 1 s tick shows or hides the panel; a margin
+// #47: the panel block shown or hidden as want.open, and the selected bar button (from caowin.rside) want's list or none.
+const t12PanelCheck = (ctx, want) => {
+  const shown = panelShown(ctx.run.root);
+  return [
+    ...barProblems(readShared(ctx.run.root)["caowin.rside"], want.open ? want.list : null),
+    ...(shown === want.open ? [] : [`block ${PANEL} is ${shown ? "shown" : "hidden"}, wanted ${want.open ? "shown" : "hidden"}`]),
+  ];
+};
+const agentLineOf = (lines, address) => (Array.isArray(lines) ? lines : []).find((l) => isAgentLine(l) && l.target?.address === address);
+
+// T12 steps (NFR2): m2 added, n12m on m2 in r12 (m2's one chain), n12c on cao-local in r12c, n12l here in r12, cao-t12's
+// supervisor s12c (no pane). In tree: m2's heading alone on its line over its one chain (#45, shot T12-machine); a click
+// on n12m's line marks it (shot T12-focus-click), agent.focus on n12c marks its cao-local line (Q181, shot
+// T12-focus-cao), then on n12l its bare one (the id forms, FR2.3); a peek of s12c, whether its line is marked noted
+// (FR2.7); Schedules, Workflows, Workflows on the bar: the panel opens, switches, closes, the selected button follows
+// (#47); with the left sidebar hidden and tree shown again, Schedules still opens the panel (R-07, noted); the window
+// at 1000 px wide, shot T12-narrow (nothing overlaps: by eye).
+async function t12Steps(ctx, state, notes) {
+  const r12 = makeScratchRepo(ctx.run.root, { runGit: ctx.runGit, name: T12.repo }).main;
+  const r12c = makeScratchRepo(ctx.run.root, { runGit: ctx.runGit, name: T12.caoRepo }).main;
+  must(ctx.runIsoFn(ctx.run, "hc", secondMachineArgs()), `hc ${secondMachineArgs().join(" ")}`);
+  state.m2 = true;
+  const add = (address) => (state.started.push(address), address);
+  const n12m = add(await startOnM2(ctx, { name: T12.remote, state: "idle", folder: r12, machine: "m2" }));
+  const onCao = { name: T12.onCao, state: "idle", folder: r12c, machine: "cao-local" };
+  const n12c = add(startMachineAgent(ctx.run, onCao, { runIsoFn: ctx.runIsoFn }));
+  const n12l = add(startNormalAgents(ctx.run, { runIsoFn: ctx.runIsoFn, list: [[T12.here, "idle", r12]] })[0]);
+  const supLabels = { "cao.profile": "supervisor", "cao.window": T12.supervisor };
+  const s12c = add(startTerminal(ctx.run, standInArgs(T12.session, T12.supervisor, { labels: supLabels }), { runIsoFn: ctx.runIsoFn }));
+  layoutSwitch(ctx, "tree");
+  const lines = () => treeProbe(ctx).lines;
+  let problems = await poll(
+    () => [
+      ...statusCheck("tree")(ctx),
+      ...state.started.filter((a) => !agentLineOf(lines(), a)).map((a) => `tree-side.lines has no line for ${a}`),
+      ...machineLineProblems(lines(), "machine:m2"),
+    ],
+    ctx.sleep,
+  );
+  const shots = [shot(ctx, "T12-machine")];
+  if (problems.length) return problems;
+  // #46, focus change 1: a click on n12m's line (its point from the lines, as T8's)
+  const at = treeRowPoint(lines(), agentLineOf(lines(), n12m).key, treeGeometry());
+  if (at.kind === "error") return [at.reason];
+  await click(ctx, at.point);
+  problems = await poll(() => focusProblems(lines(), n12m), ctx.sleep);
+  shots.push(shot(ctx, "T12-focus-click"));
+  if (problems.length) return [...problems, `clicked (${at.point[0]}, ${at.point[1]})`];
+  // focus change 2 (Q181): agent.focus on the cao-local terminal; then the bare local one (FR2.3: both id forms)
+  for (const [address, name] of [
+    [n12c, "T12-focus-cao"],
+    [n12l, null],
+  ]) {
+    must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "agent.focus", "--terminal", address]), `agent.focus ${address}`);
+    problems = await poll(() => focusProblems(lines(), address), ctx.sleep);
+    if (name) shots.push(shot(ctx, name));
+    if (problems.length) return [...problems, `after agent.focus ${address}`];
+  }
+  // FR2.7 (probe): is a peek reported as the focus? Its line marked or not is a note, never a problem.
+  const before = focusOf(readStatus(ctx.run, ctx.runIsoFn).status);
+  must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "terminal.peek", "--terminal", s12c]), `terminal.peek ${s12c}`);
+  problems = await poll(() => (overlays(ctx).includes(PEEK) ? [] : [`no peek after terminal.peek ${s12c}`]), ctx.sleep);
+  if (problems.length) return problems;
+  await ctx.sleep(SETTLE_MS);
+  const marked = (Array.isArray(lines()) ? lines() : []).filter((l) => l?.marked === true).map((l) => l.target?.address ?? l.key);
+  notes.push(
+    `T12 peek (FR2.7): ${s12c} ${marked.includes(s12c) ? "is" : "is not"} marked during its peek; marked: ${JSON.stringify(marked)}`,
+  );
+  problems = await closePeek(ctx, before, "T12-peek-settle");
+  if (problems.length) return problems;
+  // #47: Schedules opens the panel, Workflows switches it, Workflows again closes it; the selected button follows.
+  // T12 runs after C3 (server down), so the lists hold no rows: the panel block shown or hidden and caowin.rside are
+  // checked, not the list views (T7 checks those with the server up).
+  const press = async (list, want) => {
+    await click(ctx, AT.treeBar[list]);
+    const p = await poll(() => t12PanelCheck(ctx, want), ctx.sleep);
+    return p.length ? [...p, `clicked the bar's ${list} at (${AT.treeBar[list][0]}, ${AT.treeBar[list][1]})`] : [];
+  };
+  for (const [list, want, name] of [
+    ["flows", { open: true, list: "flows" }, "T12-open"], // R-03: Schedules' selected fill, seen by eye
+    ["workflows", { open: true, list: "workflows" }, null],
+    ["workflows", { open: false }, null],
+  ]) {
+    problems = await press(list, want);
+    if (name) shots.push(shot(ctx, name));
+    if (problems.length) return problems;
+  }
+  // R-07 (probe): tree shown again with the left sidebar hidden, a Schedules press still opens the panel
+  must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "layout.hide", "--id", "sidebar"]), "layout.hide sidebar");
+  state.sidebarHidden = true;
+  layoutSwitch(ctx, "cao");
+  await ctx.sleep(SETTLE_MS);
+  layoutSwitch(ctx, "tree");
+  await ctx.sleep(SETTLE_MS);
+  await click(ctx, AT.treeBar.flows);
+  const hidden = await poll(() => t12PanelCheck(ctx, { open: true, list: "flows" }), ctx.sleep, T12_SYNC_MS);
+  notes.push(`T12 hidden sidebar (R-07): Schedules ${hidden.length ? "did not open" : "opened"} the panel within ${T12_SYNC_MS / 1000} s`);
+  if (hidden.length) return hidden.map((p) => `left sidebar hidden, after Schedules: ${p}`);
+  must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "layout.show", "--id", "sidebar"]), "layout.show sidebar");
+  state.sidebarHidden = false;
+  problems = await press("flows", { open: false });
+  if (problems.length) return problems;
+  // FR3.6: at 1000 px wide sheet-tabs and the bar are two blocks, so nothing overlaps (seen on T12-narrow)
+  must(ctx.runIsoFn(ctx.run, "swaymsg", [T12_NARROW]), "swaymsg resize to 1000 px");
+  state.narrow = true;
+  await ctx.sleep(SETTLE_MS);
+  shots.push(shot(ctx, "T12-narrow"));
+  return shots.map((s) => s.problem).filter(Boolean);
+}
+
+// T12: every outcome after the add closes an open peek, shows the left sidebar and puts the window back if need be,
+// kills what T12 started, removes m2, stops its core (as T10) and switches back to cao; each step on its own.
+async function t12(ctx, notes) {
+  const state = { started: [], m2: false, sidebarHidden: false, narrow: false };
+  let problems;
+  try {
+    problems = await t12Steps(ctx, state, notes);
+  } catch (e) {
+    problems = [e.message];
+  }
+  const step = (f) => {
+    try {
+      f();
+    } catch (e) {
+      problems.push(e.message);
+    }
+  };
+  step(() => overlays(ctx).includes(PEEK) && must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "overlay.close"]), "overlay.close"));
+  if (state.sidebarHidden)
+    step(() => must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "layout.show", "--id", "sidebar"]), "layout.show sidebar"));
+  if (state.narrow) step(() => must(ctx.runIsoFn(ctx.run, "swaymsg", [T12_WIDE]), "swaymsg floating disable"));
+  // an open list is closed by its own bar button, as T7 closes its own (the window back at full width first; tree only,
+  // where the bar is)
+  const open = readShared(ctx.run.root)["caowin.rside"];
+  if (open?.open === true && AT.treeBar[open.list] && readStatus(ctx.run, ctx.runIsoFn).status?.layout === "tree") {
+    try {
+      await click(ctx, AT.treeBar[open.list]);
+      problems.push(...(await poll(() => t12PanelCheck(ctx, { open: false }), ctx.sleep)).map((p) => `in the finally: ${p}`));
+    } catch (e) {
+      problems.push(e.message);
+    }
+  }
+  killAll(ctx, state.started);
+  if (state.m2) step(() => must(ctx.runIsoFn(ctx.run, "hc", secondMachineRemoveArgs()), `hc ${secondMachineRemoveArgs().join(" ")}`));
+  const o = stopScratchSession(ctx.run, "m2", { runIsoFn: ctx.runIsoFn });
+  if (o.kind === "refused" || o.kind === "stop-failed") problems.push(`m2 core: ${o.kind}: ${o.reason}`);
+  step(() => layoutSwitch(ctx, "cao"));
   await ctx.sleep(SETTLE_MS);
   return [...problems, ...statusCheck("cao")(ctx)];
 }
@@ -1823,6 +2012,7 @@ export const CASES = [
     },
   },
   { id: "T11", title: "tree dims CAO lines while CAO is unreachable", run: t11 },
+  { id: "T12", title: "tree: the machine line, the focus mark, the bar's two buttons", run: t12 },
   { id: "C4", title: "swap back to main", run: (ctx) => (layoutSwitch(ctx, "main"), statusCheck("main")(ctx)) },
 ];
 
