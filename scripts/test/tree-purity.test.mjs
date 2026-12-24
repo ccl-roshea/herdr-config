@@ -213,6 +213,36 @@ test("failing samples (U10 spawn guard): a call outside the guard or under if (c
   assert.deepEqual(spawnGuardProblems(cls("homeReads(l, cx){ cx.spawn(f) }")), ["this.homeReads never called"]);
 });
 
+// #53 (FR1.1): onTick's seenStep call is a top-level statement of the method body (a plain call or an assignment of
+// it), never under an if, ?: or && on window().visible, since a compositor-hidden window need not say visible false.
+const isSeenStep = (n) => n?.type === "CallExpression" && n.callee?.type === "Identifier" && n.callee.name === "seenStep";
+function onTickProblems(source) {
+  const onTick = [...nodes(parse(source))].find((n) => n.type === "MethodDefinition" && n.key?.name === "onTick");
+  if (!onTick) return ["no onTick method"];
+  const top = onTick.value.body.body.filter((s) => [...nodes(s)].some(isSeenStep));
+  if (top.length !== 1) return [`${top.length} statements call seenStep in onTick, want 1`];
+  const e = top[0].type === "ExpressionStatement" ? top[0].expression : null;
+  const call = e?.type === "AssignmentExpression" ? e.right : e;
+  return isSeenStep(call) ? [] : ["seenStep in onTick is not a top-level statement"];
+}
+
+test("mods/tree-side/main.js (#53): onTick stamps on every tick", () => {
+  assert.deepEqual(onTickProblems(read("mods/tree-side/main.js")), []);
+});
+
+test("failing samples (#53): seenStep under if, ?: or &&; none; two; no onTick", () => {
+  const cls = (body) => `class A { onTick(cx) { ${body} } }`;
+  assert.deepEqual(onTickProblems(cls("this.seen = seenStep(this.seen, r, Date.now()); cx.notify();")), []);
+  assert.deepEqual(onTickProblems(cls("seenStep(s, r, 1);")), []);
+  const notTop = ["seenStep in onTick is not a top-level statement"];
+  assert.deepEqual(onTickProblems(cls("if (visible === false) this.seen = seenStep(this.seen, r, 1);")), notTop);
+  assert.deepEqual(onTickProblems(cls("this.seen = visible ? this.seen : seenStep(this.seen, r, 1);")), notTop);
+  assert.deepEqual(onTickProblems(cls("visible === false && (this.seen = seenStep(this.seen, r, 1));")), notTop);
+  assert.deepEqual(onTickProblems(cls("cx.notify();")), ["0 statements call seenStep in onTick, want 1"]);
+  assert.deepEqual(onTickProblems(cls("seenStep(s, r, 1); seenStep(s, r, 2);")), ["2 statements call seenStep in onTick, want 1"]);
+  assert.deepEqual(onTickProblems("class A { render() { seenStep(s, r, 1); } }"), ["no onTick method"]);
+});
+
 test("mods/tree-side/main.js: its one timer.every is in setTick, after a .cancel() of the held task", () => {
   assert.deepEqual(setTickProblems(read("mods/tree-side/main.js")), []);
 });

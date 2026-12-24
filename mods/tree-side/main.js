@@ -50,7 +50,7 @@
 // copy first saw a new status (first-seen memory in this.seen, never stored, so a restart shows no time until the next
 // change). The lines carry the start (timeAt), never the drawn text, so a tick writes no shared key. The one timer
 // (setTick, the only cx.timer.every: cancelled and re-created only when its period must change) runs at 1 s while a
-// row shows a seconds time, else at 15 s, also on a hidden window; a hidden tick re-reads agents() and terminals() and
+// row shows a seconds time, else at 15 s, also on a hidden window; every tick re-reads agents() and terminals() and
 // stamps first-seen changes, since render does not run while hidden (probe P2). It writes the probe "tree-side.tick"
 // (the period in ms) in render, only when the period changed.
 // U10: machines. Each render reads Herdr's machines(); while the CAO machine (prop machine, default cao-local) is listed
@@ -135,11 +135,12 @@ export default class TreeSide extends View {
     this.tick = cx.timer.every(ms, (cx) => this.onTick(cx));
   }
 
-  // U8 (W5): a hidden tick stamps first-seen changes from a fresh read (render does not run while hidden, probe P2);
-  // a shown or unknown window redraws (U2), before the period is set again.
+  // U8 (W5): every tick stamps first-seen changes from a fresh read, whatever visible says (render does not run while
+  // hidden, probe P2, and a compositor-hidden window need not say false, #53); seenStep keeps a stamp render already
+  // made. A shown or unknown window redraws (U2), before the period is set again.
   onTick(cx) {
     const visible = window()?.visible;
-    if (visible === false) this.seen = seenStep(this.seen, this.readHerdr().records, Date.now());
+    this.seen = seenStep(this.seen, this.readHerdr().records, Date.now());
     if (refreshTick({ visible })) cx.notify();
     this.setTick(tickPeriod({ visible, seconds: this.seconds }), cx);
   }

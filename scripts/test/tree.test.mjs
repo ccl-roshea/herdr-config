@@ -2746,6 +2746,18 @@ test("seenStep (TC8.8): same state keeps the entry; unknown is no status; a gone
   assert.equal(JSON.stringify(recs), recsText, "records untouched");
 });
 
+test("seenStep (#53, FR1.3): a render and a tick that see the same change keep one stamp", () => {
+  const start = seenStep(new Map(), [{ address: "x", state: "idle" }], 1);
+  const changed = [{ address: "x", state: "working" }];
+  // Render stamps at T=10, tick sees the same state at 25; then the other way round: whichever is first sets T.
+  const renderFirst = seenStep(seenStep(start, changed, 10), changed, 25);
+  const tickFirst = seenStep(seenStep(start, changed, 10), changed, 11);
+  assert.deepEqual(renderFirst.get("x"), { state: "working", at: 10 });
+  assert.deepEqual(tickFirst.get("x"), { state: "working", at: 10 });
+  const later = seenStep(renderFirst, [{ address: "x", state: "done" }], 40);
+  assert.deepEqual(later.get("x"), { state: "done", at: 40 }, "a later change gets the later time");
+});
+
 test("seenStep (TC8.9): bad input: seen not a Map is empty; records not a list is an empty Map; now not a number stamps nothing", () => {
   assert.deepEqual(seenStep(null, [{ address: "x", state: "idle" }], 1).get("x"), { state: "idle", at: null });
   assert.equal(seenStep(new Map([["x", { state: "idle", at: null }]]), "x", 1).size, 0);
