@@ -17,6 +17,10 @@ import {
   healthStamp,
   treeSessionsHead,
   treeSessionsNote,
+  barButtons,
+  barLayoutState,
+  barPress,
+  barSyncsLayout,
   buildTree,
   dueHomes,
   homeStep,
@@ -64,6 +68,7 @@ import {
 } from "../../lib/tree.js";
 import { termOf } from "../../lib/logic.js";
 import { sessionSelection } from "../../lib/agents.js";
+import { initialLayoutState, rsideLayoutStep } from "../../lib/shell.js";
 
 const agent = (address, over = {}) => ({
   address,
@@ -2000,15 +2005,16 @@ const u6Lines = (more = {}) => buildTree({ agents: u6Agents(), caoTerms: u6Terms
 const marked = (lines) => lines.filter((l) => Object.hasOwn(l, "marked")).map((l) => [l.key, l.marked]);
 const sel = (name, at) => ({ kind: "session", name, ...(at === undefined ? {} : { at }) });
 
-test("buildTree (TC6.1, TC6.2): options.selection marks only the line cao:<selection>; none for an unknown name, null or no options", () => {
-  assert.deepEqual(marked(u6Lines({ options: { selection: "cao-B" } })), [["cao:cao-B", true]]);
-  assert.deepEqual(marked(u6Lines({ options: { selection: "cao-Z" } })), []);
-  assert.deepEqual(marked(u6Lines({ options: { selection: null } })), []);
+test("buildTree (TC6.1, TC6.2, #46): options.focus marks only the focused line; selection, an unknown address, null or no options none", () => {
+  assert.deepEqual(marked(u6Lines({ options: { focus: "cao-local/sb" } })), [["agent:cao-local/sb", true]]);
+  assert.deepEqual(marked(u6Lines({ options: { selection: "cao-B" } })), [], "#46 (FR2.4): the selection no longer marks");
+  assert.deepEqual(marked(u6Lines({ options: { focus: "cao-local/sz" } })), []);
+  assert.deepEqual(marked(u6Lines({ options: { focus: null } })), []);
   assert.deepEqual(marked(u6Lines()), []);
 });
 
-test("buildTree (TC6.3): a folded marked heading shows folded and marked, its team hidden", () => {
-  const lines = u6Lines({ options: { selection: "cao-A" }, folds: { "cao:cao-A": true } });
+test("buildTree (TC6.3, #46): a folded heading over the focused agent shows folded and marked, its team hidden", () => {
+  const lines = u6Lines({ options: { focus: "cao-local/sa" }, folds: { "cao:cao-A": true } });
   const i = lines.findIndex((l) => l.key === "cao:cao-A");
   assert.equal(lines[i].folded, true);
   assert.equal(lines[i].marked, true);
@@ -2100,18 +2106,20 @@ test("teamRange (TC6.10): the heading to its last deeper line; a heading with no
 });
 
 test("clickAction (TC6.12): a marked heading folds as an unmarked one", () => {
-  const line = u6Lines({ options: { selection: "cao-A" } }).find((l) => l.key === "cao:cao-A");
+  // #46: marked as the folded heading over the focused supervisor
+  const line = u6Lines({ options: { focus: "cao-local/sa" }, folds: { "cao:cao-A": true } }).find((l) => l.key === "cao:cao-A");
+  assert.equal(line.marked, true);
   assert.deepEqual(clickAction(line), { command: null, fold: "cao:cao-A" });
 });
 
-test("the mark (TC6.13, Q104 A) follows sessionSelection of the stored value", () => {
-  const markOfRaw = (raw, terms = u6Terms()) =>
-    marked(buildTree({ agents: u6Agents(), caoTerms: terms, options: { selection: sessionSelection(raw)?.name ?? null } }).lines);
-  assert.deepEqual(markOfRaw(sel("cao-B")), [["cao:cao-B", true]]);
-  assert.deepEqual(markOfRaw(sel("cao-B", 7)), [["cao:cao-B", true]]);
-  assert.deepEqual(markOfRaw(sel("cao-A")), [["cao:cao-A", true]]);
-  assert.deepEqual(markOfRaw(null), []);
-  assert.deepEqual(markOfRaw(sel("cao-B"), team(sup("sa"))), []);
+test("the mark (TC6.13, #46, FR2.4, FR2.8) no longer follows sessionSelection of the stored value; the focus wins", () => {
+  const markOfRaw = (raw, focus, terms = u6Terms()) =>
+    marked(buildTree({ agents: u6Agents(), caoTerms: terms, options: { selection: sessionSelection(raw)?.name ?? null, focus } }).lines);
+  for (const raw of [sel("cao-B"), sel("cao-B", 7), sel("cao-A"), null]) {
+    assert.deepEqual(markOfRaw(raw, "t1"), [["agent:t1", true]], JSON.stringify(raw));
+    assert.deepEqual(markOfRaw(raw, null), [], JSON.stringify(raw));
+  }
+  assert.deepEqual(markOfRaw(sel("cao-B"), "cao-local/sb", team(sup("sa"))), [], "the focused CAO agent gone: no mark");
 });
 
 // linesOf stub: counts its calls.
@@ -2209,6 +2217,120 @@ test("sessionsButtons (TC6.17, Q106 A): Schedules then Workflows, icons, selecte
     assert.deepEqual(
       sessionsButtons(bad).map((b) => b.selected),
       [false, false],
+    );
+});
+
+test("barSyncsLayout (#47, FR3.7, R-07): the bar syncs the panel only while the layout is known and the Sessions block is not shown", () => {
+  const tree = (sessionsHidden, sidebarHidden = false) => ({
+    id: "root",
+    children: [
+      { id: "sidebar", hidden: sidebarHidden, children: [{ id: "cao-sessions", hidden: sessionsHidden }] },
+      { id: "cao-tree-bar" },
+    ],
+  });
+  assert.equal(barSyncsLayout(tree(false)), false, "the Sessions block runs syncLayout");
+  assert.equal(barSyncsLayout(tree(false, true)), true, "the left sidebar hidden");
+  assert.equal(barSyncsLayout(tree(true)), true, "the Sessions block itself hidden");
+  assert.equal(barSyncsLayout({ id: "root", children: [{ id: "cao-tree-bar" }] }), true, "no Sessions block");
+  assert.equal(barSyncsLayout(null), false, "layout not known: nothing sent");
+  assert.equal(barSyncsLayout(undefined), false);
+  assert.equal(barSyncsLayout("tree"), false);
+});
+
+// #47 review R-01 and R-07: a bar press while the Sessions block is not shown sends the panel command and fetches the
+// list it opens, once; while the Sessions block is shown, it does neither (its tick does both).
+const barTree = (sidebarHidden) => ({
+  id: "root",
+  children: [{ id: "sidebar", hidden: sidebarHidden, children: [{ id: "cao-sessions" }] }, { id: "cao-tree-bar" }],
+});
+
+test("barPress (#47, R-01, R-07): the Sessions block hidden, a press opening a list sends show and fetches that list once", () => {
+  assert.deepEqual(barPress({ open: false, list: "flows" }, "flows", barTree(true)), {
+    rside: { open: true, list: "flows", item: null, form: null },
+    send: "show",
+    fetch: "flows",
+  });
+  assert.deepEqual(barPress({ open: true, list: "flows" }, "workflows", barTree(true)), {
+    rside: { open: true, list: "workflows", item: null, form: null },
+    send: "show",
+    fetch: "workflows",
+  });
+});
+
+test("barPress (#47, R-01): the Sessions block hidden, a press closing the open list sends hide and fetches nothing", () => {
+  assert.deepEqual(barPress({ open: true, list: "workflows" }, "workflows", barTree(true)), {
+    rside: { open: false, list: "workflows", item: null, form: null },
+    send: "hide",
+    fetch: null,
+  });
+});
+
+test("barPress (#47, R-01): the Sessions block shown, or the layout not known, a press only writes the record", () => {
+  for (const tree of [barTree(false), null, undefined]) {
+    const p = barPress(undefined, "flows", tree);
+    assert.deepEqual(p.rside, { open: true, list: "flows", item: null, form: null });
+    assert.equal(p.send, null);
+    assert.equal(p.fetch, null);
+  }
+  const bad = barPress({ open: true, list: "flows" }, "nope", barTree(true));
+  assert.deepEqual(bad.rside, { open: true, list: "flows", item: null, form: null }, "no such list: the record as it was");
+  assert.equal(bad.fetch, "flows", "the list still open is the one fetched");
+});
+
+// #47 review R-02: caowin.rside is kept in shared.json across a Herdr restart, so the first panel sync of a run keeps
+// the panel only when the last bar press carries this run's mark.
+test("barLayoutState (#47, R-02): a panel opened by a bar press in this run is kept by the Sessions block's first sync", () => {
+  const rside = { open: true, list: "flows" };
+  const st = barLayoutState(initialLayoutState(), rside, "run-2", "run-2");
+  const shown = rsideLayoutStep(rside, true, st);
+  assert.equal(shown.send, null);
+  assert.equal(shown.rside.open, true);
+  const lost = rsideLayoutStep(rside, false, barLayoutState(initialLayoutState(), rside, "run-2", "run-2"));
+  assert.equal(lost.send, "show", "the press's show not seen yet: sent again");
+  assert.equal(lost.rside.open, true);
+});
+
+test("barLayoutState (#47, R-02): a panel left open from the last run is hidden by the first sync, as in layout cao", () => {
+  const rside = { open: true, list: "workflows" };
+  for (const mark of ["run-1", undefined, null, ""]) {
+    const step = rsideLayoutStep(rside, true, barLayoutState(initialLayoutState(), rside, mark, "run-2"));
+    assert.equal(step.send, "hide", `mark ${String(mark)}`);
+    assert.equal(step.rside.open, false);
+  }
+  const closed = barLayoutState(initialLayoutState(), { open: false, list: "flows" }, "run-2", "run-2");
+  assert.deepEqual(closed, initialLayoutState(), "a closed record: the first sync as before");
+  const later = { started: true, wanted: false, sends: 1, waited: 2 };
+  assert.equal(barLayoutState(later, rside, "run-2", "run-2"), later, "after the first sync: unchanged");
+  assert.deepEqual(barLayoutState(initialLayoutState(), rside, "", ""), initialLayoutState(), "no run mark: never kept");
+});
+
+test("barButtons (#47, FR3.2, FR3.3): Schedules then Workflows, icon and word, the bar's ids, selected only for the open list", () => {
+  const closed = barButtons({ open: false, list: "flows" });
+  assert.deepEqual(
+    closed.map((b) => [b.id, b.list, b.label, b.selected]),
+    [
+      ["cao-tree-bar-flows", "flows", "Schedules", false],
+      ["cao-tree-bar-workflows", "workflows", "Workflows", false],
+    ],
+  );
+  assert.deepEqual(
+    closed.map((b) => b.icon),
+    sessionsButtons(null).map((b) => b.icon),
+    "the Sessions header's icons",
+  );
+  assert.deepEqual(
+    barButtons({ open: true, list: "flows" }).map((b) => b.selected),
+    [true, false],
+  );
+  assert.deepEqual(
+    barButtons({ open: true, list: "workflows" }).map((b) => b.selected),
+    [false, true],
+  );
+  for (const bad of [null, undefined, "x", [], { open: "yes", list: "flows" }])
+    assert.deepEqual(
+      barButtons(bad).map((b) => b.selected),
+      [false, false],
+      JSON.stringify(bad),
     );
 });
 
@@ -2476,8 +2598,8 @@ test("compressLines (TC7.15): empty, No agents, an empty heading, plain lines un
   for (const bad of [null, "x"]) assert.equal(compressLines(bad).kind, "error");
 });
 
-test("lineHas (TC7.16) and U6 on merged lines: the mark, revealKeys, teamRange", () => {
-  const lines = t74({ options: { selection: "cao-A" } }).lines;
+test("lineHas (TC7.16) and U6 on merged lines: the mark (#46: the focused supervisor's merged line), revealKeys, teamRange", () => {
+  const lines = t74({ options: { focus: "cao-local/s" } }).lines;
   assert.deepEqual(marked(lines), [["cao:cao-A", true]]);
   assert.deepEqual(revealKeys(lines, "cao:cao-A"), ["cao:cao-A"]);
   assert.deepEqual(teamRange(lines, "cao:cao-A"), { first: 0, last: 2 });
@@ -2819,7 +2941,7 @@ test("buildTree (TC10.8, AC11.1.2, Q44 B): cao-local unavailable with no CAO ter
   ]);
 });
 
-test("buildTree compress (TC10.9, FR13.1): m2 with one chain is one merged agent line; empty cao-local and This computer keep their lines", () => {
+test("buildTree compress (TC10.9, FR13.1, #45): m2 keeps its line, its one chain one merged agent line below; cao-local and This computer too", () => {
   const repos = new Map([
     [`m2|${APP}`, appFacts()],
     ["|/w/a", facts("/w/a/.git", "/w/a", "main")],
@@ -2829,15 +2951,17 @@ test("buildTree compress (TC10.9, FR13.1): m2 with one chain is one merged agent
   const { lines } = buildTree({ agents, repos, machines: M(null, "cao-local", "m2"), options: { compress: true } });
   assert.deepEqual(cut(lines), [
     ["heading", 0, "cao-local", "machine:cao-local"],
-    ["merged-agent", 0, ["m2", "app", "main"].join(PART_SEP), "m2/t2"],
+    ["heading", 0, "m2", "machine:m2"],
+    ["merged-agent", 1, ["app", "main"].join(PART_SEP), "m2/t2"],
     ["heading", 0, "This computer", "machine:"],
     ["merged-agent", 1, ["a", "main"].join(PART_SEP), "t1"],
     ["merged-agent", 1, ["b", "main"].join(PART_SEP), "t3"],
   ]);
-  assert.deepEqual(lines[1].keys, ["machine:m2", `repo:m2|${APP}/.git`, `wt:m2|${APP}`]);
+  assert.deepEqual(lines[1], heading("machine:m2", "m2", 0));
+  assert.deepEqual(lines[2].keys, [`repo:m2|${APP}/.git`, `wt:m2|${APP}`]);
 });
 
-test("buildTree compress (TC10.10, AC11.1.5): This computer with one repository, worktree and agent merges into one line", () => {
+test("buildTree compress (TC10.10, AC11.1.5, #45): This computer keeps its line; one repository, worktree and agent merge below it", () => {
   const { lines } = buildTree({
     agents: [here("t1", "/w/r")],
     repos: R_REPOS(),
@@ -2846,7 +2970,8 @@ test("buildTree compress (TC10.10, AC11.1.5): This computer with one repository,
   });
   assert.deepEqual(cut(lines), [
     ["heading", 0, "cao-local", "machine:cao-local"],
-    ["merged-agent", 0, ["This computer", "r", "main"].join(PART_SEP), "t1"],
+    ["heading", 0, "This computer", "machine:"],
+    ["merged-agent", 1, ["r", "main"].join(PART_SEP), "t1"],
   ]);
 });
 
@@ -3165,7 +3290,7 @@ test("buildTree (U12 test 7, NFR3.2): ok, none, absent or an unknown cao gives n
   assert.deepEqual(dimKeys(plain.lines), []);
 });
 
-test("buildTree (U12 test 8): compressed, cao-local <dot> cao-s1 <dot> supervisor is dimmed; a merged normal line is not", () => {
+test("buildTree (U12 test 8, #45): compressed, cao-s1 <dot> supervisor is dimmed; the machine line and a merged normal line are not", () => {
   const caoTerms = team(sup("s1", { session: "cao-s1" }));
   const { lines } = buildTree({
     agents: [here("t1", "/f")],
@@ -3175,12 +3300,17 @@ test("buildTree (U12 test 8): compressed, cao-local <dot> cao-s1 <dot> superviso
   });
   const caoLine = lines.find((l) => lineHas(l, "cao:cao-s1"));
   assert.equal(caoLine.kind, "merged-agent");
-  assert.deepEqual(caoLine.parts, ["cao-local", "cao-s1", "supervisor"]);
+  assert.deepEqual(caoLine.parts, ["cao-s1", "supervisor"]);
+  assert.equal(caoLine.depth, 1);
   assert.equal(caoLine.dim, true);
+  const machine = lines.find((l) => l.key === "machine:cao-local");
+  assert.equal(machine.kind, "heading");
+  assert.equal(Object.hasOwn(machine, "dim"), false);
   const plain = lines.find((l) => lineHas(l, "dir:|/f"));
   assert.equal(plain.kind, "merged-agent");
   assert.equal(Object.hasOwn(plain, "dim"), false);
-  // a merged heading holding a cao: key (the CAO machine with only cao-s2's two-agent team)
+  // #45: the CAO machine with only cao-s2's two-agent team no longer merges into one heading: the machine line is
+  // not a CAO line, so not dimmed; the CAO session heading and its two agents are
   const two = buildTree({
     agents: [],
     caoTerms: team(sup("s2", { session: "cao-s2" }), sup("s3", { session: "cao-s2" })),
@@ -3190,7 +3320,8 @@ test("buildTree (U12 test 8): compressed, cao-local <dot> cao-s1 <dot> superviso
   assert.deepEqual(
     two.map((l) => [l.kind, l.key, l.dim]),
     [
-      ["merged-heading", "machine:cao-local", true],
+      ["heading", "machine:cao-local", undefined],
+      ["heading", "cao:cao-s2", true],
       ["agent", "agent:cao-local/s2", true],
       ["agent", "agent:cao-local/s3", true],
     ],
@@ -3215,7 +3346,7 @@ test("buildTree (U12 test 9, Q143 A): a sub-agent under a CAO worker, and its he
 
 test("buildTree (U12 test 10): a folded CAO session heading is dimmed; order and the mark do not change with cao", () => {
   const more = { folds: { "cao:cao-A": true } };
-  const opts = { selection: "cao-A" };
+  const opts = { focus: "cao-local/w1" }; // #46: the focused worker under the folded heading marks the heading
   const plain = u12Build(opts, more);
   const stale = u12Build({ ...opts, cao: "stale" }, more);
   assert.deepEqual(stale.order, plain.order);
@@ -3278,4 +3409,147 @@ test("buildTree (U12 test 13, FR12.4): no agents, cao-local configured: the empt
       lines: [heading("machine:cao-local", "cao-local", 0), EMPTY],
       order: [],
     });
+});
+
+// ---------- #45: a machine heading keeps its own line (FR1.1-FR1.5) ----------
+const SOC = "/w/soc2-w3";
+const socRepos = () => new Map([[`|${SOC}`, facts(`${SOC}/.git`, SOC, "target-legal")]]);
+
+test("buildTree compress (#45, FR1.1, FR1.2): a machine heading with one child chain keeps its own line; the chain merges one deeper", () => {
+  const two = buildTree({
+    agents: [here("t1", SOC), here("t2", SOC)],
+    repos: socRepos(),
+    machines: M(null, "cao-local"),
+    options: { compress: true },
+  }).lines;
+  assert.deepEqual(cut(two), [
+    ["heading", 0, "cao-local", "machine:cao-local"],
+    ["heading", 0, "This computer", "machine:"],
+    ["merged-heading", 1, ["soc2-w3", "target-legal"].join(PART_SEP), `repo:${SOC}/.git`],
+    ["agent", 2, "t1", "t1"],
+    ["agent", 2, "t2", "t2"],
+  ]);
+  assert.deepEqual(two[1], heading("machine:", "This computer", 0));
+  const one = buildTree({
+    agents: [here("t1", SOC)],
+    repos: socRepos(),
+    machines: M(null, "cao-local"),
+    options: { compress: true },
+  }).lines;
+  assert.deepEqual(cut(one).slice(1), [
+    ["heading", 0, "This computer", "machine:"],
+    ["merged-agent", 1, ["soc2-w3", "target-legal"].join(PART_SEP), "t1"],
+  ]);
+  assert.deepEqual(one[2].keys, [`repo:${SOC}/.git`, `wt:${SOC}`]);
+});
+
+test("compressLines (#45, FR1.1, FR1.2): a machine: heading with one heading child does not join; a plain heading still joins", () => {
+  const agentAt = (depth) => ({ key: "agent:a", kind: "agent", parts: ["a"], depth, mark: "dot", target: { address: "a", hasPane: true } });
+  const out = compressLines([heading("machine:m2", "m2", 0), heading("repo:x", "x", 1), agentAt(2)]);
+  assert.deepEqual(cut(out), [
+    ["heading", 0, "m2", "machine:m2"],
+    ["merged-agent", 1, "x", "a"],
+  ]);
+  assert.deepEqual(out[1].keys, ["repo:x"]);
+  const plain = compressLines([heading("repo:y", "y", 0), heading("wt:y", "main", 1), agentAt(2)]);
+  assert.deepEqual(cut(plain), [["merged-agent", 0, ["y", "main"].join(PART_SEP), "a"]]);
+});
+
+test("buildTree compress (#45, FR1.3): one machine only, no headings: the tree is as it was", () => {
+  const input = { agents: [here("t1", SOC)], repos: socRepos(), options: { compress: true } };
+  const { lines } = buildTree({ ...input, machines: M(null) });
+  assert.deepEqual(cut(lines), [["merged-agent", 0, ["soc2-w3", "target-legal"].join(PART_SEP), "t1"]]);
+  assert.deepEqual(lines, buildTree(input).lines);
+});
+
+test("buildTree compress (#45, FR1.4): a folded machine heading hides everything below it", () => {
+  const { lines, order } = buildTree({
+    agents: [here("t1", SOC)],
+    repos: socRepos(),
+    machines: M(null, "cao-local"),
+    folds: { "machine:": true },
+    options: { compress: true },
+  });
+  assert.deepEqual(cut(lines), [
+    ["heading", 0, "cao-local", "machine:cao-local"],
+    ["heading", 0, "This computer", "machine:"],
+  ]);
+  assert.equal(lines[1].folded, true);
+  assert.deepEqual(order, ["t1"]);
+});
+
+// ---------- #46: the focused agent's line is marked (FR2.1-FR2.10) ----------
+// options.focus: the focused address (focused().shown, else focused().terminal), matched to target.address exactly.
+const focusMarks = (more, focus) => marked(u6Lines({ ...more, options: { ...more?.options, focus } }));
+
+test("buildTree (#46, FR2.1, FR2.3): the line whose target.address is the focus is marked, whatever its kind; no other line", () => {
+  assert.deepEqual(focusMarks({}, "t1"), [["agent:t1", true]], "a normal agent");
+  assert.deepEqual(focusMarks({}, "cao-local/sa"), [["agent:cao-local/sa", true]], "a CAO supervisor");
+  assert.deepEqual(focusMarks({}, "cao-local/wa1"), [["agent:cao-local/wa1", true]], "a CAO worker");
+  const sub = subWorld({ ...W1(), options: { focus: "h1" } }).lines;
+  assert.deepEqual(marked(sub), [["agent:h1", true]], "a sub-agent");
+  const one = buildTree({ agents: [here("t1", "/w/r")], repos: R_REPOS(), options: { compress: true, focus: "t1" } }).lines;
+  assert.deepEqual(
+    one.filter((l) => l.marked === true).map((l) => [l.kind, l.target.address]),
+    [["merged-agent", "t1"]],
+    "a merged agent line",
+  );
+  assert.equal(one.filter((l) => Object.hasOwn(l, "marked")).length, 1);
+});
+
+test("buildTree (#46, FR2.3): exact equality only: t3 and cao-local/t3 are two terminals", () => {
+  assert.deepEqual(focusMarks({}, "sa"), [], "a bare id does not mark cao-local/sa");
+  assert.deepEqual(focusMarks({}, "cao-local/t1"), [], "a full id does not mark t1");
+});
+
+test("buildTree (#46, FR2.4, FR2.8): options.selection marks nothing any more", () => {
+  assert.deepEqual(marked(u6Lines({ options: { selection: "cao-B" } })), []);
+  assert.deepEqual(marked(u6Lines({ options: { selection: "cao-A", focus: "t2" } })), [["agent:t2", true]]);
+});
+
+test("buildTree (#46, FR2.5, FR2.10): focus null, empty, not a string or naming no line: no mark", () => {
+  for (const focus of [null, undefined, "", 7, "nobody"]) assert.deepEqual(focusMarks({}, focus), [], String(focus));
+});
+
+test("buildTree (#46, FR2.6): under a folded heading the heading is marked; under a folded merged heading that line", () => {
+  assert.deepEqual(focusMarks({ folds: { "cao:cao-A": true } }, "cao-local/wa1"), [["cao:cao-A", true]]);
+  const agents = [here("t1", "/w/r"), here("t2", "/w/r")];
+  const lines = buildTree({ agents, repos: R_REPOS(), folds: { "wt:/w/r": true }, options: { compress: true, focus: "t2" } }).lines;
+  assert.deepEqual(
+    lines.map((l) => [l.kind, l.key, l.folded, l.marked]),
+    [["merged-heading", "repo:/w/r/.git", true, true]],
+  );
+});
+
+test("buildTree (#46, FR2.6, R-08): a sub-agent hidden by a helpers fold marks its helpers line, never the blocked sibling shown above it", () => {
+  const { lines } = subWorld({ ...W1(), options: { helpers: "folded", focus: "h1" } });
+  assert.deepEqual(
+    lines.map((l) => l.target?.address ?? l.key),
+    ["dir:|/f", "t6", "helpers:t6", "h2"],
+    "h2 (blocked) stays shown above the hidden h1",
+  );
+  assert.deepEqual(marked(lines), [["helpers:t6", true]]);
+  const compressed = subWorld({ ...W1(), options: { helpers: "folded", focus: "h1", compress: true } }).lines;
+  assert.deepEqual(marked(compressed), [["helpers:t6", true]], "compressed too");
+});
+
+test("buildTree (#46, FR2.6): a helper's own sub-agent hidden by its fold marks that helper's helpers line, its starter merged", () => {
+  const raw = [terminal("t6", { cwd: "/f" }), subRec("h1", "t6"), subRec("h9", "h1")];
+  const { lines } = subWorld({
+    agents: [named("t6")],
+    raw,
+    folds: {},
+    helperFolds: { h1: true },
+    options: { compress: true, focus: "h9" },
+  });
+  assert.deepEqual(marked(lines), [["helpers:h1", true]]);
+});
+
+test("revealStep and revealTick (#46, FR2.9): a focus change is no reveal event and gives no keys", () => {
+  const s = revealStep(undefined, { type: "selection", raw: sel("cao-A") }).state;
+  assert.deepEqual(revealStep(s, { type: "focus", address: "t1" }).state, s);
+  const linesOf = linesStub(u6Lines({ options: { focus: "t1" } }));
+  const tick = revealTick(s, sel("cao-A"), linesOf);
+  assert.deepEqual(tick, { state: s, keys: [] });
+  assert.equal(linesOf.calls, 0);
 });

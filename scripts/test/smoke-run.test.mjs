@@ -4,8 +4,8 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { makeRoot } from "../smoke/iso.mjs";
-import { findSockets, smokeRun, stopProcesses } from "../smoke/run.mjs";
+import { makeRoot, newRun } from "../smoke/iso.mjs";
+import { findSockets, restartWindow, smokeRun, stopProcesses } from "../smoke/run.mjs";
 
 const made = [];
 after(() => made.forEach((r) => fs.rmSync(r, { recursive: true, force: true })));
@@ -297,4 +297,91 @@ test("the cleanup given to the signal handler stops everything once, however oft
   await cleanup();
   assert.equal(stops(), 3);
   assert.equal(fs.existsSync(r.root), false);
+});
+
+// T13 (#47 R-02): a run with sway (500), the app (501) and the pointer helper (502); the app's next start gets 600.
+// statusUp: how many herdr-app status reads fail before one answers; alive(pid) as the test says.
+function restartRig({ statusFails = 0 } = {}) {
+  const run = { ...newRun(makeRootFn()), pids: [500, 501, 502], appPid: 501 };
+  const calls = [];
+  const kills = [];
+  let reads = 0;
+  const runIsoFn = (r, cmd, args, opts = {}) => {
+    calls.push(`${cmd}${args.length ? ` ${args.join(" ")}` : ""}${opts.bg ? " &" : ""}`);
+    if (opts.bg) {
+      r.pids.push(600);
+      return { pid: 600 };
+    }
+    return cmd === "herdr-app" && args[0] === "status" && reads++ < statusFails ? { status: 1, stdout: "" } : { status: 0, stdout: "{}" };
+  };
+  const deps = {
+    runIsoFn,
+    sleep: async () => {},
+    kill: (pid, sig) => kills.push([pid, sig]),
+    envOf: () => ({ XDG_RUNTIME_DIR: path.join(run.root, "run") }),
+  };
+  return { run, calls, kills, deps };
+}
+
+test("restartWindow ends only the run's own app pid, waits until it is gone, and starts the app again until status answers", async () => {
+  const g = restartRig({ statusFails: 2 });
+  const asked = [];
+  let gone = false;
+  await restartWindow(g.run, {
+    ...g.deps,
+    kill: (pid, sig) => (g.kills.push([pid, sig]), (gone = true)),
+    alive: (pid) => (asked.push(pid), !gone),
+  });
+  assert.deepEqual(g.kills, [[501, "SIGTERM"]]);
+  assert.ok(asked.length > 0 && asked.every((p) => p === 501));
+  assert.deepEqual(g.calls, ["herdr-app &", "herdr-app status", "herdr-app status", "herdr-app status"]);
+  assert.deepEqual(g.run.pids, [500, 502, 600]);
+  assert.equal(g.run.appPid, 600);
+  // run.json drops the ended pid before the new start (the real runIso writes it again with 600)
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(g.run.root, "run.json"), "utf8")).pids, [500, 502]);
+});
+
+test("restartWindow refuses an app pid that is not the run's own: nothing is signalled or started", async () => {
+  const g = restartRig();
+  g.deps.envOf = () => ({ XDG_RUNTIME_DIR: "/run/user/1000" });
+  await assert.rejects(restartWindow(g.run, { ...g.deps, alive: () => true }), /refused.*501.*not this run's/);
+  assert.deepEqual(g.kills, []);
+  assert.deepEqual(g.calls, []);
+  assert.deepEqual(g.run.pids, [500, 501, 502]);
+  const none = restartRig();
+  none.run.appPid = null;
+  await assert.rejects(restartWindow(none.run, { ...none.deps, alive: () => true }), /refused/);
+  assert.deepEqual(none.kills, []);
+});
+
+test("restartWindow throws when the app pid does not end within 30 s; no second app starts", async () => {
+  const g = restartRig();
+  await assert.rejects(restartWindow(g.run, { ...g.deps, alive: () => true }), /herdr-app pid 501 did not end within 30 s/);
+  assert.deepEqual(g.kills, [[501, "SIGTERM"]]);
+  assert.deepEqual(g.calls, []);
+});
+
+test("smokeRun hands the cases a restartWindow for its own app pid; teardown then ends the new app", async () => {
+  const w = world();
+  w.deps.alive = () => false;
+  w.deps.runCasesFn = async (run, ctx) => {
+    await ctx.restartWindow();
+    return [{ id: "T13", status: "ok", problems: [], notes: [] }];
+  };
+  const r = await smokeRun(w.deps);
+  assert.deepEqual(r.problems, []);
+  assert.equal(w.calls.filter((c) => c.cmd === "herdr-app" && c.bg).length, 2);
+  // the app (501) ended by the restart; then the new app (503), the pointer helper (502) and sway (500)
+  assert.deepEqual(w.kills, [
+    [501, "SIGTERM"],
+    [503, "SIGTERM"],
+    [502, "SIGTERM"],
+    [500, "SIGTERM"],
+  ]);
+});
+
+test("smokeRun passes the fixture flows' count to the cases", async () => {
+  const w = world();
+  await smokeRun(w.deps);
+  assert.equal(w.calls.find((c) => c.cmd === "cases").ctx.flows, 1);
 });

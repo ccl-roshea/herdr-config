@@ -277,7 +277,12 @@ test("tree.json holds the CAO blocks where the spec puts them, with cao.json's p
   assert.deepEqual(nodeOf(tree, "cao-sessions").size, { weight: 1 });
   assert.deepEqual(
     nodeOf(tree, "work").children.map((c) => c.id),
-    ["tabs", "work-body", "status"],
+    ["top-bar", "work-body", "status"],
+    "#47: the tabs block's slot is the top-bar row",
+  );
+  assert.deepEqual(
+    nodeOf(tree, "top-bar").children.map((c) => c.id),
+    ["tabs", "cao-tree-bar"],
   );
   assert.deepEqual(nodeOf(tree, "status").size, { px: 28 });
   assert.deepEqual(
@@ -410,7 +415,18 @@ test("TL6.5: treeSessions true, false or null on any block but cao-sessions fail
   const ids = modBlocks(readRepo("layouts/tree.json"))
     .map((b) => b.id)
     .filter((id) => id !== "cao-sessions");
-  assert.deepEqual(ids, ["sidebar-top", "spaces", "agents", "sidebar-footer", "tabs", "files", "changes", "cao-window-panel", "status"]);
+  assert.deepEqual(ids, [
+    "sidebar-top",
+    "spaces",
+    "agents",
+    "sidebar-footer",
+    "tabs",
+    "cao-tree-bar", // #47
+    "files",
+    "changes",
+    "cao-window-panel",
+    "status",
+  ]);
   for (const id of ids)
     for (const value of [true, false, null]) {
       const problems = checkTree(
@@ -431,6 +447,90 @@ test("TL6.4: cao.json with treeSessions on any block fails", () => {
   assert.deepEqual(checkCaoBlocks(layout(brand, block("s", "cao-window-side", { machine: "cao-local", treeSessions: false })), all), [
     "s: treeSessions is set; only layouts/tree.json sets it",
   ]);
+});
+
+// ---------- #47: the top bar's row, sheet-tabs then cao-tree-bar (FR3.1-FR3.9) ----------
+const topBar = (t) => nodeOf(t, "top-bar");
+const treeBar = (t) => nodeOf(t, "cao-tree-bar");
+
+test("#47: the real tree.json's top-bar row holds the fixture's tabs block (weight 1), then cao-tree-bar; it passes", () => {
+  const tree = readRepo("layouts/tree.json");
+  const fixtureTabs = nodeOf(readRepo(FIXTURE), "tabs");
+  assert.deepEqual(
+    nodeOf(tree, "work").children.map((c) => c.id),
+    ["top-bar", "work-body", "status"],
+  );
+  assert.equal(topBar(tree).type, "row");
+  assert.deepEqual(topBar(tree).size, fixtureTabs.size, "the row takes the tabs block's 46 px");
+  assert.deepEqual(
+    topBar(tree).children.map((c) => c.id),
+    ["tabs", "cao-tree-bar"],
+  );
+  assert.deepEqual(nodeOf(tree, "tabs"), { ...fixtureTabs, size: { weight: 1 } }, "sheet-tabs as Herdr ships it, never patched");
+  const { treeSessions, ...sessionsProps } = nodeOf(tree, "cao-sessions").content.props;
+  assert.equal(treeSessions, true);
+  assert.deepEqual(treeBar(tree), {
+    id: "cao-tree-bar",
+    type: "block",
+    size: { px: 210 },
+    window_drag: true,
+    content: { mod: "cao-window-side", props: { ...sessionsProps, section: "bar" } },
+  });
+  assert.deepEqual(checkTree(tree), []);
+});
+
+test("#47 (FR3.6): a tabs block in the row that differs from the fixture's, other than its size, fails rule 1", () => {
+  for (const change of [
+    (t) => (nodeOf(t, "tabs").content = { mod: "sheet-tabs", props: { x: 1 } }),
+    (t) => (nodeOf(t, "tabs").window_drag = false),
+    (t) => (nodeOf(t, "tabs").content.mod = "cao-window-tabs"),
+  ]) {
+    const problems = checkTree(treeWith(change));
+    assert.ok(
+      problems.some((p) => /differs from test\/fixtures\/main-0\.1\.21\.json at .*tabs/.test(p)),
+      problems.join("\n"),
+    );
+  }
+  assert.ok(
+    checkTree(treeWith((t) => (topBar(t).size = { px: 50 }))).some((p) => /differs from .* at .*tabs.*size/.test(p)),
+    "the row's size is the tabs block's",
+  );
+});
+
+test("#47 (FR3.1, FR3.5, FR3.7): cao-tree-bar missing, not cao-window-side, not section bar or not window_drag fails", () => {
+  const gone = checkTree(treeWith((t) => (topBar(t).children = topBar(t).children.filter((c) => c.id !== "cao-tree-bar"))));
+  assert.ok(gone.includes('no block "cao-tree-bar" in the top-bar row'), gone.join("\n"));
+  const noRow = checkTree(treeWith((t) => (nodeOf(t, "work").children[0] = nodeOf(readRepo(FIXTURE), "tabs"))));
+  assert.ok(noRow.includes('no block "cao-tree-bar" in the top-bar row'), noRow.join("\n"));
+  assert.ok(
+    checkTree(treeWith((t) => (treeBar(t).content.mod = "cao-window-tabs"))).includes(
+      "cao-tree-bar: runs cao-window-tabs, want cao-window-side",
+    ),
+  );
+  assert.deepEqual(checkTree(treeWith((t) => (treeBar(t).content.props.section = "sessions"))), [
+    'cao-tree-bar: section is "sessions", want "bar"',
+  ]);
+  assert.deepEqual(checkTree(treeWith((t) => delete treeBar(t).window_drag)), ["cao-tree-bar: window_drag is not true"]);
+  assert.deepEqual(checkTree(treeWith((t) => (treeBar(t).content.props.quietMinutes = 1))), [
+    "cao-tree-bar: prop quietMinutes differs from cao-sessions",
+  ]);
+});
+
+test("#47: cao-tree-bar setting treeSessions still fails: one mod shows and hides the panel", () => {
+  for (const value of [true, false])
+    assert.deepEqual(checkTree(treeWith((t) => (treeBar(t).content.props.treeSessions = value))), [
+      "cao-tree-bar: treeSessions is set; only cao-sessions sets it",
+    ]);
+});
+
+// main is Herdr's own layout (the fixture), not shipped here
+test("#47 (FR3.8): layouts main, focus and cao stay as they were: no top-bar, no cao-tree-bar", () => {
+  for (const f of [FIXTURE, "layouts/focus.json", "layouts/cao.json"]) {
+    const l = readRepo(f);
+    assert.equal(nodeOf(l, "top-bar"), undefined, f);
+    assert.equal(nodeOf(l, "cao-tree-bar"), undefined, f);
+  }
+  assert.deepEqual(checkCao(readRepo("layouts/cao.json")), []);
 });
 
 test("the real layouts/cao.json passes", () => {

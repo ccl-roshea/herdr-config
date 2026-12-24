@@ -29,7 +29,9 @@
 // read again before a click writes, at most 500); the start state is the layout option helpers (layoutOptions(), read
 // in render). A sub-agent with no pane is peeked at and stays out of the agent order; a kept one (pane) focuses and
 // keeps its tree place in the order, also while folded.
-// U6: the selected CAO session (caowin.selection, read only) marks its team's heading with the selected background.
+// #46: the focused agent's line (focused().shown, else focused().terminal, matched exactly; buildTree's options.focus)
+// has the selected background; hidden by a fold, its nearest shown ancestor has it. Herdr renders again on each focus
+// change, so no timer or poll. U6: the selected CAO session (caowin.selection, read only) no longer marks a line.
 // A Sessions click (a new name, or a new `at` stamp) reveals that team, never on start: the heading and every heading
 // above it are removed from "tree-side.folds" (read again before the write; a failed write leaves the folds), then the
 // lines' scroll area scrolls its last line into view, then its heading, and writes the probe "tree-side.scroll"
@@ -68,10 +70,9 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import {
-  agents, terminals, run, theme, setShared, setAgentOrder, exec, hc, checking, window, home, props, shared, layoutOptions, machines,
+  agents, terminals, focused, run, theme, setShared, setAgentOrder, exec, hc, checking, window, home, props, shared, layoutOptions, machines,
 } from "herdr";
 import { shapeMark } from "./ui.js";
-import { sessionSelection } from "./agents.js";
 import {
   PART_SEP, REFRESH_MS, buildTree, caoFreshness, caoInput, capFolds, capHelpers, clickAction, contextLeft, dueHomes, dueLookups, dueReads,
   formatAge, hasSeconds, homeStep, lookupRepo, lookupStep, normalEntries, orderChanged, placeSubAgents, publishOrder,
@@ -284,8 +285,8 @@ export default class TreeSide extends View {
     return (merged ? text.text_ellipsis_middle() : text.truncate()).child(line.parts.join(PART_SEP));
   }
 
-  // Headings, (U7) merged headings and (U9) helpers lines: a marker, the label, a click that folds or unfolds. U6: a
-  // marked heading (the selected CAO session's) has the selected background.
+  // Headings, (U7) merged headings and (U9) helpers lines: a marker, the label, a click that folds or unfolds. #46: a
+  // marked heading (over the focused agent, hidden by its fold) has the selected background.
   headingView(t, line) {
     return h_flex().id(`tree-${line.key}`).h(22).pr(8).pl(8 + line.depth * 14).gap(6).items_center().text_size(12).rounded(6)
       .when(line.marked === true, (e) => e.bg(t.selected))
@@ -322,8 +323,8 @@ export default class TreeSide extends View {
   }
 
   // Agent and (U7) merged agent lines: the text, the mark, the context column; a click focuses or peeks. A merged agent
-  // line has no fold [Q117 A]. U6/U7: a marked one (`cao-A \u00b7 supervisor`, the selected CAO session) has the selected
-  // background, as a heading.
+  // line has no fold [Q117 A]. #46: a marked one (the focused agent's line) has the selected background, as a
+  // heading.
   lineView(t, line, now) {
     if (line.kind === "heading" || line.kind === "merged-heading" || line.kind === "helpers") return this.headingView(t, line);
     if (line.kind === "empty") return this.emptyView(t, line);
@@ -364,7 +365,7 @@ export default class TreeSide extends View {
     const caoNow = caoFreshness({ cao: shared("caowin.cao"), now, sawCheck: this.sawCheck });
     this.sawCheck = caoNow.sawCheck;
     // folder headings are drawn as U2's headings (headingView); an unknown home names no folder `~`
-    // U6: options.selection marks the selected CAO session's heading (Q104 A)
+    // #46: options.focus marks the focused agent's line (FR2.2: focused().shown, else focused().terminal)
     const input = {
       agents: entries, caoTerms: terms, context, repos: this.repos, home: typeof h === "string" && h !== "" ? h : null,
       // U10: the machine level (machine headings, remote keys, remote homes) and the CAO machine's name
@@ -375,7 +376,7 @@ export default class TreeSide extends View {
       options: {
         compress: true,   // U7: one-child chains on one line, also in the reveal's build (it spreads input)
         helpers: typeof layoutOptions === "function" ? layoutOptions()?.helpers : undefined,
-        selection: sessionSelection(shared(SELECTION_KEY))?.name ?? null,
+        focus: focused()?.shown ?? focused()?.terminal ?? null,
         cao: caoNow.state,   // U12: unreachable or stale dims the CAO lines (Q143 A)
       },
     };
