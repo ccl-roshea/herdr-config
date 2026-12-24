@@ -14,6 +14,9 @@
 // itself), shows the sidebar (the panel stays), then restarts the scratch Herdr (ctx.restartWindow): the panel is hidden.
 // #48: T13, sidebar still hidden after the press, adds a flow on the fake server (POST /flows through ctx.fetchFn) and
 // waits for the list to show it with no press (the bar's own poll), then counts the GET /flows of the hand-over.
+// #48 revision 1: before the hand-over, T13 takes the fake server down (fake.down), presses the bar's Workflows (its one
+// fetch fails), brings the server back (fake.up) with a new workflow and waits up to 70 s for the list to show it with
+// no press (the bar's retry and the Workflows refresh), then presses Schedules again for the hand-over.
 // #51: T14 (last before C4; the Sessions highlight needs no CAO call) focuses an agent of each of two CAO sessions and a
 // plain agent, and reads caowin.sessionsMark, the session the Sessions block highlights; the stored selection and the
 // folds never change.
@@ -1889,6 +1892,22 @@ export function refreshProblems(shared, name) {
   const rows = shared["caowin.flowsView"]?.rows;
   return Array.isArray(rows) && rows.some((r) => r?.name === name) ? [] : [`caowin.flowsView has no row ${name}`];
 }
+// #48 revision 1 (T13, FR2.1, FR2.2): the workflow T13 adds once the fake server is back, and how long the Workflows
+// list may take to show it with no press: the workflows due interval from the failed load (WORKFLOW_POLL_MS, 60 s,
+// lib/workflows.js) and a margin.
+export const T13_WORKFLOW = "t13-retry";
+const T13_RETRY_MS = 70_000;
+const WORKFLOWS_OPEN = { open: true, list: "workflows" };
+// T13 (FR2.2): caowin.workflowsView says the server is unreachable (the press's one fetch failed and was published).
+export function wfDownProblems(shared) {
+  const u = shared["caowin.workflowsView"]?.unreachable;
+  return u === true ? [] : [`caowin.workflowsView.unreachable is ${JSON.stringify(u ?? null)}, wanted true`];
+}
+// T13 (FR2.1, FR2.2): caowin.workflowsView lists name (a load after the server came back, published with no press).
+export function wfRetryProblems(shared, name) {
+  const rows = shared["caowin.workflowsView"]?.rows;
+  return Array.isArray(rows) && rows.some((r) => r?.name === name) ? [] : [`caowin.workflowsView has no row ${name}`];
+}
 // T13 (FR2.3): the requests of a hand-over window hold at most one GET /flows.
 export function handoverProblems(requests) {
   const n = requests.filter((r) => r.method === "GET" && r.path === "/flows").length;
@@ -1914,7 +1933,9 @@ const restartedCheck = (ctx) => () => {
 
 // T13 steps (server up, before C3): tree with the panel closed; the left sidebar hidden (T12's R-07 way); the bar's
 // Schedules loads the list by itself (R-01, shot T13-hidden); #48: a flow added on the fake server shows in the list
-// within 35 s with no press (FR2.1, shot T13-refresh); the sidebar shown again, the panel stays open for 5 s
+// within 35 s with no press (FR2.1, shot T13-refresh); revision 1: the server down, the bar's Workflows press fails
+// (shot T13-wf-down), the server back with t13-retry, the list shows it within 70 s with no press (FR2.1, FR2.2, shot
+// T13-wf-retry), Schedules pressed again; the sidebar shown again, the panel stays open for 5 s
 // (R-02 kept, shot T13-shown) with at most one GET /flows in those 5 s (FR2.3); the scratch Herdr restarted with the panel left open: the window where it was, the
 // panel hidden and caowin.rside closed (R-02 hidden, shot T13-restart).
 async function t13Steps(ctx, state) {
@@ -1945,6 +1966,24 @@ async function t13Steps(ctx, state) {
   problems = await poll(() => refreshProblems(readShared(ctx.run.root), T13_FLOW), ctx.sleep, T13_REFRESH_MS);
   shots.push(shot(ctx, "T13-refresh"));
   if (problems.length) return problems.map((p) => `left sidebar hidden, no press, ${T13_REFRESH_MS / 1000} s: ${p}`);
+  // revision 1: one wait proves a Workflows list refreshes with no press and loads after the server was down and back
+  await ctx.fake.down();
+  state.serverDown = true;
+  await click(ctx, AT.treeBar.workflows);
+  problems = await poll(() => [...t12PanelCheck(ctx, WORKFLOWS_OPEN), ...wfDownProblems(readShared(ctx.run.root))], ctx.sleep);
+  shots.push(shot(ctx, "T13-wf-down"));
+  if (problems.length) return problems.map((p) => `server down, the bar's Workflows pressed: ${p}`);
+  await ctx.fake.up();
+  state.serverDown = false;
+  await fakeCall(ctx, "POST", "/workflows", { name: T13_WORKFLOW });
+  state.workflowAdded = true;
+  problems = await poll(() => wfRetryProblems(readShared(ctx.run.root), T13_WORKFLOW), ctx.sleep, T13_RETRY_MS);
+  shots.push(shot(ctx, "T13-wf-retry"));
+  if (problems.length) return problems.map((p) => `left sidebar hidden, server back, no press, ${T13_RETRY_MS / 1000} s: ${p}`);
+  // Schedules again: the hand-over below checks the flows list, as before revision 1
+  await click(ctx, AT.treeBar.flows);
+  problems = await poll(() => t12PanelCheck(ctx, FLOWS_OPEN), ctx.sleep);
+  if (problems.length) return problems.map((p) => `Schedules pressed again: ${p}`);
   const beforeShow = ctx.fake.requests.length;
   sidebar(ctx, "show");
   state.sidebarHidden = false;
@@ -1968,16 +2007,23 @@ async function t13Steps(ctx, state) {
   return [...moved, ...problems.map((p) => `after the Herdr restart: ${p}`), ...shots.map((s) => s.problem).filter(Boolean)];
 }
 
-// T13: every outcome shows the left sidebar if hidden, closes an open list with its own bar button, removes the flow
-// it added on the fake server (#48) and switches back to cao; each step on its own.
+// T13: every outcome brings the fake server back up if T13 took it down (revision 1), shows the left sidebar if hidden,
+// closes an open list with its own bar button, removes the flow and the workflow it added on the fake server (#48) and
+// switches back to cao; each step on its own.
 async function t13(ctx) {
-  const state = { sidebarHidden: false, flowAdded: false };
+  const state = { sidebarHidden: false, flowAdded: false, serverDown: false, workflowAdded: false };
   let problems;
   try {
     problems = await t13Steps(ctx, state);
   } catch (e) {
     problems = [e.message];
   }
+  if (state.serverDown)
+    try {
+      await ctx.fake.up();
+    } catch (e) {
+      problems.push(e.message);
+    }
   if (state.sidebarHidden)
     try {
       sidebar(ctx, "show");
@@ -1988,6 +2034,12 @@ async function t13(ctx) {
   if (state.flowAdded)
     try {
       await fakeCall(ctx, "DELETE", `/flows/${T13_FLOW}`);
+    } catch (e) {
+      problems.push(e.message);
+    }
+  if (state.workflowAdded)
+    try {
+      await fakeCall(ctx, "DELETE", `/workflows/${T13_WORKFLOW}`);
     } catch (e) {
       problems.push(e.message);
     }

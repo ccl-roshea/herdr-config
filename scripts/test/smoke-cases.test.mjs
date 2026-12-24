@@ -54,6 +54,9 @@ import {
   refreshProblems,
   sessionsMarkProblems,
   T13_FLOW,
+  T13_WORKFLOW,
+  wfDownProblems,
+  wfRetryProblems,
   T14,
 } from "../smoke/cases.mjs";
 import { normalStandInArgs, quietArgs, secondMachineArgs, secondMachineRemoveArgs, standInArgs, subAgentArgs } from "../smoke/home.mjs";
@@ -917,6 +920,11 @@ function world(opts = {}) {
     // #48 (T13): the fake server's flow names (fetchFn POST / DELETE change them) and when the shown list last fetched
     flowNames: ["daily"],
     flowsAt: -Infinity,
+    // #48 revision 1 (T13): caowin.workflowsView as the bar copy publishes it, the fake server's workflow names
+    // (fetchFn POST / DELETE change them) and when the bar last tried to load the list (a failed load counts)
+    workflowsView: { rows: [], at: 1 },
+    workflowNames: [],
+    workflowsAt: -Infinity,
     // #51 (T14): caowin.sessionsMark as the Sessions copy writes it in tree (kept as last written elsewhere)
     sessionsMark: null,
   };
@@ -935,7 +943,15 @@ function world(opts = {}) {
   const sessionCalls = [];
   const TOAST_MS = 8_000;
   const toast = (delay = 0) => ui.toasts.push({ from: clock + delay, until: clock + delay + TOAST_MS });
-  const fake = { downed: false, url: "http://fake.invalid", requests: [], launched: [], down: async () => (fake.downed = true) };
+  // #48 revision 1: up() brings the server back after down()
+  const fake = {
+    downed: false,
+    url: "http://fake.invalid",
+    requests: [],
+    launched: [],
+    down: async () => (fake.downed = true),
+    up: async () => (fake.downed = false),
+  };
   // #48 (T13): one GET /flows of the shown list, published with the fake server's flows at this clock
   const fetchFlows = () => {
     fake.requests.push({ method: "GET", path: "/flows", query: {}, body: null });
@@ -948,6 +964,20 @@ function world(opts = {}) {
     const open = ui.rside?.open === true && ui.rside.list === "flows";
     const off = opts.noBarPoll || opts.noBarFetch;
     if (ui.layout === "tree" && ui.sidebarHidden && open && !fake.downed && !off && clock - ui.flowsAt >= 30_000) fetchFlows();
+    // revision 1 (FR2.1, FR2.2): with Workflows open, every 60 s from the last try, failed or not (opts.noBarRetry: a bar
+    // that never tries again after a failed load)
+    const wfOpen = ui.rside?.open === true && ui.rside.list === "workflows";
+    const stuck = opts.noBarRetry && ui.workflowsView.unreachable === true;
+    if (ui.layout === "tree" && ui.sidebarHidden && wfOpen && !off && !stuck && clock - ui.workflowsAt >= 60_000) fetchWorkflows();
+  };
+  // revision 1: one try at GET /workflows and its runs: the server down, the view says unreachable and keeps its rows
+  // (applyOutcome); up, both requests and the fake server's workflows, at this clock
+  const fetchWorkflows = () => {
+    ui.workflowsAt = clock;
+    if (fake.downed) return void (ui.workflowsView = { ...ui.workflowsView, unreachable: true });
+    fake.requests.push({ method: "GET", path: "/workflows", query: {}, body: null });
+    fake.requests.push({ method: "GET", path: "/workflows/runs", query: {}, body: null });
+    ui.workflowsView = { rows: ui.workflowNames.map((name) => ({ name })), at: clock, unreachable: false };
   };
   // U7 (NFR Design review): tree-side.lines and tree-side.order come from the real buildTree(..., {compress: true}) on
   // the agents() and terminals() this scratch core would list, as tree-side's render builds them.
@@ -1116,7 +1146,7 @@ function world(opts = {}) {
         "caowin.rside": ui.rside,
         // opts.noViews: no list views, as while the server is down (T12 after C3)
         "caowin.flowsView": opts.noViews ? null : ui.flowsView,
-        "caowin.workflowsView": opts.noViews ? null : { rows: [], at: 1 },
+        "caowin.workflowsView": opts.noViews ? null : ui.workflowsView,
         "caowin.sessionsMark": ui.sessionsMark,
         ...(ui.scroll ? { "tree-side.scroll": ui.scroll } : {}),
       }),
@@ -1252,6 +1282,8 @@ function world(opts = {}) {
       // T13 (R-01): with the left sidebar hidden, a press that opens Schedules fetches GET /flows itself (the server up)
       // and publishes the view (opts.noBarFetch: no fetch)
       if (ui.rside.open && bar === "flows" && ui.sidebarHidden && !fake.downed && !opts.noBarFetch) fetchFlows();
+      // revision 1: a press that opens Workflows with the sidebar hidden tries GET /workflows (it fails while down)
+      if (ui.rside.open && bar === "workflows" && ui.sidebarHidden && !opts.noBarFetch) fetchWorkflows();
       return;
     }
     if (ui.layout === "tree" && !ui.form && !ui.help && pressTree(at)) return;
@@ -1460,6 +1492,9 @@ function world(opts = {}) {
       if (opts.fakeCallFails) return { ok: false, status: 500 };
       if (init.method === "POST" && u.pathname === "/flows") ui.flowNames.push(JSON.parse(init.body).name);
       if (init.method === "DELETE") ui.flowNames = ui.flowNames.filter((n) => `/flows/${n}` !== u.pathname);
+      // revision 1: POST /workflows adds a name, DELETE /workflows/<name> removes it
+      if (init.method === "POST" && u.pathname === "/workflows") ui.workflowNames.push(JSON.parse(init.body).name);
+      if (init.method === "DELETE") ui.workflowNames = ui.workflowNames.filter((n) => `/workflows/${n}` !== u.pathname);
       return { ok: true, status: init.method === "POST" ? 201 : 200 };
     },
     now: () => clock,
@@ -1602,7 +1637,9 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   assert.ok(fs.existsSync(path.join(w.options.shotDir, "C6-esc.png")));
   // C7 reached the server with the typed name and the first fixture profile; the stored name is in caowin.colors.
   // T13's bar press with the sidebar hidden fetched GET /flows (T12's, after C3, reaches no server); #48: T13 added its
-  // flow, the bar's poll fetched it with no press, the shown sidebar's hand-over fetched once, T13's finally removed it
+  // flow, the bar's poll fetched it with no press; revision 1: the Workflows press while down reached no server, T13
+  // added its workflow once the server was back, the bar's retry loaded it with no press, Schedules again fetched;
+  // the shown sidebar's hand-over fetched once, T13's finally removed the flow and the workflow
   assert.deepEqual(
     w.fake.requests.map((r) => [r.method, r.path, r.query.session_name, r.query.agent_profile]),
     [
@@ -1610,12 +1647,27 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
       ["GET", "/flows", undefined, undefined],
       ["POST", "/flows", undefined, undefined],
       ["GET", "/flows", undefined, undefined],
+      ["POST", "/workflows", undefined, undefined],
+      ["GET", "/workflows", undefined, undefined],
+      ["GET", "/workflows/runs", undefined, undefined],
+      ["GET", "/flows", undefined, undefined],
       ["GET", "/flows", undefined, undefined],
       ["DELETE", `/flows/${T13_FLOW}`, undefined, undefined],
+      ["DELETE", `/workflows/${T13_WORKFLOW}`, undefined, undefined],
     ],
   );
   assert.deepEqual(w.ui.flowNames, ["daily"], "T13 left the fake server's flows as it found them");
-  for (const f of ["T13-hidden.png", "T13-refresh.png", "T13-shown.png", "T13-restart.png", "T13.png"])
+  assert.deepEqual(w.ui.workflowNames, [], "T13 left the fake server's workflows as it found them");
+  assert.equal(w.fake.downed, true, "C3 took the server down after T13 brought it back");
+  for (const f of [
+    "T13-hidden.png",
+    "T13-refresh.png",
+    "T13-wf-down.png",
+    "T13-wf-retry.png",
+    "T13-shown.png",
+    "T13-restart.png",
+    "T13.png",
+  ])
     assert.ok(fs.existsSync(path.join(w.options.shotDir, f)), f);
   assert.ok("cao-c7-smoke" in readShared(w.run.root)["caowin.colors"]);
   assert.ok(
@@ -2604,7 +2656,7 @@ test("T11 (U12, Q146 B): after C3, n11 on cao-local and cao-t11's s11c; since ri
   const r = byId(await runCases(w.run, w.options));
   assert.deepEqual(r.T11.problems, []);
   assert.equal(r.C3.status, "ok");
-  assert.equal(downs, 2, "C3 brings the server down; T11 calls down again (returns at once)");
+  assert.equal(downs, 3, "T13 takes it down and back up (revision 1); C3 brings the server down; T11 calls down again (returns at once)");
   const calls = t11Calls(w);
   assert.deepEqual(calls[0], [
     "herdr-app",
@@ -2674,8 +2726,8 @@ test("T12: m2 added, n12m, n12c, n12l and s12c; the focus moved by a click and t
   const { flows, workflows } = AT.treeBar;
   assert.deepEqual(
     w.moves.filter((m) => m[1] === flows[1] && (m[0] === flows[0] || m[0] === workflows[0])),
-    [flows, flows, workflows, workflows, flows, flows],
-    "T13: Schedules once (the restart closed the panel); T12: Schedules, Workflows, Workflows; then Schedules with the sidebar hidden, and again to close",
+    [flows, workflows, flows, flows, workflows, workflows, flows, flows],
+    "T13: Schedules, Workflows (revision 1), Schedules again (the restart closed the panel); T12: Schedules, Workflows, Workflows; then Schedules with the sidebar hidden, and again to close",
   );
   assert.equal(w.ui.rside?.open === true, false, "panel closed");
   assert.ok(calls.some((c) => c[0] === "hc" && c.join(" ") === ["hc", ...secondMachineRemoveArgs()].join(" ")));
@@ -2838,11 +2890,13 @@ test("T13 (#47): the bar's Schedules with the sidebar hidden loads the list; sho
     "restart",
     "layout.switch cao",
   ]);
-  // the press's fetch, then (#48) the bar's poll of the added flow with no press, then the hand-over's one fetch
-  assert.equal(w.fake.requests.filter((q) => q.method === "GET" && q.path === "/flows").length, 3);
-  // T13's one press, then T12's three Schedules presses
-  assert.equal(barFlowsPresses(w), 4);
-  for (const f of ["T13-refresh.png", "T13-shown.png"]) assert.ok(fs.existsSync(path.join(w.options.shotDir, f)), f);
+  // the press's fetch, then (#48) the bar's poll of the added flow with no press, (revision 1) Schedules pressed again
+  // after the Workflows retry, then the hand-over's one fetch
+  assert.equal(w.fake.requests.filter((q) => q.method === "GET" && q.path === "/flows").length, 4);
+  // T13's two Schedules presses, then T12's three
+  assert.equal(barFlowsPresses(w), 5);
+  for (const f of ["T13-refresh.png", "T13-wf-down.png", "T13-wf-retry.png", "T13-shown.png"])
+    assert.ok(fs.existsSync(path.join(w.options.shotDir, f)), f);
 });
 
 // #48 (FR2.1): a bar that does not poll (before #48) never shows the added flow: T13 fails after 35 s with the sidebar
@@ -2872,6 +2926,49 @@ test("T13 (#48): two GET /flows at the hand-over fail T13 before the restart; a 
   const f = world({ fakeCallFails: true });
   const rf = byId(await runCases(f.run, f.options));
   assert.deepEqual(rf.T13.problems, ["POST /flows on the fake CAO server answered 500"]);
+});
+
+// #48 revision 1 (FR2.1, FR2.2): a bar that never tries again after a failed load never shows the workflow added once
+// the server was back: T13 fails after 70 s with the sidebar still hidden, naming t13-retry; the finally brings nothing
+// up twice, removes the flow and the workflow, and switches back to cao; C3 still runs.
+test("T13 (#48 revision 1): a bar that never retries fails T13 naming t13-retry with no press; the finally cleans up", async () => {
+  const w = world({ noBarRetry: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.T13.problems, [`left sidebar hidden, server back, no press, 70 s: caowin.workflowsView has no row ${T13_WORKFLOW}`]);
+  assert.deepEqual(t13Steps(w), [
+    "layout.hide sidebar",
+    "layout.switch cao",
+    "layout.switch tree",
+    "layout.show sidebar",
+    "layout.switch cao",
+  ]);
+  assert.ok(!w.fake.requests.some((q) => q.method === "GET" && q.path === "/workflows"), "no load of the list after the failure");
+  assert.deepEqual(w.ui.workflowNames, [], "the finally removed the workflow");
+  assert.deepEqual(w.ui.flowNames, ["daily"], "the finally removed the flow");
+  assert.equal(w.ui.rside?.open === true, false, "the finally closed the Workflows list");
+  assert.equal(r.C3.status, "ok");
+});
+
+// revision 1: a server that does not come down (the press's load succeeds) fails T13 on the Workflows view; the
+// finally still brings the server up and switches back to cao.
+test("T13 (#48 revision 1): a Workflows press whose load does not fail fails T13 on caowin.workflowsView.unreachable", async () => {
+  const w = world();
+  w.fake.down = async () => {};
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.T13.problems, ["server down, the bar's Workflows pressed: caowin.workflowsView.unreachable is false, wanted true"]);
+  assert.equal(t13Steps(w).at(-1), "layout.switch cao");
+  assert.deepEqual(w.ui.workflowNames, [], "nothing added");
+});
+
+test("wfDownProblems and wfRetryProblems (#48 revision 1): unreachable wanted; the added row wanted", () => {
+  assert.deepEqual(wfDownProblems({ "caowin.workflowsView": { rows: [], at: null, unreachable: true } }), []);
+  assert.deepEqual(wfDownProblems({ "caowin.workflowsView": { rows: [], unreachable: false } }), [
+    "caowin.workflowsView.unreachable is false, wanted true",
+  ]);
+  assert.deepEqual(wfDownProblems({}), ["caowin.workflowsView.unreachable is null, wanted true"]);
+  assert.deepEqual(wfRetryProblems({ "caowin.workflowsView": { rows: [{ name: "a" }, { name: "x" }] } }, "x"), []);
+  assert.deepEqual(wfRetryProblems({ "caowin.workflowsView": { rows: [{ name: "a" }] } }, "x"), ["caowin.workflowsView has no row x"]);
+  assert.deepEqual(wfRetryProblems({}, "x"), ["caowin.workflowsView has no row x"]);
 });
 
 test("refreshProblems and handoverProblems (#48): the added row, and at most one GET /flows", () => {
@@ -2991,7 +3088,7 @@ test("T13 (R-02): a panel that closes when the sidebar shows again fails T13; on
   const rk = byId(await runCases(k.run, k.options));
   assert.match(rk.T13.problems.join("; "), /after the Herdr restart: the selected bar button is flows, wanted none/);
   assert.match(rk.T13.problems.join("; "), /after the Herdr restart: block cao-window-panel is shown, wanted hidden/);
-  assert.equal(barFlowsPresses(k), 5, "the finally closed the panel with its own button");
+  assert.equal(barFlowsPresses(k), 6, "T13's two Schedules presses, the finally closed the panel with its own button, T12's three");
   assert.equal(t13Steps(k).at(-1), "layout.switch cao");
 });
 
@@ -3007,7 +3104,7 @@ test("T13: a restart that throws fails T13 with its reason; the finally closes t
     "restart",
     "layout.switch cao",
   ]);
-  assert.equal(barFlowsPresses(w), 5);
+  assert.equal(barFlowsPresses(w), 6, "T13's two Schedules presses and its finally's close, then T12's three");
   assert.equal(r.C3.status, "ok");
   const none = world();
   delete none.options.restartWindow;

@@ -390,7 +390,16 @@ function barPollProblems(source) {
   const first = methods.tick?.body.body[0];
   if (!first || source.slice(first.start, first.end) !== TICK_BAR) problems.push(`tick: does not open with ${TICK_BAR}`);
   if (!methods.tickBar) problems.push("tickBar: missing");
-  else if (!isGuard(methods.tickBar.body.body[0], ["listPolls"])) problems.push("tickBar: does not open with if (!this.listPolls) return");
+  else {
+    if (!isGuard(methods.tickBar.body.body[0], ["listPolls"])) problems.push("tickBar: does not open with if (!this.listPolls) return");
+    // Revision 1 (FR2.1, FR2.2): tickBar polls through barPollList and the existing pollers, with its own cx
+    const inBar = calls(methods.tickBar);
+    if (!inBar.some((c) => c.callee.type === "Identifier" && c.callee.name === "barPollList"))
+      problems.push("tickBar: does not call barPollList(");
+    for (const name of ["pollFlows", "pollWorkflows"])
+      if (!inBar.some((c) => isThisCall(c, new Set([name])) && c.arguments[0]?.type === "Identifier" && c.arguments[0].name === "cx"))
+        problems.push(`tickBar: does not call this.${name}(cx`);
+  }
   const ast = espree.parse(source, { ecmaVersion: "latest", sourceType: "module" });
   const timers = calls(ast).filter(
     (c) => c.callee.type === "MemberExpression" && c.callee.property.name === "every" && c.callee.object.property?.name === "timer",
@@ -401,4 +410,22 @@ function barPollProblems(source) {
 
 test("mods/cao-window-side/main.js (#48): the bar ticks on the Sessions timer line, tick hands it to guarded tickBar, two timers", () => {
   assert.deepEqual(barPollProblems(fs.readFileSync(path.join(repo, FILE), "utf8")), []);
+});
+
+// Revision 1 negative control: a copy of main.js whose tickBar lost each call fails, naming it; the rest of the file
+// (barView's press calls the same pollers) is left as it is, so only tickBar's calls count.
+test("samples (#48, revision 1): tickBar without barPollList(, this.pollFlows(cx or this.pollWorkflows(cx fails, naming each", () => {
+  const source = fs.readFileSync(path.join(repo, FILE), "utf8");
+  const bar = methodsOf(source).tickBar;
+  const body = source.slice(bar.start, bar.end);
+  const without = (from, to) => {
+    assert.ok(body.includes(from), `tickBar holds ${from}`);
+    return source.slice(0, bar.start) + body.replace(from, to) + source.slice(bar.end);
+  };
+  assert.deepEqual(barPollProblems(without("barPollList(", "Object.freeze(")), ["tickBar: does not call barPollList("]);
+  assert.deepEqual(barPollProblems(without("this.pollFlows(cx, this.model());", "void 0;")), ["tickBar: does not call this.pollFlows(cx"]);
+  assert.deepEqual(barPollProblems(without("this.pollWorkflows(cx, this.model());", "void 0;")), [
+    "tickBar: does not call this.pollWorkflows(cx",
+  ]);
+  assert.deepEqual(barPollProblems(without("this.pollFlows(cx,", "this.pollFlows(null,")), ["tickBar: does not call this.pollFlows(cx"]);
 });
