@@ -90,6 +90,12 @@ test("prepareHome also writes layout tree with caoPort pointed at the fake serve
   assert.equal(fs.readFileSync(path.join(repo, "layouts/tree.json"), "utf8"), treeBefore);
 });
 
+test("prepareHome (r2 U2) copies this repository's keys.json, so the window smoke test presses the real bindings", () => {
+  const root = scratch();
+  prepareHome(root, 45123, { repo });
+  assert.equal(fs.readFileSync(path.join(root, "app/keys.json"), "utf8"), fs.readFileSync(path.join(repo, "config/keys.json"), "utf8"));
+});
+
 test("a normal stand-in agent is a new Herdr space running sh that reports its state by OSC 7501, then sleeps", () => {
   const args = normalStandInArgs("tree-a", "working");
   assert.deepEqual(args.slice(0, 2), ["do", "space.new"]);

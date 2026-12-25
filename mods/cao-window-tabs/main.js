@@ -1,4 +1,4 @@
-// Changed by herdr-config from CAO v2.6.0 examples/herdr-app-cao-window: the wheel skips tabs whose terminal has no pane (wheelTarget, ticket #31).
+// Changed by herdr-config from CAO v2.6.0 examples/herdr-app-cao-window: the wheel skips tabs whose terminal has no pane (wheelTarget, ticket #31); (r2 U2) nextCommand() takes layout cao's keys: new opens the New CAO session dialog (openDialog, unless writesDisabled), schedules and workflows press the buttons.
 // The top bar: one 34 px block above the pane, always drawn, and the window's drag strip. Left: the
 // agent tabs of the focused session (its talkable agents plus pinned workers, tabViews), one tab for one shown agent
 // and none when no agent is shown, each named as CAO names the agent's tab (agentName), the conductor like the rest and with no tag of
@@ -17,12 +17,12 @@
 // Every CAO call goes through callCao; the pollers only read.
 import { View, div, svg } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { exec, spaces, terminals, focused, layout, run, theme, props, shared, setShared, checking, window, settings } from "herdr";
+import { exec, spaces, terminals, focused, layout, run, theme, props, shared, setShared, checking, window, settings, nextCommand } from "herdr";
 import { callCao } from "./cao.js";
 import { createStore } from "./store.js";
-import { programMark, crownIcon, focusTerminal, hasPane } from "./ui.js";
+import { programMark, crownIcon, focusTerminal, hasPane, openDialog } from "./ui.js";
 import { tabViews, CROWN_MARK } from "./agents.js";
-import { buildModel, shownBlock, applyOutcome } from "./logic.js";
+import { buildModel, shownBlock, applyOutcome, writesDisabled } from "./logic.js";
 import { flowRows, publishedFlows, flowsPollDue } from "./flows.js";
 import { workflowsPollDue, WORKFLOW_RUNS_LIMIT } from "./workflows-view.js";
 import { barButtonLabel, rsideStep, rsideLayoutStep, initialLayoutState, listView, initialSwipe, wheelTabStep, wheelTarget, topBarInset, sidebarHidden } from "./shell.js";
@@ -55,6 +55,17 @@ export default class CaoTabs extends View {
     this.wfSeen = this.store.get(KEYS.workflowsStamp);
     if (checking()) return;                         // a check renders once: no timers, no exec
     cx.timer.every(TICK_MS, (cx) => this.tick(cx));
+    // r2 U2 (D2, D4, D5): layout cao's keys, the same as the buttons. new opens the New CAO session dialog unless CAO
+    // wants auth (openDialog's lease refuses a second one); schedules / workflows press the buttons. Others ignored.
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand();
+        if (c === "new" && !writesDisabled(this.store.get("caowin.cao"))) openDialog({ kind: "new-session" });
+        else if (c === "schedules") this.press("flows");
+        else if (c === "workflows") this.press("workflows");
+        cx.notify();
+      }
+    });
   }
 
   // The focused session's shown agents, the address of the focused terminal and the index of the focused tab (-1 when none of the tabs is).

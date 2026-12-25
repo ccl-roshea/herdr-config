@@ -34,7 +34,7 @@ Job: hold the operator's Herdr configuration, and release it for `cfg` to instal
 |---|---|---|
 | `cao` | the CAO window: CAO sessions, their agents, Schedules and Workflows | v0.1.0 |
 | `focus` | one space at a time, with a status line | v0.2.0 |
-| `tree` | Herdr's `main` with the CAO sessions list, an Agents list (`tree-side`) and the CAO status bar | v0.3.0 |
+| `tree` | Herdr's `main` with the CAO sessions list, an Agents list (`tree-side`) and the CAO status bar; `ctrl-shift-a` swaps it with `main` | v0.3.0 |
 
 ### Install layout
 
@@ -77,14 +77,9 @@ the folder (Herdr writes its own type files into a mod folder). How to release: 
   (`moved files`): an unchanged file must keep that sha256, a changed one names its reason. It also runs the moved
   tests unchanged (`cfg command tests`: scratch git repositories, stub `herdr-app` and `hc`; skipped with a line when
   `bash`, `git` or `jq` is missing), and the mod check covers the five moved mods.
-- Changed in the move: `keys.json` adds the `ctrl-shift-a` swap between layouts `cao` and `main`, these two bindings
-  and nothing else (`cfg`'s cfg#168 adds the same ones):
-
-  ```
-  "layout:main": {"ctrl-shift-a": "layout.switch:cao"}
-  "layout:cao": {"ctrl-shift-a": "layout.switch:main"}
-  ```
-
+- Changed in the move: `keys.json` added the `ctrl-shift-a` swap between layouts `cao` and `main` (`cfg`'s cfg#168
+  added the same ones). Changed since (#44, #57): `ctrl-shift-a` goes `main` to `tree` and back, `cao` to `main`, and
+  `tree` and `cao` gain their own keys; `AGENTS.local.md` lists every binding, `moved-files.json` the reason.
   The Focus swap on `ctrl-shift-m` is unchanged. `AGENTS.local.md` says where each part is edited now. The
   marketplace is renamed. `test/cfg/record` checks this repository's marketplace instead of `cfg`'s declaration.
 - Stays in `cfg`: `settings.json`, the theme files, the darkman hook `20-herdr`, and the plugin's declaration

@@ -39,6 +39,8 @@ export function prepareHome(root, port, { repo = REPO } = {}) {
     const layout = JSON.parse(fs.readFileSync(path.join(repo, "layouts", name), "utf8"));
     fs.writeFileSync(path.join(app, "layouts", name), `${JSON.stringify(scratchLayout(layout, port), null, 2)}\n`);
   }
+  // r2 U2: this repository's key bindings, so the smoke test's key presses (T16) and `npm run window` use them
+  fs.copyFileSync(path.join(repo, "config", "keys.json"), path.join(app, "keys.json"));
   // Herdr runs an agent's argv in the interactive shell; zsh with no .zshrc would stop at its new-user menu.
   fs.writeFileSync(path.join(root, "home", ".zshrc"), "");
 }

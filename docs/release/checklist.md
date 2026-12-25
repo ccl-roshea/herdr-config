@@ -36,3 +36,5 @@ Wayland, by hand:
 - [ ] Layout `tree`, where agents run: an agent started after a `cd` sits under its live folder; a detached
       worktree shows its folder name, not a short commit. Day, night and e-ink; the supervisor runs it by script
       and pictures.
+- [ ] Keys: `ctrl-shift-a` main -> tree -> main, cao -> main; `ctrl-shift-s`/`h`/`u` in `tree` and `cao` as the buttons, one action a press. Day, night and e-ink; the supervisor runs it by script.
+- [ ] Keys: `alt-n`/`alt-p` in `tree` step top-level agents, wrapping, also from inside a CAO supervisor's peek; `alt-shift-n`/`p` every agent. Day, night and e-ink; the supervisor runs it by script.

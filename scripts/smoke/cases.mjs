@@ -23,6 +23,9 @@
 // #56: T15 (after T14) starts a shell in where/a, types `cd where/b` and a stand-in into it, and starts a stand-in in a
 // detached worktree target-legal: the first sits under folder b (its pane's live folder), the second under the
 // worktree heading target-legal (its folder name, not its short commit).
+// r2 U2: T16 (last before C4; it brings the fake server up for itself and takes it down again) presses the keys with wtype: ctrl-shift-a, S/H/U in tree (sidebar shown and hidden)
+// and cao, alt-n round tree-side.tops' heads (a no-pane CAO supervisor peeked, and alt-n pressed inside that peek steps
+// on), alt-p, alt-shift-n.
 import fs from "node:fs";
 import path from "node:path";
 import { runIso, stopScratchSession } from "./iso.mjs";
@@ -2394,6 +2397,235 @@ async function t15(ctx) {
   return [...problems, ...statusCheck("cao")(ctx)];
 }
 
+// ---------- r2 U2 (T16): the keys of tree and cao ----------
+
+// wtype arguments for a Herdr key name ("ctrl-shift-s", "alt-n"): each modifier held, the key, the modifiers let go.
+export function chordArgs(chord) {
+  const parts = String(chord).split("-");
+  const key = parts.pop();
+  return [...parts.flatMap((m) => ["-M", m]), "-k", key, ...[...parts].reverse().flatMap((m) => ["-m", m])];
+}
+// tree-side.tops' heads (address === top), in line order; anything else is none.
+export const headsOf = (tops) =>
+  (Array.isArray(tops) ? tops : []).filter((t) => typeof t?.address === "string" && t.address === t.top).map((t) => t.address);
+// The head alt-n (dir 1) or alt-p (-1) should reach from head address, wrapping; from no head, the first or last; null
+// with no head. A smoke-side copy of lib/tree.js topStep's rule for a focused head (the smoke modules import nothing from lib/).
+export function nextHead(tops, address, dir) {
+  const heads = headsOf(tops);
+  if (!heads.length) return null;
+  const i = heads.indexOf(address);
+  if (i === -1) return dir === 1 ? heads[0] : heads.at(-1);
+  return heads[(i + dir + heads.length) % heads.length];
+}
+// The agent after address in tree-side.order (Herdr's agent.next), wrapping; null when address is not in it.
+export function nextAgent(order, address) {
+  const list = Array.isArray(order) ? order : [];
+  const i = list.indexOf(address);
+  return i === -1 ? null : list[(i + 1) % list.length];
+}
+// T16: each address is a head in tree-side.tops (r2 U2 D8).
+export function topsProblems(tops, addresses) {
+  if (!Array.isArray(tops)) return ["tree-side.tops is not a list"];
+  const heads = headsOf(tops);
+  return addresses.filter((a) => !heads.includes(a)).map((a) => `tree-side.tops has no head ${a}`);
+}
+// T16: how many New CAO session dialogs (cao-window-panel overlays) are listed.
+export const dialogCount = (overlays) => (Array.isArray(overlays) ? overlays : []).filter((o) => o === PANEL || o?.id === PANEL).length;
+
+export const T16 = { first: "k16a", second: "k16b", session: "cao-t16", supervisor: "s16c" };
+const press = (ctx, chord) => keys(ctx, ...chordArgs(chord));
+const layoutIs = (ctx, want) => () => statusCheck(want)(ctx);
+// T16: the focus is on address: a pane agent by status agent (also with the tree sidebar hidden, when tree-side does
+// not render); a no-pane one by its peek and tree-side's mark (focused().terminal during a peek, probe P-b).
+function focusedOn(ctx, address, hasPane) {
+  const s = readStatus(ctx.run, ctx.runIsoFn);
+  if (s.problem) return [s.problem];
+  if (hasPane) return s.status.agent === address ? [] : [`status agent is ${s.status.agent}, wanted ${address}`];
+  const peek = JSON.stringify(s.status.overlays ?? []).includes(`"${PEEK}"`) ? [] : [`no peek of ${address}`];
+  return [...peek, ...focusProblems(treeProbe(ctx).lines, address)];
+}
+// T16: one New CAO session dialog opens on chord, and closes again (Close on the untouched form; Discard if it asks).
+async function oneDialog(ctx, chord, where) {
+  await waitNoLease(ctx);
+  await press(ctx, chord);
+  const problems = await poll(() => (isOpen(ctx) ? [] : [`${where}: ${chord} opened no New CAO session dialog`]), ctx.sleep);
+  if (problems.length) return problems;
+  await ctx.sleep(SETTLE_MS); // a second copy acting would open its own or be refused by then
+  const n = dialogCount(overlayList(ctx));
+  const out = n === 1 ? [] : [`${where}: ${chord} gave ${n} dialogs, wanted 1`];
+  const s = shot(ctx, `T16-${where}-new`);
+  await click(ctx, AT.close);
+  if (isOpen(ctx)) await click(ctx, AT.discard);
+  return [...out, ...(isOpen(ctx) ? [`${where}: the dialog did not close`] : []), s.problem].filter(Boolean);
+}
+// T16: chord sets caowin.rside to want (the panel block too in tree, where its saved state is read).
+async function panelKey(ctx, chord, want, where) {
+  await press(ctx, chord);
+  const check = () =>
+    where === "tree" ? t12PanelCheck(ctx, want) : barProblems(readShared(ctx.run.root)["caowin.rside"], want.open ? want.list : null);
+  const problems = await poll(check, ctx.sleep, T12_SYNC_MS);
+  return problems.map((p) => `${where}, after ${chord}: ${p}`);
+}
+
+// T16 steps (US2.1, US2.2, US2.4): k16a and k16b (panes) and cao-t16's supervisor s16c (no pane). ctrl-shift-a takes
+// main to tree. alt-n from k16a walks every head of tree-side.tops round to k16a again: a pane head by status agent, s16c
+// by its peek and mark, and the alt-n pressed inside that open peek must reach the head after s16c (supervisor Q1,
+// noted); alt-p steps back. The tree sidebar hidden: alt-n still steps, ctrl-shift-s still opens one dialog. Shown again:
+// ctrl-shift-s one dialog; ctrl-shift-h Schedules, ctrl-shift-u Workflows, again closed (one action per press: two
+// copies acting would toggle twice); alt-shift-n is Herdr's agent.next; ctrl-shift-a tree -> main -> tree. In cao:
+// ctrl-shift-s, ctrl-shift-h, ctrl-shift-u, ctrl-shift-a -> main. Shots T16-*.
+async function t16Steps(ctx, state, notes) {
+  const add = (address) => (state.started.push(address), address);
+  const list = [
+    [T16.first, "idle"],
+    [T16.second, "idle"],
+  ];
+  const [first] = startNormalAgents(ctx.run, { runIsoFn: ctx.runIsoFn, list }).map(add);
+  const supLabels = { "cao.profile": "supervisor", "cao.window": T16.supervisor };
+  const sup = add(startTerminal(ctx.run, standInArgs(T16.session, T16.supervisor, { labels: supLabels }), { runIsoFn: ctx.runIsoFn }));
+  layoutSwitch(ctx, "main");
+  await ctx.sleep(SETTLE_MS);
+  await press(ctx, "ctrl-shift-a");
+  let problems = await poll(layoutIs(ctx, "tree"), ctx.sleep);
+  if (problems.length) return problems.map((p) => `main, after ctrl-shift-a: ${p}`);
+  const tops = () => readShared(ctx.run.root)["tree-side.tops"];
+  problems = await poll(() => topsProblems(tops(), state.started), ctx.sleep);
+  if (problems.length) return problems;
+  const hasPane = (a) => agentLineOf(treeProbe(ctx).lines, a)?.target?.hasPane === true;
+  must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "agent.focus", "--terminal", first]), `agent.focus ${first}`);
+  problems = await poll(() => focusedOn(ctx, first, true), ctx.sleep);
+  if (problems.length) return problems.map((p) => `after agent.focus ${first}: ${p}`);
+  const shots = [];
+  // alt-n round every head (AC2.4.1-AC2.4.4), back to k16a (the wrap)
+  let at = first;
+  let insidePeek = false;
+  for (let n = headsOf(tops()).length; n > 0; n--) {
+    const want = nextHead(tops(), at, 1);
+    const peekOpen = overlays(ctx).includes(PEEK);
+    await press(ctx, "alt-n");
+    problems = await poll(() => focusedOn(ctx, want, hasPane(want)), ctx.sleep);
+    if (want === sup) shots.push(shot(ctx, "T16-peek"));
+    if (problems.length) return problems.map((p) => `alt-n from ${at}${peekOpen ? " inside its open peek" : ""}: ${p}`);
+    if (peekOpen && at === sup) {
+      insidePeek = true;
+      shots.push(shot(ctx, "T16-from-peek"));
+      notes.push(`T16 (Q1): alt-n pressed inside the open peek of ${sup} stepped to ${want}`);
+    }
+    at = want;
+  }
+  if (at !== first) return [`alt-n round ${headsOf(tops()).length} heads ended on ${at}, wanted ${first}`];
+  if (!insidePeek) return [`alt-n never stepped from inside the open peek of ${sup}`];
+  // alt-p (AC2.4.1): back one head, then alt-n forward again
+  const back = nextHead(tops(), first, -1);
+  await press(ctx, "alt-p");
+  problems = await poll(() => focusedOn(ctx, back, hasPane(back)), ctx.sleep);
+  if (problems.length) return problems.map((p) => `alt-p from ${first}: ${p}`);
+  await press(ctx, "alt-n");
+  problems = await poll(() => focusedOn(ctx, first, true), ctx.sleep);
+  if (problems.length) return problems.map((p) => `alt-n from ${back}: ${p}`);
+  // the tree sidebar hidden (AC2.4.5, AC2.1.6): alt-n still steps, ctrl-shift-s still opens one dialog
+  const ahead = nextHead(tops(), first, 1);
+  must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "layout.hide", "--id", "sidebar"]), "layout.hide sidebar");
+  state.sidebarHidden = true;
+  await ctx.sleep(SETTLE_MS);
+  if (hasPane(ahead)) {
+    await press(ctx, "alt-n");
+    problems = await poll(() => focusedOn(ctx, ahead, true), ctx.sleep);
+    shots.push(shot(ctx, "T16-hidden-alt-n"));
+    if (problems.length) return problems.map((p) => `sidebar hidden, alt-n from ${first}: ${p}`);
+  } else notes.push(`T16: the head after ${first} (${ahead}) has no pane; the hidden alt-n step is not checked`);
+  problems = await oneDialog(ctx, "ctrl-shift-s", "tree-hidden");
+  if (problems.length) return problems;
+  must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "layout.show", "--id", "sidebar"]), "layout.show sidebar");
+  state.sidebarHidden = false;
+  await ctx.sleep(SETTLE_MS);
+  // S/H/U in tree (US2.1, D1, D3)
+  problems = await oneDialog(ctx, "ctrl-shift-s", "tree");
+  if (problems.length) return problems;
+  for (const [chord, want, name] of [
+    ["ctrl-shift-h", { open: true, list: "flows" }, "T16-tree-schedules"],
+    ["ctrl-shift-u", { open: true, list: "workflows" }, null],
+    ["ctrl-shift-u", { open: false }, null],
+  ]) {
+    problems = await panelKey(ctx, chord, want, "tree");
+    if (name) shots.push(shot(ctx, name));
+    if (problems.length) return problems;
+  }
+  // alt-shift-n is Herdr's agent.next over tree-side.order (FR2.7, D9)
+  const from = readStatus(ctx.run, ctx.runIsoFn).status?.agent ?? null;
+  const next = nextAgent(treeProbe(ctx).order, from);
+  if (next === null) return [`alt-shift-n: the focused agent ${from} is not in tree-side.order`];
+  await press(ctx, "alt-shift-n");
+  problems = await poll(() => focusedOn(ctx, next, true), ctx.sleep);
+  if (problems.length) return problems.map((p) => `alt-shift-n from ${from}: ${p}`);
+  // ctrl-shift-a tree -> main -> tree (FR2.2, D10)
+  await press(ctx, "ctrl-shift-a");
+  problems = await poll(layoutIs(ctx, "main"), ctx.sleep);
+  if (problems.length) return problems.map((p) => `tree, after ctrl-shift-a: ${p}`);
+  await press(ctx, "ctrl-shift-a");
+  problems = await poll(layoutIs(ctx, "tree"), ctx.sleep);
+  if (problems.length) return problems.map((p) => `main, after ctrl-shift-a: ${p}`);
+  // S/H/U in cao (US2.1, D2), then ctrl-shift-a -> main
+  layoutSwitch(ctx, "cao");
+  await ctx.sleep(SETTLE_MS);
+  problems = await oneDialog(ctx, "ctrl-shift-s", "cao");
+  if (problems.length) return problems;
+  for (const [chord, want, name] of [
+    ["ctrl-shift-h", { open: true, list: "flows" }, "T16-cao-schedules"],
+    ["ctrl-shift-u", { open: true, list: "workflows" }, null],
+    ["ctrl-shift-u", { open: false }, null],
+  ]) {
+    problems = await panelKey(ctx, chord, want, "cao");
+    if (name) shots.push(shot(ctx, name));
+    if (problems.length) return problems;
+  }
+  await press(ctx, "ctrl-shift-a");
+  problems = await poll(layoutIs(ctx, "main"), ctx.sleep);
+  if (problems.length) return problems.map((p) => `cao, after ctrl-shift-a: ${p}`);
+  return shots.map((s) => s.problem).filter(Boolean);
+}
+
+// T16: every outcome closes an open peek and dialog, shows the tree sidebar, closes an open list, kills what T16
+// started, takes the server down again and switches back to cao; each step on its own.
+// T16 runs after C3 with the server up again (the CAO lines on its shots as normal), and takes it down again after.
+async function t16(ctx, notes) {
+  const state = { started: [], sidebarHidden: false, serverUp: false };
+  let problems;
+  try {
+    await ctx.fake.up();
+    state.serverUp = true;
+    problems = await t16Steps(ctx, state, notes);
+  } catch (e) {
+    problems = [e.message];
+  }
+  const step = async (f) => {
+    try {
+      await f();
+    } catch (e) {
+      problems.push(e.message);
+    }
+  };
+  await step(() => overlays(ctx).includes(PEEK) && must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "overlay.close"]), "overlay.close"));
+  await step(async () => {
+    if (isOpen(ctx)) await click(ctx, AT.close);
+    if (isOpen(ctx)) await click(ctx, AT.discard);
+  });
+  if (state.sidebarHidden)
+    await step(() => must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "layout.show", "--id", "sidebar"]), "layout.show sidebar"));
+  await step(async () => {
+    const open = readShared(ctx.run.root)["caowin.rside"];
+    if (open?.open !== true) return;
+    layoutSwitch(ctx, "tree");
+    await ctx.sleep(SETTLE_MS);
+    problems.push(...(await closeBarList(ctx)));
+  });
+  killAll(ctx, state.started);
+  if (state.serverUp) await step(() => ctx.fake.down());
+  await step(() => layoutSwitch(ctx, "cao"));
+  await ctx.sleep(SETTLE_MS);
+  return [...problems, ...statusCheck("cao")(ctx)];
+}
+
 const poller = (check) => (ctx) => poll(() => check(ctx), ctx.sleep);
 
 export const CASES = [
@@ -2438,6 +2670,7 @@ export const CASES = [
   { id: "T12", title: "tree: the machine line, the focus mark, the bar's two buttons", run: t12 },
   { id: "T14", title: "tree: the Sessions highlight follows the focus", run: t14 },
   { id: "T15", title: "tree places agents where they run", run: t15 },
+  { id: "T16", title: "keys: ctrl-shift-a, S/H/U in tree and cao, alt-n/alt-p over top-level agents (from inside a peek too)", run: t16 },
   { id: "C4", title: "swap back to main", run: (ctx) => (layoutSwitch(ctx, "main"), statusCheck("main")(ctx)) },
 ];
 

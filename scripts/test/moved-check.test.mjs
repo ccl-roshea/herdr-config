@@ -134,11 +134,37 @@ test("this repository's moved-files.json passes and lists the move: five mods, t
   );
 });
 
-test("keys.json is cfg's plus the ctrl-shift-a swap; the Focus swap is unchanged", () => {
+test("keys.json is cfg's plus the ctrl-shift-a swap main -> tree -> main (r2 U2 D10); the Focus swap is unchanged", () => {
   const keys = JSON.parse(fs.readFileSync(path.join(repo, "config/keys.json"), "utf8"));
-  assert.equal(keys["layout:main"]["ctrl-shift-a"], "layout.switch:cao");
-  assert.deepEqual(keys["layout:cao"], { "ctrl-shift-a": "layout.switch:main" });
+  assert.equal(keys["layout:main"]["ctrl-shift-a"], "layout.switch:tree");
+  assert.equal(keys["layout:tree"]["ctrl-shift-a"], "layout.switch:main");
+  assert.equal(keys["layout:cao"]["ctrl-shift-a"], "layout.switch:main");
   assert.equal(keys["layout:main"]["ctrl-shift-m"], "layout.switch:focus");
   assert.deepEqual(keys["layout:focus"], { "ctrl-shift-m": "layout.switch:main" });
-  assert.deepEqual(Object.keys(keys), ["global", "terminal", "layout:focus", "layout:main", "layout:cao"]);
+  assert.deepEqual(Object.keys(keys), ["global", "terminal", "layout:focus", "layout:main", "layout:cao", "layout:tree"]);
+});
+
+test("keys.json (r2 U2 D1, D2, D9): S/H/U in tree and cao, alt-n/alt-p over top-level agents in tree, global alt-n/alt-p unchanged", () => {
+  const keys = JSON.parse(fs.readFileSync(path.join(repo, "config/keys.json"), "utf8"));
+  assert.deepEqual(keys["layout:tree"], {
+    "ctrl-shift-a": "layout.switch:main",
+    "ctrl-shift-s": "cao-window-side.new",
+    "ctrl-shift-h": "cao-window-side.schedules",
+    "ctrl-shift-u": "cao-window-side.workflows",
+    "alt-n": "cao-window-side.next-top",
+    "alt-p": "cao-window-side.prev-top",
+    "alt-shift-n": "agent.next",
+    "alt-shift-p": "agent.prev",
+  });
+  assert.deepEqual(keys["layout:cao"], {
+    "ctrl-shift-a": "layout.switch:main",
+    "ctrl-shift-s": "cao-window-tabs.new",
+    "ctrl-shift-h": "cao-window-tabs.schedules",
+    "ctrl-shift-u": "cao-window-tabs.workflows",
+  });
+  assert.equal(keys.global["alt-n"], "agent.next");
+  assert.equal(keys.global["alt-p"], "agent.prev");
+  for (const k of ["ctrl-shift-s", "ctrl-shift-h", "ctrl-shift-u", "alt-shift-n", "alt-shift-p"])
+    for (const s of ["global", "terminal", "layout:main", "layout:focus"]) assert.equal(keys[s][k], undefined, `${k} unbound in ${s}`);
+  for (const s of Object.keys(keys)) assert.equal(keys[s]["ctrl-shift-y"], undefined, `no ctrl-shift-y in ${s}`);
 });
