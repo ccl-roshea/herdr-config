@@ -33,3 +33,6 @@ Wayland, by hand:
 - [ ] Close on an edited form asks before it discards it.
 - [ ] Layout `tree`, times while the window is hidden: hide the window on another workspace, let an agent that has no
       pane change state, and show the window again after 2 minutes. The agent's line says `2m`, not a few seconds.
+- [ ] Layout `tree`, where agents run: an agent started after a `cd` sits under its live folder; a detached
+      worktree shows its folder name, not a short commit. Day, night and e-ink; the supervisor runs it by script
+      and pictures.

@@ -443,15 +443,16 @@ test("buildTree: agents in a repository's main checkout and a linked worktree: o
     ["|/w/r-feat", facts("/w/r/.git", "/w/r-feat", null, "a1b2c3d")],
   ]);
   const { lines, order } = buildTree({ agents, repos });
-  assert.deepEqual(lines.slice(0, 2), [heading("repo:/w/r/.git", "r", 0), heading("wt:/w/r-feat", "a1b2c3d", 1)]);
+  // #56: the detached worktree is headed by its folder name (was its short commit)
+  assert.deepEqual(lines.slice(0, 2), [heading("repo:/w/r/.git", "r", 0), heading("wt:/w/r", "main", 1)]);
   assert.deepEqual(shape(lines), [
     ["heading", 0, "r", "repo:/w/r/.git"],
-    ["heading", 1, "a1b2c3d", "wt:/w/r-feat"],
-    ["agent", 2, "feat-agent", "t2"],
     ["heading", 1, "main", "wt:/w/r"],
     ["agent", 2, "main-agent", "t1"],
+    ["heading", 1, "r-feat", "wt:/w/r-feat"],
+    ["agent", 2, "feat-agent", "t2"],
   ]);
-  assert.deepEqual(order, ["t2", "t1"]);
+  assert.deepEqual(order, ["t1", "t2"]);
 });
 
 test("buildTree: an agent in a sub-folder joins its worktree; same-name repositories get their labels", () => {
@@ -852,7 +853,7 @@ test("submodule: an agent whose common dir is /r/.git/modules/lib groups under i
   ]);
   assert.deepEqual(tree([local("t1", "/r"), local("t2", "/r/lib")], { repos }), [
     ["heading", 0, "lib", "repo:/r/.git/modules/lib"],
-    ["heading", 1, "a1b2c3d", "wt:/r/lib"],
+    ["heading", 1, "lib", "wt:/r/lib"],
     ["agent", 2, "", "t2"],
     ["heading", 0, "r", "repo:/r/.git"],
     ["heading", 1, "main", "wt:/r"],
@@ -936,20 +937,21 @@ test("sort: repositories by label, case-insensitive, whatever order their agents
   );
 });
 
-test("sort: worktrees by label; equal labels (two detached on one commit) by their key", () => {
-  const agents = [local("t1", "/w/r-z"), local("t2", "/w/r"), local("t3", "/w/r-b"), local("t4", "/w/r-a")];
+// #56: a detached worktree is labelled by its folder name, so equal labels are two detached folders of one name.
+test("sort: worktrees by label; equal labels (two detached in folders of one name) by their key", () => {
+  const agents = [local("t1", "/w/r-z"), local("t2", "/w/r"), local("t3", "/w/b/wt"), local("t4", "/w/a/wt")];
   const repos = new Map([
     ["|/w/r-z", facts("/w/r/.git", "/w/r-z", "zz")],
     ["|/w/r", facts("/w/r/.git", "/w/r", "main")],
-    ["|/w/r-b", facts("/w/r/.git", "/w/r-b", null, "a1b2c3d")],
-    ["|/w/r-a", facts("/w/r/.git", "/w/r-a", null, "a1b2c3d")],
+    ["|/w/b/wt", facts("/w/r/.git", "/w/b/wt", null, "a1b2c3d")],
+    ["|/w/a/wt", facts("/w/r/.git", "/w/a/wt", null, "a1b2c3d")],
   ]);
   assert.deepEqual(
     tree(agents, { repos }).filter((l) => l[1] === 1),
     [
-      ["heading", 1, "a1b2c3d", "wt:/w/r-a"],
-      ["heading", 1, "a1b2c3d", "wt:/w/r-b"],
       ["heading", 1, "main", "wt:/w/r"],
+      ["heading", 1, "wt", "wt:/w/a/wt"],
+      ["heading", 1, "wt", "wt:/w/b/wt"],
       ["heading", 1, "zz", "wt:/w/r-z"],
     ],
   );
@@ -3610,4 +3612,102 @@ test("barPollList and flowsPollDue (#48 retry, FR2.1, FR2.2): after a failed loa
   assert.equal(due(failedAt + 29_999), false);
   assert.equal(treeLib.barPollList(rside, barTree(true)), "flows", "still the bar's list after the failure");
   assert.equal(due(failedAt + 30_000), true, "due again with no press");
+});
+
+// ---------- #56: place each agent by its pane's live folder; a detached worktree by its folder name ----------
+// panes() records as the test-window probe saw them: terminal is the full address (remote prefix `cao-local/`), cwd
+// follows a `cd`, terminals().cwd stays where the terminal started (FR4.2).
+const pane = (terminal, cwd) => ({ pane: `p-${terminal}`, terminal, tab: "tb1", cwd, branch: null });
+
+test("toAgentEntries (#56, FR4.2, AC5.1.3): a pane at the agent's address gives the folder: the pane's cwd, not terminals().cwd", () => {
+  const [e] = toAgentEntries([agent("t1")], [terminal("t1", { cwd: "/w/a" })], [pane("t1", "/w/b")]);
+  assert.equal(e.folder, "/w/b");
+  assert.equal(e.address, "t1");
+});
+
+test("toAgentEntries (#56, FR4.2, AC5.1.4): the join is on the whole address, so cao-local/t3 and t3 never match", () => {
+  const entries = toAgentEntries(
+    [agent("t3"), agent("cao-local/t3")],
+    [terminal("t3", { cwd: "/w/local" }), terminal("cao-local/t3", { cwd: "/w/remote" })],
+    [pane("cao-local/t3", "/w/remote-live"), pane("t3", "/w/local-live")],
+  );
+  assert.deepEqual(
+    entries.map((e) => [e.address, e.folder]),
+    [
+      ["t3", "/w/local-live"],
+      ["cao-local/t3", "/w/remote-live"],
+    ],
+  );
+  const [only] = toAgentEntries([agent("t3")], [terminal("t3", { cwd: "/w/local" })], [pane("cao-local/t3", "/w/x")]);
+  assert.equal(only.folder, "/w/local", "a remote pane with the same terminal id is not this agent's pane");
+});
+
+test("toAgentEntries (#56, FR4.2): no pane, a pane with cwd null or panes not a list: terminals().cwd, as before", () => {
+  const terms = [terminal("t1", { cwd: "/w/a" })];
+  assert.equal(toAgentEntries([agent("t1")], terms, [])[0].folder, "/w/a", "no pane");
+  assert.equal(toAgentEntries([agent("t1")], terms, [pane("t1", null)])[0].folder, "/w/a", "cwd null");
+  assert.equal(toAgentEntries([agent("t1")], terms, [pane("t1", "")])[0].folder, "/w/a", "cwd empty");
+  assert.equal(toAgentEntries([agent("t1")], terms, null)[0].folder, "/w/a", "panes not a list");
+  assert.equal(toAgentEntries([agent("t1")], terms)[0].folder, "/w/a", "no panes given");
+  assert.equal(toAgentEntries([agent("t1")], terms, [null, { cwd: "/w/z" }])[0].folder, "/w/a", "bad pane records");
+});
+
+test("toSubAgentEntries (#56, FR4.2): a sub-agent with a pane takes the pane's cwd; without one, terminals().cwd", () => {
+  const raw = [terminal("t9", { parent: "t1", cwd: "/w/a" }), terminal("cao-local/t9", { parent: "t1", cwd: "/w/r" })];
+  const subs = toSubAgentEntries(raw, [agent("t9")], [pane("t9", "/w/b")]);
+  assert.deepEqual(
+    subs.map((s) => [s.address, s.folder]),
+    [
+      ["t9", "/w/b"],
+      ["cao-local/t9", "/w/r"],
+    ],
+  );
+  assert.equal(toSubAgentEntries(raw, [], undefined)[0].folder, "/w/a", "no panes: as before");
+});
+
+test("buildTree (#56, FR4.1, AC5.1.1, AC5.1.2): a detached worktree is headed by its folder name; a branch stays the heading", () => {
+  const detached = { state: "facts", token: 1, at: 0 };
+  detached.facts = {
+    kind: "facts",
+    commonDir: "/w/r/.git",
+    topLevel: "/w/r/.worktrees/target-legal",
+    branch: null,
+    shortCommit: "30075f4",
+  };
+  const agents = [local("t1", "/w/r/.worktrees/target-legal"), local("t2", "/w/r")];
+  const repos = new Map([
+    ["|/w/r/.worktrees/target-legal", detached],
+    ["|/w/r", facts("/w/r/.git", "/w/r", "main")],
+  ]);
+  assert.deepEqual(tree(agents, { repos }), [
+    ["heading", 0, "r", "repo:/w/r/.git"],
+    ["heading", 1, "main", "wt:/w/r"],
+    ["agent", 2, "", "t2"],
+    ["heading", 1, "target-legal", "wt:/w/r/.worktrees/target-legal"],
+    ["agent", 2, "", "t1"],
+  ]);
+});
+
+test("buildTree (#56, FR4.3, AC5.1.5): a live folder whose git lookup failed goes under its folder line", () => {
+  const live = "/x/rs-deprecated/it/.worktrees/cellis";
+  const entries = toAgentEntries([agent("t1")], [terminal("t1", { cwd: "/x/elsewhere" })], [pane("t1", live)]);
+  const repos = new Map([[`|${live}`, { state: "failed", token: 1, at: 0 }]]);
+  assert.deepEqual(tree(entries, { repos }), [
+    ["heading", 0, "cellis", `dir:|${live}`],
+    ["agent", 1, "herdr-config", "t1"],
+  ]);
+});
+
+test("buildTree (#56, FR4.4, AC5.1.6): panes in other folders leave the CAO lines as they were", () => {
+  const raw = [sup("s"), wrk("w1", "s")];
+  const terms = team(...raw);
+  const agentList = [agent("cao-local/s"), agent("cao-local/w1"), agent("t1")];
+  const terminalList = [...raw, terminal("t1", { cwd: "/w/a" })];
+  const panes = [pane("cao-local/s", "/w/far"), pane("cao-local/w1", "/w/other"), pane("t1", "/w/a")];
+  const linesOf = (entries) => buildTree({ agents: normalEntries(entries, terms), caoTerms: terms, home: HOME }).lines;
+  const withPanes = linesOf(toAgentEntries(agentList, terminalList, panes));
+  const without = linesOf(toAgentEntries(agentList, terminalList));
+  const cao = (lines) => lines.filter((l) => l.key?.startsWith("cao") || l.target?.address?.startsWith("cao-local/"));
+  assert.ok(cao(without).length >= 3, "a CAO session heading and two CAO lines");
+  assert.deepEqual(cao(withPanes), cao(without));
 });
