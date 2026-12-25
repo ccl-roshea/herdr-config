@@ -47,8 +47,15 @@ and `cfg` links its files from the release its `herdr` component pins.
 - `layouts/cao.json` is the CAO window: `main` with the CAO sessions and
   their agents in the sidebar, a CAO top bar and status line, and a Schedules and
   Workflows panel (`mods/cao-window-*`).
-- `ctrl-shift-a` swaps `cao` and `main` (the `layout:cao` and
-  `layout:main` sections of `keys.json`).
+- `layouts/tree.json` is `main` with the CAO sessions, an Agents tree
+  (`mods/tree-side`) and the CAO status bar.
+- `ctrl-shift-a`: `main` to `tree`, `tree` to `main`, `cao` to `main`
+  (the `layout:*` sections of `keys.json`).
+- `ctrl-shift-s` / `ctrl-shift-h` / `ctrl-shift-u` in `tree` and `cao`:
+  New CAO session, Schedules, Workflows, as the buttons.
+- `alt-n` / `alt-p` in `tree`: next or previous top-level agent (a CAO
+  supervisor with no pane is peeked). `alt-shift-n` / `alt-shift-p`:
+  every agent, as `alt-n` / `alt-p` elsewhere.
 - Its mods are built from herdr-config's sources (a port of CAO's example
   window); the files here are the built output. Edit the sources there.
 

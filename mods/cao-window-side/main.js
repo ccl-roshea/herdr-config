@@ -1,4 +1,4 @@
-// Changed by herdr-config from CAO v2.6.0 examples/herdr-app-cao-window: with block prop treeSessions (layout tree only), Schedules and Workflows buttons beside "+", the right sidebar's list polls and show/hide (as cao-window-tabs), and a click stamp on the selected CAO session; every click on a CAO session whose terminal has no pane peeks it, in every layout, through lib/ui.js focusTerminal (#31); (U12), with treeSessions, a 10 s health check stamping checkedAt in caowin.cao, the heading Sessions (unreachable), no retry note and dimmed rows while CAO is unreachable; (#47) a section `bar` (layout tree, right of sheet-tabs): a divider and the labelled Schedules and Workflows buttons, a press writing caowin.rside and a run mark caowin.barRun, and showing or hiding the panel and fetching the open list once itself while the Sessions block is not shown; the Sessions block's first panel sync keeps a panel opened by a bar press of this Herdr run; (#51) with treeSessions, the Sessions row highlighted is the focused agent's CAO session (followed on the tick, published to caowin.sessionsMark), never the stored selection; and (#48) the bar block ticking on the Sessions timer line and polling the open list itself while the Sessions block is not shown.
+// Changed by herdr-config from CAO v2.6.0 examples/herdr-app-cao-window: with block prop treeSessions (layout tree only), Schedules and Workflows buttons beside "+", the right sidebar's list polls and show/hide (as cao-window-tabs), and a click stamp on the selected CAO session; every click on a CAO session whose terminal has no pane peeks it, in every layout, through lib/ui.js focusTerminal (#31); (U12), with treeSessions, a 10 s health check stamping checkedAt in caowin.cao, the heading Sessions (unreachable), no retry note and dimmed rows while CAO is unreachable; (#47) a section `bar` (layout tree, right of sheet-tabs): a divider and the labelled Schedules and Workflows buttons, a press writing caowin.rside and a run mark caowin.barRun, and showing or hiding the panel and fetching the open list once itself while the Sessions block is not shown; the Sessions block's first panel sync keeps a panel opened by a bar press of this Herdr run; (#51) with treeSessions, the Sessions row highlighted is the focused agent's CAO session (followed on the tick, published to caowin.sessionsMark), never the stored selection; and (#48) the bar block ticking on the Sessions timer line and polling the open list itself while the Sessions block is not shown; (r2 U2) every copy reads nextCommand() and the bar copy alone acts on layout tree's keys: new (the "+"), schedules and workflows (the bar buttons, via barAct), next-top and prev-top (alt-n / alt-p over tree-side.tops, lib/tree.js topStep).
 // The left sidebar of the CAO window: one mod, two layout blocks told apart by props().section. "sessions" is
 // one line per session (lib/agents.js sessionLine) with the header "+" that opens the dialog;
 // "agents" is the selected session's header lines and agent tree (agentsHeader, agentRows). Every row is one line:
@@ -39,17 +39,19 @@
 // lib/tree.js focusedSessionName, tree-side's focus reader), none for a plain pane; tick's followFocus repaints when
 // it moves and writes caowin.sessionsMark (the smoke probe) on change. The stored selection is only read, never
 // written, so no reveal and no fold opens. Layout cao keeps the stored selection as the highlight.
+// r2 U2: layout tree's keys arrive as `cao-window-side.<cmd>` at every shown copy (probe P-a); each copy drains its
+// nextCommand() and only the bar copy acts (onCommand), so one press does one thing, sidebar shown or hidden.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, hc, spaces, machines, terminals, focused, layout, run, theme, props, shared, setShared, checking, window } from "herdr";
+import { exec, hc, spaces, machines, terminals, focused, layout, run, theme, props, shared, setShared, checking, window, nextCommand } from "herdr";
 import { callCao, seg, AUTH_MESSAGE } from "./cao.js";
 import { createStore } from "./store.js";
-import { shapeMark, pinIcon, programMark, crownIcon, sessionBadge, focusTerminal, openDialog, dialogBusyNotice } from "./ui.js";
+import { shapeMark, pinIcon, programMark, crownIcon, sessionBadge, focusTerminal, hasPane, openDialog, dialogBusyNotice } from "./ui.js";
 import { sessionLine, agentRows, pinMark, focusedRow, sessionSelection, agentsHeader, sessionsHeader, foldSummary, badgeColors, badgeFill, goalLines, CROWN_MARK } from "./agents.js";
 import { rsideStep, rsideLayoutStep, initialLayoutState, listView } from "./shell.js";
 import { flowRows, publishedFlows, flowsPollDue } from "./flows.js";
 import { workflowsPollDue, WORKFLOW_RUNS_LIMIT } from "./workflows-view.js";
-import { sessionsButtons, barButtons, barPress, barLayoutState, barPollList, focusedSessionName, TREE_HEALTH_MS, healthStamp, treeSessionsHead, treeSessionsNote } from "./tree.js";
+import { sessionsButtons, barButtons, barPress, barLayoutState, barPollList, focusedSessionName, TREE_HEALTH_MS, healthStamp, treeSessionsHead, treeSessionsNote, topStep, TOPS_KEY } from "./tree.js";
 import {
   buildModel, holdModel, sharedCache, cacheKey, shownBlock, fallbackPlan, markPending, fallbackResult, prunePins, initialObs, observe, quietHint,
   filterSessions, navStep, applyOutcome, writesDisabled, readOfThisTurn, repaintDue,
@@ -119,6 +121,42 @@ export default class CaoSide extends View {
     if (checking()) return;                         // a check renders once: no timers, no exec
     if (this.section === "sessions" || this.section === "bar") cx.timer.every(TICK_MS, (cx) => this.tick(cx));
     else if (this.section === "agents") cx.timer.every(TICK_MS, (cx) => this.tickAgents(cx));
+    this.watchCommands(cx);
+  }
+
+  // r2 U2 (D3): every tree copy (sessions, bar) drains its key commands (each shown copy gets each press, probe P-a);
+  // only `bar` acts. The keys are bound in layout tree only, so `cao` copies get none.
+  watchCommands(cx) {
+    if (!this.listPolls) return;
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand();
+        if (this.section === "bar") this.onCommand(c, cx);
+      }
+    });
+  }
+
+  // r2 U2 (D4, D7): layout tree's keys, the same handlers as the buttons. new: the "+" (auth and open-dialog guards as
+  // there); schedules / workflows: the bar's buttons; next-top / prev-top: alt-n / alt-p over tree-side's top-level
+  // agents (lib/tree.js topStep), focusTerminal peeking one with no pane. Anything else is ignored.
+  // shortcut: while the tree sidebar is hidden tree-side does not render, so the tops are the last ones it published
+  // (filtered by live terminals()); an agent started since is not stepped to until the sidebar shows; upgrade if missed.
+  onCommand(c, cx) {
+    if (!this.listPolls) return;
+    if (c === "new") this.newSession();
+    else if (c === "schedules") this.barAct("flows", cx);
+    else if (c === "workflows") this.barAct("workflows", cx);
+    else if (c === "next-top" || c === "prev-top") {
+      const f = focused();
+      const live = listOf(terminals()).map((x) => x?.address);
+      const r = topStep(shared(TOPS_KEY), f?.shown ?? f?.terminal ?? null, c === "next-top" ? 1 : -1, live);
+      // An open peek (shown null, terminal the peeked one) stays over agent.focus (smoke run 2), so it is closed first.
+      // shortcut: overlay.close with no id (an id of "layout" does not close the peek: smoke), so it closes the top
+      // overlay; only when focused() reads as a peek; give it the peek's id if Herdr names one.
+      if (r.kind === "focus" && f && f.shown == null && f.terminal && hasPane(r.terminal)) run("overlay.close", {});
+      if (r.kind === "focus") focusTerminal(r.terminal);
+    }
+    cx.notify();
   }
 
   model() {
@@ -709,12 +747,7 @@ export default class CaoSide extends View {
       .cursor_pointer().hover((s) => s.bg(t.hover))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
-        const p = barPress(this.store.get(KEYS.rside), b.list, layout());
-        this.store.set(KEYS.barRun, RUN);
-        this.store.set(KEYS.rside, p.rside);
-        if (p.send) run(`layout.${p.send}`, { id: RSIDE_BLOCK });
-        if (p.fetch === "flows") this.pollFlows(cx, this.model());
-        else if (p.fetch === "workflows") this.pollWorkflows(cx, this.model());
+        this.barAct(b.list, cx);
         cx.notify();
       })
       .child(svg(b.icon).size(14).flex_none())
@@ -723,6 +756,17 @@ export default class CaoSide extends View {
       .child(h_flex().id("cao-tree-bar-strip").h(35).flex_1().gap(4).items_center()   // fixed: sheet-tabs' TAB_HEIGHT strip, so the buttons line up with Files and Changes
         .child(div().id("cao-tree-bar-divider").w(1).h(16).flex_none().mx(4).bg(t.border))   // fixed: a 1 px rule left of the buttons, no text
         .children(barButtons(this.store.get(KEYS.rside)).map(button)));
+  }
+
+  // A bar button's press (r2 U2: moved out of barView so ctrl-shift-h / ctrl-shift-u run the same code).
+  barAct(list, cx) {
+    if (!this.listPolls) return;
+    const p = barPress(this.store.get(KEYS.rside), list, layout());
+    this.store.set(KEYS.barRun, RUN);
+    this.store.set(KEYS.rside, p.rside);
+    if (p.send) run(`layout.${p.send}`, { id: RSIDE_BLOCK });
+    if (p.fetch === "flows") this.pollFlows(cx, this.model());
+    else if (p.fetch === "workflows") this.pollWorkflows(cx, this.model());
   }
 
   render(cx) {

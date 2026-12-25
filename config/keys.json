@@ -80,9 +80,22 @@
   },
   "layout:main": {
     "ctrl-shift-m": "layout.switch:focus",
-    "ctrl-shift-a": "layout.switch:cao"
+    "ctrl-shift-a": "layout.switch:tree"
   },
   "layout:cao": {
-    "ctrl-shift-a": "layout.switch:main"
+    "ctrl-shift-a": "layout.switch:main",
+    "ctrl-shift-s": "cao-window-tabs.new",
+    "ctrl-shift-h": "cao-window-tabs.schedules",
+    "ctrl-shift-u": "cao-window-tabs.workflows"
+  },
+  "layout:tree": {
+    "ctrl-shift-a": "layout.switch:main",
+    "ctrl-shift-s": "cao-window-side.new",
+    "ctrl-shift-h": "cao-window-side.schedules",
+    "ctrl-shift-u": "cao-window-side.workflows",
+    "alt-n": "cao-window-side.next-top",
+    "alt-p": "cao-window-side.prev-top",
+    "alt-shift-n": "agent.next",
+    "alt-shift-p": "agent.prev"
   }
 }

@@ -11,7 +11,8 @@
 // Why its own mod: Herdr's sheet-side cannot be grown into the tree, and the CAO mods stay as they are in `cao`.
 // It publishes its lines to shared "tree-side.lines" (a read-only probe for the smoke test), only when they change, and
 // its agent order (folded agents included) to Herdr's setAgentOrder with the probe "tree-side.order", only when it
-// changes and never while checking(), so agent.next, agent.prev and agent.select follow the tree.
+// changes and never while checking(), so agent.next, agent.prev and agent.select follow the tree. r2 U2: with it, the
+// top-level agents "tree-side.tops" (buildTree's tops) that cao-window-side's alt-n / alt-p step over.
 // Fixed row heights (header 30, list padding 6, heading 22, agent 26) so the smoke test can compute where a row is.
 // The git lookups run async in cx.spawn through exec("git", ...) with three fixed read-only commands (lib/tree.js),
 // at most 4 at once, cached per machine|folder; render never awaits one and starts none while checking().
@@ -112,6 +113,7 @@ export default class TreeSide extends View {
   init(_props, cx) {
     this.published = null;
     this.sentOrder = null;    // the last order sent to setAgentOrder
+    this.sentTops = null;     // r2 U2: the last tops sent with it (tree-side.tops)
     this.repos = new Map();   // the lookup cache, changed only through lookupStep
     this.reads = new Map();   // the context reads (U5), changed only through readStep
     this.scroll = ScrollHandle.new();   // U6: the lines' scroll area (Herdr: create it in init, not in render)
@@ -389,9 +391,15 @@ export default class TreeSide extends View {
     const lines = tree.lines ?? [];
     if (!checking() && this.reveal) this.scrollStep(lines, cx);
     this.publish(lines);
-    // the order before folding (Q88 A); sent only when it changes, so setShared's re-render does not loop
-    if (!checking() && Array.isArray(tree.order) && orderChanged(this.sentOrder, tree.order)) {
-      if (publishOrder(tree.order, { setAgentOrder, setShared }).kind === "published") this.sentOrder = tree.order;
+    // the order before folding (Q88 A); sent only when it changes, so setShared's re-render does not loop. r2 U2 (D8):
+    // the tops (alt-n / alt-p) go with it; a change in either sends both (a no-pane head changes the tops only)
+    const topKeys = (tops) => (Array.isArray(tops) ? tops.map((t) => `${t.address} ${t.top}`) : null);
+    const changed = orderChanged(this.sentOrder, tree.order) || orderChanged(topKeys(this.sentTops), topKeys(tree.tops));
+    if (!checking() && Array.isArray(tree.order) && changed) {
+      if (publishOrder(tree.order, { setAgentOrder, setShared }, tree.tops).kind === "published") {
+        this.sentOrder = tree.order;
+        this.sentTops = tree.tops;
+      }
     }
     // U8 (W1 step 7, Q126 B): 1 s while a row shows a seconds time, else 15 s; the probe only when the period changed
     this.seconds = hasSeconds(lines, now);

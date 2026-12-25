@@ -59,6 +59,13 @@ import {
   wfRetryProblems,
   T14,
   T15,
+  T16,
+  chordArgs,
+  dialogCount,
+  headsOf,
+  nextAgent,
+  nextHead,
+  topsProblems,
 } from "../smoke/cases.mjs";
 import { normalStandInArgs, quietArgs, secondMachineArgs, secondMachineRemoveArgs, standInArgs, subAgentArgs } from "../smoke/home.mjs";
 import { makeRoot, newRun } from "../smoke/iso.mjs";
@@ -81,6 +88,7 @@ import {
   toSubAgentEntries,
   toggleFold,
   toggleHelpers,
+  topStep,
   unfoldKeys,
 } from "../../lib/tree.js";
 
@@ -147,9 +155,10 @@ const IDS = [
   "T12",
   "T14",
   "T15",
+  "T16",
   "C4",
 ];
-test("the cases run C1, C2, C5 to C9 on cao with the server up, T1 to T10 (tree, server up), C10 (cao), T13 (tree, server up), C3 (down), T11, T12, T14 and T15 (tree, down; Q146 B), C4", () => {
+test("the cases run C1, C2, C5 to C9 on cao with the server up, T1 to T10 (tree, server up), C10 (cao), T13 (tree, server up), C3 (down), T11, T12, T14 and T15 (tree, down; Q146 B), T16 (keys, server up again), C4", () => {
   assert.deepEqual(
     CASES.map((c) => c.id),
     IDS,
@@ -878,6 +887,9 @@ test("findWindow takes the app's node from swaymsg -t get_tree, and null when th
 // wtype types into the focused field, Tab moves Session name to Working directory, Esc on an edited form asks
 // (real runs 2026-12-12, caret in either field), Close asks, a swap closes the form, the
 // dialog lease outlives a swap. Options turn single behaviours the other way. The clock moves only by sleep.
+// r2 U2 (T16): this repository's key bindings, which the world routes a wtype chord through as Herdr does.
+const KEYS_JSON = JSON.parse(fs.readFileSync(new URL("../../config/keys.json", import.meta.url), "utf8"));
+
 function world(opts = {}) {
   const root = scratch();
   const run = { ...newRun(root), gatePassed: true };
@@ -1095,8 +1107,9 @@ function world(opts = {}) {
     const options = {
       compress: !opts.noCompress,
       helpers: settingsHelpers(),
-      // #46: the focused address marks its line, as tree-side's focused()?.shown ?? focused()?.terminal
-      focus: opts.noMark ? null : (ui.focusAgent ?? null),
+      // #46: the focused address marks its line, as tree-side's focused()?.shown ?? focused()?.terminal; r2 U2 (probe
+      // P-b): during a peek of a known address, focused().terminal is the peeked one
+      focus: opts.noMark ? null : (((ui.peek && ui.peeked) || ui.focusAgent) ?? null),
       cao: fresh.state,
     };
     // U8 (W1): first-seen stamps at this render's clock from the CAO terms, sub-agents and entries (opts.noSeen: U8 off)
@@ -1151,7 +1164,14 @@ function world(opts = {}) {
         "caowin.colors": ui.colors,
         "caowin.cao": ui.cao,
         "caowin.dialog": ui.until ? { name: "d", until: ui.until } : null,
-        ...(tree ? { "tree-side.lines": tree.lines, "tree-side.order": tree.order, "tree-side.tick": tickOf(tree.lines) } : {}),
+        ...(tree
+          ? {
+              "tree-side.lines": tree.lines,
+              "tree-side.order": tree.order,
+              "tree-side.tops": tree.tops,
+              "tree-side.tick": tickOf(tree.lines),
+            }
+          : {}),
         "caowin.selection": ui.selection,
         "caowin.rside": ui.rside,
         // opts.noViews: no list views, as while the server is down (T12 after C3)
@@ -1197,7 +1217,7 @@ function world(opts = {}) {
     ui.selection = { kind: "session", name, ...(ui.layout === "tree" || opts.caoStamps ? { at: clock } : {}) };
     const cao = ui.layout !== "tree";
     if (cao ? opts.caoFixOff : opts.peekFixOff) toast(opts.lateToast ? 1_000 : 0);
-    else if (!(cao ? opts.caoNoPeek : opts.noPeek)) ui.peek = true;
+    else if (!(cao ? opts.caoNoPeek : opts.noPeek)) Object.assign(ui, { peek: true, peeked: null });
     toastOn(`sessions-${name}`);
     if (ui.layout === "tree" && !opts.noReveal) reveal(name);
   };
@@ -1224,7 +1244,7 @@ function world(opts = {}) {
       if (!opts.noFocus) ui.focusAgent = a.args.terminal;
       if (t8) toastOn("m8");
     } else if (a.command === "terminal.peek") {
-      if (!opts.noPeek) ui.peek = true;
+      if (!opts.noPeek) Object.assign(ui, { peek: true, peeked: null });
       toastOn(`line-${l.key}`);
     }
   };
@@ -1309,7 +1329,8 @@ function world(opts = {}) {
     }
     if (inBox(at, 1335, 1399, 885, 910)) {
       if (f.question) return void (f.question = false); // Keep editing
-      if (f.policy === "auto" && f.profile && f.workdir) {
+      // W0 (opts.launchLost: Launch sends nothing)
+      if (f.policy === "auto" && f.profile && f.workdir && !opts.launchLost) {
         // Launch
         fake.requests.push({ method: "POST", path: "/sessions", query: { agent_profile: f.profile, session_name: f.name }, body: {} });
         fake.launched.push({ session: `cao-${f.name}`, terminal: "c7term01" });
@@ -1322,9 +1343,57 @@ function world(opts = {}) {
     else if (inBox(at, 134, 1468, 431, 459)) ui.focus = "workdir";
     else if (inBox(at, 131, 151, 753, 773)) Object.assign(f, { policy: "auto", dirty: true });
   };
+  let profileLost = opts.profileLost ?? 0;
+  // r2 U2 (T16): a layout switch as Herdr does it (also by ctrl-shift-a)
+  const switchLayout = (name) => {
+    // U8: shown again, tree's mods start fresh: no first-seen memory (opts.seenKept: kept, as a stored one would be)
+    if (name === "tree" && ui.layout !== "tree" && !opts.seenKept) ui.seen = new Map();
+    if (name === "tree" && ui.layout !== "tree") ui.sawCheck = false; // U12: memory only
+    ui.layout = name;
+    if (!opts.swapKeeps) Object.assign(ui, { form: null, help: false }); // a layout switch closes windows; the lease stays
+  };
+  // r2 U2 (T16): a key command at cao-window-side's bar copy or cao-window-tabs, as their nextCommand() loops act;
+  // opts.peekNoStep: next-top / prev-top do nothing while a peek is open (the supervisor's Q1 condition broken)
+  const modCommand = (c) => {
+    if (c === "new") return open("form");
+    if (c === "schedules" || c === "workflows") {
+      const list = c === "schedules" ? "flows" : "workflows";
+      const r = ui.rside ?? { open: false };
+      return void (ui.rside = r.open && r.list === list ? { ...r, open: false } : { ...r, open: true, list });
+    }
+    if ((c !== "next-top" && c !== "prev-top") || (opts.peekNoStep && ui.peek)) return;
+    const focus = (ui.peek && ui.peeked) || ui.focusAgent;
+    const live = herdrTerminals().map((t) => t.address);
+    const r = topStep(build().tops, focus, c === "next-top" ? 1 : -1, live);
+    if (r.kind !== "focus") return;
+    // the mod closes an open peek before agent.focus (real Herdr keeps the peek over agent.focus, smoke run 2);
+    // opts.peekLeftOpen: it does not. focusTerminal: agent.focus for one with a pane, a peek for one without
+    if (herdrAgents().some((a) => a.address === r.terminal))
+      Object.assign(ui, { focusAgent: r.terminal }, opts.peekLeftOpen && ui.peek ? {} : { peek: false, peeked: null });
+    else Object.assign(ui, { peek: true, peeked: r.terminal });
+  };
+  // r2 U2 (T16): a chord through config/keys.json (the layout's section, else global). opts.keysUnbound: nothing acts;
+  // opts.bothCopies: a cao-window-side command acts twice (each shown copy acting, D3 undone)
+  const chord = (name) => {
+    if (opts.keysUnbound) return;
+    const action = KEYS_JSON[`layout:${ui.layout}`]?.[name] ?? KEYS_JSON.global[name];
+    if (typeof action !== "string") return;
+    if (action.startsWith("layout.switch:")) return switchLayout(action.slice("layout.switch:".length));
+    if (action === "agent.next") {
+      const order = build().order;
+      if (order.length) ui.focusAgent = order[(order.indexOf(ui.focusAgent) + 1) % order.length];
+      return;
+    }
+    const m = action.match(/^cao-window-(side|tabs)\.(.+)$/);
+    if (m) for (let n = opts.bothCopies && m[1] === "side" ? 2 : 1; n > 0; n--) modCommand(m[2]);
+  };
   const typeKeys = (args) => {
+    let held = [];
     for (let i = 0; i < args.length; i++) {
       if (args[i] === "-s") i++;
+      else if (args[i] === "-M") held.push(args[++i]);
+      else if (args[i] === "-m") held = held.filter((m) => m !== args[++i]);
+      else if (args[i] === "-k" && held.length) chord(`${held.join("-")}-${args[++i]}`);
       else if (args[i] === "-k") {
         const key = args[++i];
         if (key === "Escape") {
@@ -1334,7 +1403,13 @@ function world(opts = {}) {
           else if (ui.form) ui.form.question = true;
         }
         if (key === "Tab" && ui.form && ui.focus === "name") ui.focus = "workdir";
-        if (key === "Return" && ui.form && ui.focus === "profile") ui.form.profile = ui.form.filter;
+        // W0: Enter in Profile chooses the match, and dlChooseProfile sends GET /agents/profiles/<name>
+        // (opts.profileLost: the first n Enters are lost, as the race c7 saw)
+        if (key === "Return" && ui.form && ui.focus === "profile" && profileLost-- <= 0) {
+          ui.form.profile = ui.form.filter;
+          fake.requests.push({ method: "GET", path: `/agents/profiles/${ui.form.filter}`, query: {}, body: null });
+        }
+        if (key === "BackSpace" && ui.form && ui.focus === "profile") ui.form.filter = ui.form.filter.slice(0, -1);
       } else if (opts.keysLost) continue;
       else if (ui.form && ui.focus === "name") Object.assign(ui.form, { name: ui.form.name + args[i], dirty: true });
       else if (ui.form && ui.focus === "profile") Object.assign(ui.form, { filter: ui.form.filter + args[i], dirty: true });
@@ -1359,14 +1434,8 @@ function world(opts = {}) {
       // opts.toastStays: T8's first start shows a toast that never ends
       if (opts.toastStays && spec.name === "m8") ui.toasts.push({ from: clock, until: Infinity });
       out = { status: 0, stdout: JSON.stringify({ space: "s", tab: "b", terminal: started.at(-1).address }) };
-    } else if (cmd === "herdr-app" && args[0] === "do" && args[1] === "layout.switch") {
-      // U8: shown again, tree's mods start fresh: no first-seen memory (opts.seenKept: kept, as a stored one would be)
-      if (args.at(-1) === "tree" && ui.layout !== "tree" && !opts.seenKept) ui.seen = new Map();
-      if (args.at(-1) === "tree" && ui.layout !== "tree") ui.sawCheck = false; // U12: memory only
-
-      ui.layout = args.at(-1);
-      if (!opts.swapKeeps) Object.assign(ui, { form: null, help: false }); // a layout switch closes windows; the lease stays
-    } else if (cmd === "herdr-app" && args[1] === "terminal.kill") {
+    } else if (cmd === "herdr-app" && args[0] === "do" && args[1] === "layout.switch") switchLayout(args.at(-1));
+    else if (cmd === "herdr-app" && args[1] === "terminal.kill") {
       for (const t of [...started, ...hcRun, ...caoRun].filter((x) => x.address === args.at(-1))) t.killed = true;
     } else if (cmd === "herdr-app" && args[1] === "overlay.close") {
       if (ui.peek) Object.assign(ui, { closedAt: clock, paneAway: ui.paneAway || (opts.focusAway === true && ui.agentsPx !== null) });
@@ -1378,7 +1447,7 @@ function world(opts = {}) {
       if (!opts.noAgentFocus) ui.focusAgent = args.at(-1);
       const name = labelled[args.at(-1)]?.["cao.session"];
       if (opts.focusSelects && ui.layout === "tree" && name) ui.selection = { kind: "session", name, at: clock };
-    } else if (cmd === "herdr-app" && args[1] === "terminal.peek") ui.peek = true;
+    } else if (cmd === "herdr-app" && args[1] === "terminal.peek") Object.assign(ui, { peek: true, peeked: args.at(-1) });
     // #47 (T12): the left sidebar hidden or shown (the bar's presses work either way here)
     // T13 (R-02): opts.showCloses: showing the sidebar closes an open panel (the record and the block)
     else if (cmd === "herdr-app" && ["layout.hide", "layout.show"].includes(args[1])) {
@@ -1545,7 +1614,9 @@ const byId = (results) => Object.fromEntries(results.map((r) => [r.id, r]));
 // mod restart), cao, T10 tree and cao, (#47 R-02) T13 tree, cao, tree (its hidden sidebar) and cao, (U12) T11 after C3
 // tree and cao, (#47) T12 tree, cao, tree (its hidden-sidebar probe) and cao, (#51) T14 tree and cao, (#56) T15 tree
 // and cao, then C4
-const SWITCHES = ["cao", "main", "cao", ...Array.from({ length: 18 }, () => ["tree", "cao"]).flat(), "main"];
+// r2 U2: T16 switches to main itself (its ctrl-shift-a presses are keys, not calls), then to cao for the cao keys and in
+// its finally
+const SWITCHES = ["cao", "main", "cao", ...Array.from({ length: 18 }, () => ["tree", "cao"]).flat(), "main", "cao", "cao", "main"];
 const keysFolded = (w) => Object.keys(w.ui.folds).some((k) => k.endsWith("/folders/keys"));
 
 test("a good run: the welcome closed by one click on its x, then every case ok with a screenshot, its notes printed", async () => {
@@ -1601,8 +1672,8 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   // T8: m8 and m8b in the long-named repository's main, s8 in a8f, f8 in its feat-x; h8 under s8; cao-t8's s8c and w8c
   const a8 = path.join(w.run.root, "repos", T8.repo);
   const a8f = path.join(w.run.root, "folders", "a8f");
-  // (n9 of T9, T10's three spaces, T11's n11, T12's three spaces, T14's three and T15's four come after them)
-  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").slice(-19, -15), [
+  // (n9 of T9, T10's three spaces, T11's n11, T12's three spaces, T14's three, T15's four and T16's two come after them)
+  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").slice(-21, -17), [
     ["herdr-app", ...normalStandInArgs("m8", "idle", a8)],
     ["herdr-app", ...normalStandInArgs("s8", "idle", a8f)],
     ["herdr-app", ...normalStandInArgs("m8b", "idle", a8)],
@@ -1626,22 +1697,23 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
     [AT.treeRowX, AT.treeListTop + 6 + above + 11],
     [AT.treeRowX, AT.agents120.listTop + 13],
   ]);
-  // #46: T12's agent.focus calls, then (#51) T14's, come last (T8's focus click on m8 is pinned by its own negative test)
+  // #46: T12's agent.focus calls, then (#51) T14's, then (r2 U2) T16's one on k16a come last (T8's focus click on m8 is
+  // pinned by its own negative test); T16's keys move the focus after it
   assert.equal(
-    w.ui.focusAgent,
     w.calls
       .filter((c) => c[2] === "agent.focus")
       .at(-1)
       .at(-1),
-    "T14's last agent.focus",
+    w.started.find((a) => a.name === T16.first).address,
+    "T16's agent.focus",
   );
   // #51 (T14): a14, b14 then n14 focused; the Sessions mark followed to none
   assert.deepEqual(
     w.calls
       .filter((c) => c[2] === "agent.focus")
-      .slice(-3)
+      .slice(-4, -1)
       .map((c) => c.at(-1)),
-    w.started.slice(-7, -4).map((a) => a.address), // T15's four start after them
+    w.started.slice(-9, -6).map((a) => a.address), // T15's four and T16's two start after them
   );
   assert.equal(w.ui.sessionsMark, null);
   for (const f of ["T14-early.png", "T14-focus-a.png", "T14-focus-b.png", "T14-focus-none.png", "T14.png"])
@@ -1661,6 +1733,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   assert.deepEqual(
     w.fake.requests.map((r) => [r.method, r.path, r.query.session_name, r.query.agent_profile]),
     [
+      ["GET", "/agents/profiles/developer", undefined, undefined],
       ["POST", "/sessions", "c7-smoke", "developer"],
       ["GET", "/flows", undefined, undefined],
       ["POST", "/flows", undefined, undefined],
@@ -1734,7 +1807,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
     ],
   );
   // T6, T7, then T8: f8 when it merges the line again, then in its finally everything it started (f8 again); T9, then
-  // T10 (U10), then (U12) T11 after C3, then (#46) T12, then (#51) T14, then (#56) T15 last
+  // T10 (U10), then (U12) T11 after C3, then (#46) T12, then (#51) T14, then (#56) T15, then (r2 U2) T16 last
   assert.deepEqual(
     w.calls.filter((c) => c[2] === "terminal.kill").map((c) => c.at(-1)),
     [
@@ -1746,13 +1819,15 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
       ...["m2/t30", "cao-local/t31", "t32", "cao-local/s12"],
       ...["cao-local/t33", "cao-local/t34", "t35"],
       ...["t36", "t37", "t38", "t39"],
+      ...["t40", "t41", "cao-local/s13"],
     ],
   );
   // T9 (U8): n9 (idle, a pane) in a9f; cao-t9's s9c and w9c (no pane), w9c working until <root>/t9-flag, then idle;
   // the flag removed in the finally; its two screenshots
   const flag = path.join(w.run.root, "t9-flag");
-  // (#46: T12's three spaces after T10's three and T11's one; #51: T14's three after them; #56: T15's four)
-  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").at(-15), [
+  // (#46: T12's three spaces after T10's three and T11's one; #51: T14's three after them; #56: T15's four; r2 U2:
+  // T16's two)
+  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").at(-17), [
     "herdr-app",
     ...normalStandInArgs(T9.agent, "idle", path.join(w.run.root, "folders", T9.folder)),
   ]);
@@ -1944,6 +2019,58 @@ test("a swap that keeps the form open fails C8 and says so in its note", async (
   assert.equal(c8.status, "fail");
   assert.match(c8.problems.join(), /still open after the swap/);
   assert.match(c8.notes.join(), /kept the form open/);
+});
+
+// W0: the clicks C7 made (the window's rect is at 0,0, so a move is the AT point), from its Profile click on
+const c7Moves = (w) => {
+  const at = (p) => (m) => m[0] === p[0] && m[1] === p[1];
+  const from = w.moves.findIndex(at(AT.profile));
+  const to = w.moves.findIndex((m, i) => i > from && at(AT.plus)(m)); // C8 opens its form with +
+  const c7 = w.moves.slice(from, to === -1 ? undefined : to);
+  return { profile: c7.filter(at(AT.profile)).length, tail: c7.slice(c7.findLastIndex(at(AT.profile))).map(JSON.stringify) };
+};
+const posted = (w) => w.fake.requests.some((r) => r.method === "POST" && r.path === "/sessions");
+
+test("W0: the profile choice seen at once: C7 clicks Profile once, types it once, and goes on", async () => {
+  const w = world();
+  const r = byId(await runCases(w.run, w.options));
+  assert.equal(r.C7.status, "ok", r.C7.problems.join("; "));
+  assert.equal(c7Moves(w).profile, 1);
+  assert.ok(!r.C7.notes.some((n) => /typed again/.test(n)), r.C7.notes.join("\n"));
+});
+
+test("W0: the profile choice seen only after one retype: C7 clears Profile, types it again once, and goes on", async () => {
+  const w = world({ profileLost: 1 });
+  const r = byId(await runCases(w.run, w.options));
+  assert.equal(r.C7.status, "ok", r.C7.problems.join("; "));
+  assert.equal(c7Moves(w).profile, 2);
+  assert.ok(
+    r.C7.notes.includes("C7: no GET /agents/profiles/developer after Enter in Profile; typed it again once"),
+    r.C7.notes.join("\n"),
+  );
+  assert.ok(posted(w));
+  assert.equal(r.C8.status, "ok", r.C8.problems.join("; "));
+});
+
+test("W0: the profile choice never seen: a C7 problem, no Launch, and the form closed by Close then Discard", async () => {
+  const w = world({ profileLost: Infinity });
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.C7.problems, ["the fake server got no GET /agents/profiles/developer after Enter in Profile (typed twice)"]);
+  const { profile, tail } = c7Moves(w);
+  assert.equal(profile, 2);
+  assert.ok(!tail.includes(JSON.stringify(AT.launch)), "no Launch");
+  assert.deepEqual(tail.slice(-2), [AT.close, AT.discard].map(JSON.stringify));
+  assert.ok(!posted(w));
+  assert.equal(r.C8.status, "ok", r.C8.problems.join("; "));
+});
+
+test("W0: Launch that sends no POST: a C7 problem, and the form closed by Close then Discard", async () => {
+  const w = world({ launchLost: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.C7.problems, ["the fake server got no POST /sessions with session_name c7-smoke"]);
+  const { tail } = c7Moves(w);
+  assert.deepEqual(tail.slice(-3), [AT.launch, AT.close, AT.discard].map(JSON.stringify));
+  assert.equal(r.C8.status, "ok", r.C8.problems.join("; "));
 });
 
 test("bar help that Esc leaves open is a note, not a failure", async () => {
@@ -2199,10 +2326,10 @@ test("T5: a stand-in that cannot start fails T5 with its reason before tree is s
   assert.equal(
     w2.calls
       .filter((c) => c[1] === "do" && c[2] === "layout.switch")
-      .at(-8)
+      .at(-11)
       .at(-1),
     "cao",
-    "T5 switched back to cao after the throw (then T6, T7 and T8 tree and cao, C4 main)",
+    "T5 switched back to cao after the throw (then T6, T7 and T8 tree and cao, T16 main, cao and cao, C4 main)",
   );
 });
 
@@ -2221,8 +2348,9 @@ test("T6: helpers that never fold fail T6 naming the click; it still puts helper
     w.calls
       .filter((c) => c[1] === "do" && c[2] === "layout.switch")
       .map((c) => c.at(-1))
-      .slice(-3),
-    ["tree", "cao", "main"],
+      .slice(-6),
+    ["tree", "cao", "main", "cao", "cao", "main"],
+    "T15's tree and cao, T16's main, cao and cao, C4's main",
   );
   assert.equal(r.C3.status, "ok");
   assert.ok(w.lines.includes("FAIL T6 tree nests sub-agents"));
@@ -2506,8 +2634,9 @@ test("T8: a Sessions click with no mark passes T8 (#46); one that reveals nothin
 
 // ---------- U8 (T9): time in state in the real window ----------
 // U10: T10 runs after T9 and kills its own four terminals (n10m, n10l, n10c, s10c); U12: T11 its two (n11, s11c); #46:
-// T12 its four (n12m, n12c, n12l, s12c); #51: T14 its three (a14, b14, n14); #56: T15 its four (w15, a15, m15, d15) last.
-const T10_KILLS = 17;
+// T12 its four (n12m, n12c, n12l, s12c); #51: T14 its three (a14, b14, n14); #56: T15 its four (w15, a15, m15, d15); r2
+// U2: T16 its three (k16a, k16b, s16c) last.
+const T10_KILLS = 20;
 // T9's finally on every outcome: its flag removed, n9, s9c and w9c killed, back to cao; C10, C3 and C4 still run.
 const t9Cleanup = (w) => {
   assert.equal(fs.existsSync(path.join(w.run.root, "t9-flag")), false, "flag removed");
@@ -2678,7 +2807,11 @@ test("T11 (U12, Q146 B): after C3, n11 on cao-local and cao-t11's s11c; since ri
   const r = byId(await runCases(w.run, w.options));
   assert.deepEqual(r.T11.problems, []);
   assert.equal(r.C3.status, "ok");
-  assert.equal(downs, 3, "T13 takes it down and back up (revision 1); C3 brings the server down; T11 calls down again (returns at once)");
+  assert.equal(
+    downs,
+    4,
+    "T13 takes it down and back up (revision 1); C3 brings the server down; T11 calls down again (returns at once); T16 up, then down",
+  );
   const calls = t11Calls(w);
   assert.deepEqual(calls[0], [
     "herdr-app",
@@ -3040,7 +3173,7 @@ test("T14 (#51): a14 then b14 then n14 focused in tree: the mark follows (cao-t1
       [T14.plain, null],
     ],
   );
-  const [a, b, n] = w.started.slice(-7, -4).map((s) => s.address); // T15's four start after them
+  const [a, b, n] = w.started.slice(-9, -6).map((s) => s.address); // T15's four and T16's two start after them
   assert.deepEqual(
     calls.filter((c) => c[0] === "hc" && c[1] === "label").map((c) => [c[2], c.find((x) => x.startsWith("cao.session="))]),
     [
@@ -3153,7 +3286,7 @@ test("T15 (#56): w15 typed `cd where/b` sits under b, d15 under worktree target-
   const r = byId(await runCases(w.run, w.options));
   assert.deepEqual(r.T15.problems, []);
   assert.equal(r.C4.status, "ok", "C4 runs after it");
-  const calls = w.calls.slice(t15Start(w));
+  const calls = w.calls.slice(t15Start(w), t16Start(w)); // r2 U2: T16 runs after it
   const where = path.join(w.run.root, "folders", "where");
   const r15 = path.join(w.run.root, "repos", T15.repo);
   assert.deepEqual(
@@ -3177,7 +3310,142 @@ test("T15 (#56): a tree that reads no panes() (the bug) fails T15 on folder b; a
     assert.equal(r.T15.status, "fail", JSON.stringify(opts));
     // both agents in where/a: where's one child a merges with it, so there is no where heading with a line b
     assert.match(r.T15.problems.join("; "), /no folder heading where|folder where has no line b/);
-    assert.equal(w.calls.slice(t15Start(w)).filter((c) => c[2] === "terminal.kill").length, 4, "the finally killed all four");
+    assert.equal(w.calls.slice(t15Start(w), t16Start(w)).filter((c) => c[2] === "terminal.kill").length, 4, "the finally killed all four");
     assert.equal(w.ui.layout, "main", "back to cao, then C4");
   }
+});
+
+// ---------- r2 U2 (T16): the keys of tree and cao ----------
+
+test("chordArgs: each modifier held, the key, the modifiers let go in reverse; a bare key is just -k", () => {
+  assert.deepEqual(chordArgs("ctrl-shift-s"), ["-M", "ctrl", "-M", "shift", "-k", "s", "-m", "shift", "-m", "ctrl"]);
+  assert.deepEqual(chordArgs("alt-n"), ["-M", "alt", "-k", "n", "-m", "alt"]);
+  assert.deepEqual(chordArgs("Escape"), ["-k", "Escape"]);
+});
+
+test("headsOf, nextHead: the heads of tree-side.tops in order; alt-n / alt-p wrap; no head is first or last; none is null", () => {
+  const tops = [
+    { address: "a", top: "a" },
+    { address: "a1", top: "a" },
+    { address: "b", top: "b" },
+    { address: "c", top: "c" },
+  ];
+  assert.deepEqual(headsOf(tops), ["a", "b", "c"]);
+  assert.deepEqual(headsOf("x"), []);
+  assert.deepEqual(headsOf([null, { address: 1, top: 1 }]), []);
+  assert.equal(nextHead(tops, "a", 1), "b");
+  assert.equal(nextHead(tops, "c", 1), "a", "wraps");
+  assert.equal(nextHead(tops, "a", -1), "c", "wraps back");
+  assert.equal(nextHead(tops, "zz", 1), "a");
+  assert.equal(nextHead(tops, "zz", -1), "c");
+  assert.equal(nextHead([], "a", 1), null);
+  // the smoke-side copy agrees with lib/tree.js topStep on a focused head
+  for (const at of ["a", "b", "c"])
+    for (const dir of [1, -1]) assert.equal(nextHead(tops, at, dir), topStep(tops, at, dir, ["a", "a1", "b", "c"]).terminal);
+});
+
+test("nextAgent: the agent after address in tree-side.order, wrapping; not in it or no list is null", () => {
+  assert.equal(nextAgent(["t1", "t2"], "t1"), "t2");
+  assert.equal(nextAgent(["t1", "t2"], "t2"), "t1");
+  assert.equal(nextAgent(["t1"], "t9"), null);
+  assert.equal(nextAgent(undefined, "t1"), null);
+});
+
+test("topsProblems: every address a head of tree-side.tops; a worker, a missing one or a bad list is named", () => {
+  const tops = [
+    { address: "a", top: "a" },
+    { address: "w", top: "a" },
+  ];
+  assert.deepEqual(topsProblems(tops, ["a"]), []);
+  assert.deepEqual(topsProblems(tops, ["a", "w", "z"]), ["tree-side.tops has no head w", "tree-side.tops has no head z"]);
+  assert.deepEqual(topsProblems(undefined, ["a"]), ["tree-side.tops is not a list"]);
+});
+
+test("dialogCount: the cao-window-panel overlays, as ids or records; anything else is none", () => {
+  assert.equal(dialogCount(["frame-welcome", "cao-window-panel"]), 1);
+  assert.equal(dialogCount([{ id: "cao-window-panel" }, "cao-window-panel", "layout"]), 2);
+  assert.equal(dialogCount(undefined), 0);
+});
+
+const t16Start = (w) => w.calls.findIndex((c) => c[2] === "space.new" && JSON.parse(c[3]).name === T16.first);
+// T16 runs last; only C4's switch to main comes after it
+const t16Calls = (w) => w.calls.slice(t16Start(w));
+const chords = (calls) =>
+  calls
+    .filter((c) => c[0] === "wtype" && c.includes("-M"))
+    .map((c) => {
+      const a = c.slice(3);
+      return [...a.filter((x, i) => a[i - 1] === "-M"), a[a.indexOf("-k") + 1]].join("-");
+    });
+
+test("T16 (r2 U2): ctrl-shift-a, alt-n round the heads incl. from inside s16c's peek, alt-p, sidebar hidden, S/H/U in tree and cao", async () => {
+  const w = world();
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.T16.problems, []);
+  assert.equal(r.C4.status, "ok", "C4 runs after it");
+  assert.equal(w.fake.downed, true, "T16 brought the server up for itself and took it down again");
+  const calls = t16Calls(w);
+  assert.deepEqual(
+    calls.filter((c) => c[2] === "space.new").map((c) => JSON.parse(c[3]).name),
+    [T16.first, T16.second],
+  );
+  assert.ok(
+    calls.some((c) => c[0] === "hc" && c.includes(`cao.session=${T16.session}`)),
+    "s16c started",
+  );
+  const pressed = chords(calls);
+  assert.equal(pressed[0], "ctrl-shift-a", "main -> tree first");
+  assert.ok(pressed.filter((k) => k === "alt-n").length >= 4, "round three or more heads, alt-n back, hidden");
+  for (const k of ["alt-p", "alt-shift-n", "ctrl-shift-s", "ctrl-shift-h", "ctrl-shift-u"]) assert.ok(pressed.includes(k), k);
+  assert.deepEqual(
+    pressed.slice(-5),
+    ["ctrl-shift-s", "ctrl-shift-h", "ctrl-shift-u", "ctrl-shift-u", "ctrl-shift-a"],
+    "cao S/H/U, then main",
+  );
+  assert.ok(
+    r.T16.notes.some((n) => n.startsWith("T16 (Q1): alt-n pressed inside the open peek of cao-local/")),
+    r.T16.notes.join("\n"),
+  );
+  assert.deepEqual(
+    calls.filter((c) => c[2] === "layout.hide" || c[2] === "layout.show").map((c) => c[2]),
+    ["layout.hide", "layout.show"],
+  );
+  assert.equal(calls.filter((c) => c[2] === "terminal.kill").length, 3, "the finally killed all three");
+  for (const f of [
+    "T16-peek",
+    "T16-from-peek",
+    "T16-hidden-alt-n",
+    "T16-tree-hidden-new",
+    "T16-tree-new",
+    "T16-tree-schedules",
+    "T16-cao-new",
+    "T16-cao-schedules",
+  ])
+    assert.ok(fs.existsSync(path.join(w.options.shotDir, `${f}.png`)), f);
+});
+
+test("T16 (supervisor Q1): alt-n that does nothing inside an open peek fails T16 naming the peek; the finally closes it", async () => {
+  const w = world({ peekNoStep: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T16.problems.join("; "), /^alt-n from cao-local\/\S+ inside its open peek: the marked line is cao-local\/\S+, wanted /);
+  assert.equal(w.ui.peek, false, "closed by the finally");
+  assert.equal(t16Calls(w).filter((c) => c[2] === "terminal.kill").length, 3);
+  assert.equal(r.C4.status, "ok");
+});
+
+test("T16 (smoke run 2): a mod that leaves the peek open over agent.focus fails T16 at the next alt-n", async () => {
+  const w = world({ peekLeftOpen: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T16.problems.join("; "), /^alt-n from \S+ inside its open peek: status agent is \S+, wanted \S+/);
+  assert.equal(w.ui.peek, false, "closed by the finally");
+});
+
+test("T16 (D3): keys acted on by two side copies (alt-n steps two heads) fail T16; unbound keys fail it at ctrl-shift-a", async () => {
+  const w = world({ bothCopies: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T16.problems.join("; "), /^alt-n from \S+: status agent is \S+, wanted \S+$/);
+  const u = world({ keysUnbound: true });
+  const ru = byId(await runCases(u.run, u.options));
+  assert.deepEqual(ru.T16.problems.slice(0, 1), ["main, after ctrl-shift-a: layout is main, wanted tree"]);
+  assert.equal(u.ui.layout, "main", "back to cao, then C4");
 });

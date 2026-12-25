@@ -60,6 +60,8 @@ import {
   sessionClickAction,
   sessionsButtons,
   teamRange,
+  TOPS_KEY,
+  topStep,
   toAgentEntries,
   toSubAgentEntries,
   toggleFold,
@@ -599,8 +601,8 @@ test("refreshTick: redraw unless the window is known to be hidden", async () => 
 const EMPTY = { key: "empty:agents", kind: "empty", parts: ["No agents"], depth: 0, mark: "none", target: null };
 
 test("buildTree: no agents gives exactly the No agents line and an empty order", () => {
-  assert.deepEqual(buildTree({ agents: [] }), { lines: [EMPTY], order: [] });
-  assert.deepEqual(buildTree({ agents: toAgentEntries([], []), repos: new Map() }), { lines: [EMPTY], order: [] });
+  assert.deepEqual(buildTree({ agents: [] }), { lines: [EMPTY], order: [], tops: [] });
+  assert.deepEqual(buildTree({ agents: toAgentEntries([], []), repos: new Map() }), { lines: [EMPTY], order: [], tops: [] });
 });
 
 test("buildTree: agents that are not a list are still the error outcome, not the No agents line", () => {
@@ -1058,25 +1060,34 @@ test("orderChanged: true for a first order, a different length or a different ad
   assert.equal(orderChanged([], []), false);
 });
 
-test("publishOrder: Herdr's setAgentOrder first, then the tree-side.order probe, with the same order", () => {
+test("publishOrder: Herdr's setAgentOrder first, then the tree-side.order probe, then tree-side.tops (r2 U2, D8)", () => {
   const calls = [];
-  const out = publishOrder(["t2", "t1"], {
-    setAgentOrder: (o) => calls.push(["setAgentOrder", o]),
-    setShared: (k, v) => calls.push(["setShared", k, v]),
-  });
+  const tops = [{ address: "t2", top: "t2" }];
+  const out = publishOrder(
+    ["t2", "t1"],
+    {
+      setAgentOrder: (o) => calls.push(["setAgentOrder", o]),
+      setShared: (k, v) => calls.push(["setShared", k, v]),
+    },
+    tops,
+  );
   assert.deepEqual(calls, [
     ["setAgentOrder", ["t2", "t1"]],
     ["setShared", "tree-side.order", ["t2", "t1"]],
+    ["setShared", "tree-side.tops", tops],
   ]);
-  assert.deepEqual(out, { kind: "published", order: ["t2", "t1"] });
+  assert.deepEqual(out, { kind: "published", order: ["t2", "t1"], tops });
 });
 
-test("publishOrder: without setAgentOrder nothing is written (the probe never goes alone); a bad order is an error", () => {
+test("publishOrder: without setAgentOrder nothing is written (the probe never goes alone); a bad order or tops is an error", () => {
   const calls = [];
   const setShared = (k, v) => calls.push([k, v]);
-  assert.equal(publishOrder(["t1"], { setShared }).kind, "error");
-  assert.equal(publishOrder(["t1"], {}).kind, "error");
-  assert.equal(publishOrder("t1", { setAgentOrder: () => calls.push("x"), setShared }).kind, "error");
+  const setAgentOrder = () => calls.push("x");
+  assert.equal(publishOrder(["t1"], { setShared }, []).kind, "error");
+  assert.equal(publishOrder(["t1"], {}, []).kind, "error");
+  assert.equal(publishOrder("t1", { setAgentOrder, setShared }, []).kind, "error");
+  assert.equal(publishOrder(["t1"], { setAgentOrder, setShared }).kind, "error", "D8: order and tops both, or neither");
+  assert.equal(publishOrder(["t1"], { setAgentOrder, setShared }, "t1").kind, "error");
   assert.deepEqual(calls, []);
 });
 
@@ -1150,7 +1161,7 @@ test("folds (Q88 A): agents under a folded heading stay in order, in the sorted 
 
 test("folds: the No agents line has no fold; the input folds object is left alone", () => {
   const f = { "dir:|/w": true };
-  assert.deepEqual(buildTree({ agents: [], folds: f }), { lines: [EMPTY], order: [] });
+  assert.deepEqual(buildTree({ agents: [], folds: f }), { lines: [EMPTY], order: [], tops: [] });
   folded(f);
   assert.deepEqual(f, { "dir:|/w": true });
 });
@@ -3105,8 +3116,9 @@ test("buildTree (TC10.20, Q134 C): no agents and cao-local configured: its empty
   assert.deepEqual(buildTree({ agents: [], machines: M(null, "cao-local") }), {
     lines: [heading("machine:cao-local", "cao-local", 0), EMPTY],
     order: [],
+    tops: [],
   });
-  assert.deepEqual(buildTree({ agents: [], machines: M(null) }), { lines: [EMPTY], order: [] });
+  assert.deepEqual(buildTree({ agents: [], machines: M(null) }), { lines: [EMPTY], order: [], tops: [] });
 });
 
 test("readHome, homeStep (TC10.21, R10.11): an absolute first line only; pending with a token; late answers dropped; expiry; prune", () => {
@@ -3424,6 +3436,7 @@ test("buildTree (U12 test 13, FR12.4): no agents, cao-local configured: the empt
     assert.deepEqual(buildTree({ agents: [], machines: M(null, "cao-local"), options: { cao } }), {
       lines: [heading("machine:cao-local", "cao-local", 0), EMPTY],
       order: [],
+      tops: [],
     });
 });
 
@@ -3710,4 +3723,160 @@ test("buildTree (#56, FR4.4, AC5.1.6): panes in other folders leave the CAO line
   const cao = (lines) => lines.filter((l) => l.key?.startsWith("cao") || l.target?.address?.startsWith("cao-local/"));
   assert.ok(cao(without).length >= 3, "a CAO session heading and two CAO lines");
   assert.deepEqual(cao(withPanes), cao(without));
+});
+
+// ---------- r2 U2: alt-n / alt-p over top-level agents (D7, D8, FR2.6) ----------
+// Three heads a, b, c in line order; a1 a worker of a, b1 and b2 under b (a worker and a sub-agent count alike).
+const TOPS = [
+  { address: "a", top: "a" },
+  { address: "a1", top: "a" },
+  { address: "b", top: "b" },
+  { address: "b1", top: "b" },
+  { address: "b2", top: "b" },
+  { address: "c", top: "c" },
+];
+const ALL = TOPS.map((t) => t.address);
+const go = (terminal) => ({ kind: "focus", terminal });
+const NONE = { kind: "none" };
+
+test("topStep (AC2.4.1): steps head to head and wraps both ways", () => {
+  assert.equal(TOPS_KEY, "tree-side.tops");
+  assert.deepEqual(topStep(TOPS, "a", 1, ALL), go("b"));
+  assert.deepEqual(topStep(TOPS, "b", 1, ALL), go("c"));
+  assert.deepEqual(topStep(TOPS, "c", 1, ALL), go("a"), "wraps forward");
+  assert.deepEqual(topStep(TOPS, "a", -1, ALL), go("c"), "wraps back");
+  assert.deepEqual(topStep(TOPS, "c", -1, ALL), go("b"));
+});
+
+test("topStep (AC2.4.2): from a worker or a sub-agent it counts from its top", () => {
+  assert.deepEqual(topStep(TOPS, "a1", 1, ALL), go("b"));
+  assert.deepEqual(topStep(TOPS, "a1", -1, ALL), go("c"));
+  assert.deepEqual(topStep(TOPS, "b2", 1, ALL), go("c"));
+  assert.deepEqual(topStep(TOPS, "b2", -1, ALL), go("a"));
+});
+
+test("topStep: focus not in the list (a plain pane, nothing, an exited agent) goes to the first or last head", () => {
+  for (const focus of ["zz", null, undefined]) {
+    assert.deepEqual(topStep(TOPS, focus, 1, ALL), go("a"));
+    assert.deepEqual(topStep(TOPS, focus, -1, ALL), go("c"));
+  }
+});
+
+test("topStep: one head is itself both ways; no head is none", () => {
+  const one = [{ address: "x", top: "x" }];
+  assert.deepEqual(topStep(one, "x", 1, ["x"]), go("x"));
+  assert.deepEqual(topStep(one, "x", -1, ["x"]), go("x"));
+  assert.deepEqual(topStep([], "x", 1, ["x"]), NONE);
+  assert.deepEqual(topStep([{ address: "w", top: "x" }], "w", 1, ["w", "x"]), NONE, "a worker with its head missing is no head");
+});
+
+test("topStep: bad input is none, never a throw; bad entries are skipped", () => {
+  assert.deepEqual(topStep(undefined, "a", 1, ALL), NONE, "tops never published");
+  assert.deepEqual(topStep("a", "a", 1, ALL), NONE);
+  for (const dir of [0, 2, "1", null]) assert.deepEqual(topStep(TOPS, "a", dir, ALL), NONE);
+  assert.deepEqual(topStep(TOPS, "a", 1, "a"), NONE);
+  assert.deepEqual(topStep(TOPS, "a", 1, undefined), NONE);
+  const junk = [null, 7, { address: 1, top: 1 }, { address: "a" }, ...TOPS];
+  assert.deepEqual(topStep(junk, "a", 1, ALL), go("b"));
+});
+
+test("topStep (AC2.4.5): a head not live is skipped; all dead is none", () => {
+  const noB = ALL.filter((a) => a !== "b");
+  assert.deepEqual(topStep(TOPS, "a", 1, noB), go("c"));
+  assert.deepEqual(topStep(TOPS, "c", -1, noB), go("a"));
+  assert.deepEqual(topStep(TOPS, "a", 1, ["a1", "b1"]), NONE, "workers alive, every head gone");
+  assert.deepEqual(topStep(TOPS, "a", 1, []), NONE);
+});
+
+test("topStep: a dead focus not in the list has no anchor; a dead current head still steps by its position", () => {
+  const noB = ALL.filter((a) => a !== "b");
+  assert.deepEqual(topStep(TOPS, "gone", 1, noB), go("a"));
+  assert.deepEqual(topStep(TOPS, "b", 1, noB), go("c"), "dead head b, still in the list");
+  assert.deepEqual(topStep(TOPS, "b", -1, noB), go("a"));
+  assert.deepEqual(topStep(TOPS, "b1", 1, noB), go("c"), "a worker of a dead head anchors at that head");
+  assert.deepEqual(
+    topStep(
+      TOPS,
+      "a1",
+      1,
+      ALL.filter((a) => a !== "a1"),
+    ),
+    go("b"),
+    "a dead worker anchors at its live head",
+  );
+});
+
+test("topStep (supervisor Q1): focus on a no-pane head in the middle (the peeked address) steps on to the next", () => {
+  // During a peek focused().shown is the peeked no-pane head (probe P-b); its entry is an ordinary head here.
+  assert.deepEqual(topStep(TOPS, "b", 1, ALL), go("c"));
+  assert.deepEqual(topStep(TOPS, "b", -1, ALL), go("a"));
+});
+
+test("buildTree tops (D8, AC2.4.2): a CAO session counts from its supervisor: workers and callerless others too, panes or not", () => {
+  const other = caoRaw("o", { profile: "developer", window: "o" });
+  const { lines, tops } = caoTree(team(sup("s"), wrk("w1", "s"), wrk("w2", "w1"), other));
+  assert.deepEqual(
+    lines.map((l) => l.target?.address ?? l.key),
+    ["cao:cao-A", "cao-local/s", "cao-local/w1", "cao-local/w2", "cao-local/o"],
+  );
+  assert.deepEqual(tops, [
+    { address: "cao-local/s", top: "cao-local/s" },
+    { address: "cao-local/w1", top: "cao-local/s" },
+    { address: "cao-local/w2", top: "cao-local/s" },
+    { address: "cao-local/o", top: "cao-local/s" },
+  ]);
+  const two = caoTree(team(sup("s"), sup("x", { session: "cao-B" }))).tops;
+  assert.deepEqual(
+    two.map((t) => t.top),
+    ["cao-local/s", "cao-local/x"],
+    "each CAO session has its own head",
+  );
+});
+
+test("buildTree tops (D8): a sub-agent block counts from its starter, hidden by a helpers fold or not; a CAO sub-agent from the supervisor", () => {
+  const t6 = [
+    { address: "t6", top: "t6" },
+    { address: "h2", top: "t6" },
+    { address: "h1", top: "t6" },
+  ];
+  assert.deepEqual(subWorld(W1()).tops, t6);
+  assert.deepEqual(subWorld({ ...W1(), helperFolds: { t6: true } }).tops, t6, "hidden helpers still in");
+  const raw = [sup("s1"), wrk("w2", "s1"), subRec("cao-local/t9", "cao-local/w2", { name: "t9" })];
+  assert.deepEqual(
+    subWorld({ raw }).tops.map((t) => t.top),
+    ["cao-local/s1", "cao-local/s1", "cao-local/s1"],
+  );
+});
+
+test("buildTree tops (D8, AC2.4.3): taken before folding, so a folded heading's agents stay in", () => {
+  const open = subWorld(W1());
+  const shut = subWorld({ ...W1(), folds: { "dir:|/f": true } });
+  assert.ok(!shut.lines.some((l) => l.kind === "agent"));
+  assert.deepEqual(shut.tops, open.tops);
+});
+
+test("buildTree tops (D8, AC2.4.4): machines in line order, each top-level agent its own head", () => {
+  const agents = [here("t1", null), onM("cao-local", "t2", null), onM("m2", "t3", null)];
+  assert.deepEqual(buildTree({ agents, machines: M(null, "cao-local", "m2") }).tops, [
+    { address: "cao-local/t2", top: "cao-local/t2" },
+    { address: "m2/t3", top: "m2/t3" },
+    { address: "t1", top: "t1" },
+  ]);
+});
+
+test("buildTree tops (D8): a heading ends the agents above it; a nested folder's agent is its own head", () => {
+  const { lines, tops } = buildTree({ agents: [local("p", "/w/a"), local("q", "/w/a/b")] });
+  assert.deepEqual(
+    lines.map((l) => [l.depth, l.target?.address ?? l.key]),
+    [
+      [0, "dir:|/w/a"],
+      [1, "p"],
+      [1, "dir:|/w/a/b"],
+      [2, "q"],
+    ],
+  );
+  assert.deepEqual(tops, [
+    { address: "p", top: "p" },
+    { address: "q", top: "q" },
+  ]);
 });

@@ -52,13 +52,13 @@
       "local": "config/AGENTS.local.md",
       "cfg": "components/herdr/home/.config/herdr-app/AGENTS.local.md",
       "sha256": "4025ba71541662bb3911b964bf0ccf237d13356d98aebfddc5c4da76471fb988",
-      "changed": "says the file is managed by herdr-config and where each part is edited now, drops desktop and 10-theme, and adds a CAO window section; the Focus layout and Worktrees sections are unchanged"
+      "changed": "says the file is managed by herdr-config and where each part is edited now, drops desktop and 10-theme, and adds a CAO window section; the Focus layout and Worktrees sections are unchanged; r2 U2: the CAO window section lists the keys of tree and cao (ctrl-shift-a swap, ctrl-shift-s/h/u, alt-n/alt-p over top-level agents, alt-shift-n/alt-shift-p)"
     },
     {
       "local": "config/keys.json",
       "cfg": "components/herdr/home/.config/herdr-app/keys.json",
       "sha256": "d35246c47ebde1b5113e559d68526115af08a9a46ccf26652f0dbff419738c3b",
-      "changed": "adds the ctrl-shift-a swap (FR4.3, FR11.5, ADR-003): \"layout:main\" gains \"ctrl-shift-a\": \"layout.switch:cao\" and a new \"layout:cao\" holds \"ctrl-shift-a\": \"layout.switch:main\"; cfg#168 adds the same in cfg, not yet in f402c08"
+      "changed": "adds the ctrl-shift-a swap (FR4.3, FR11.5, ADR-003): \"layout:main\" gains \"ctrl-shift-a\": \"layout.switch:cao\" and a new \"layout:cao\" holds \"ctrl-shift-a\": \"layout.switch:main\"; cfg#168 adds the same in cfg, not yet in f402c08; r2 U2 (#44, #57, story 51 of #1): \"layout:main\" ctrl-shift-a now goes to tree, a new \"layout:tree\" holds ctrl-shift-a back to main, ctrl-shift-s/h/u to cao-window-side.new/schedules/workflows, alt-n/alt-p to cao-window-side.next-top/prev-top and alt-shift-n/alt-shift-p to agent.next/prev, and \"layout:cao\" gains ctrl-shift-s/h/u to cao-window-tabs.new/schedules/workflows"
     },
     {
       "local": "config/programs.json",
