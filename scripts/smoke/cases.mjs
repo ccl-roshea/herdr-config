@@ -17,13 +17,17 @@
 // #48 revision 1: before the hand-over, T13 takes the fake server down (fake.down), presses the bar's Workflows (its one
 // fetch fails), brings the server back (fake.up) with a new workflow and waits up to 70 s for the list to show it with
 // no press (the bar's retry and the Workflows refresh), then presses Schedules again for the hand-over.
-// #51: T14 (last before C4; the Sessions highlight needs no CAO call) focuses an agent of each of two CAO sessions and a
+// #51: T14 (before T15 and C4; the Sessions highlight needs no CAO call) focuses an agent of each of two CAO sessions and a
 // plain agent, and reads caowin.sessionsMark, the session the Sessions block highlights; the stored selection and the
 // folds never change.
+// #56: T15 (after T14) starts a shell in where/a, types `cd where/b` and a stand-in into it, and starts a stand-in in a
+// detached worktree target-legal: the first sits under folder b (its pane's live folder), the second under the
+// worktree heading target-legal (its folder name, not its short commit).
 import fs from "node:fs";
 import path from "node:path";
 import { runIso, stopScratchSession } from "./iso.mjs";
 import {
+  cdStandInSendArgs,
   makeScratchFolders,
   makeScratchRepo,
   quietArgs,
@@ -34,6 +38,7 @@ import {
   startCaoPane,
   startMachineAgent,
   startNormalAgents,
+  startShellSpace,
   startTerminal,
   subAgentArgs,
 } from "./home.mjs";
@@ -2288,6 +2293,84 @@ async function t14(ctx, notes) {
   return [...problems, ...statusCheck("cao")(ctx)];
 }
 
+// ---------- #56 (T15): tree places agents where they run ----------
+
+// w15: a shell started in where/a, then `cd where/b` and a stand-in typed into it; a15: a stand-in started in where/a
+// (so where keeps two children and never merges); m15 in repository r15's main and d15 in its detached worktree
+// target-legal (so r15 keeps two worktree lines).
+export const T15 = {
+  from: "where/a",
+  to: "where/b",
+  repo: "r15",
+  detach: "target-legal",
+  moved: "w15",
+  stay: "a15",
+  main: "m15",
+  detached: "d15",
+};
+const SHELL_UP_MS = 3_000;
+
+// T15 steps (NFR6, AC5.1.7): where holds a (a15) and b (w15, moved there by its `cd`); r15 holds main (m15) and
+// target-legal (d15). Shot T15-tree.
+async function t15Steps(ctx, state) {
+  const made = makeScratchFolders(ctx.run.root, [T15.from, T15.to]);
+  if (made.kind !== "folders") return [made.reason];
+  const [from, to] = made.paths;
+  const { main, detached } = makeScratchRepo(ctx.run.root, { runGit: ctx.runGit, name: T15.repo, detach: T15.detach });
+  const add = (address) => (state.started.push(address), address);
+  const moved = add(startShellSpace(ctx.run, T15.moved, from, { runIsoFn: ctx.runIsoFn }));
+  const list = [
+    [T15.stay, "idle", from],
+    [T15.main, "idle", main],
+    [T15.detached, "working", detached],
+  ];
+  const [stay, m, d] = startNormalAgents(ctx.run, { runIsoFn: ctx.runIsoFn, list }).map(add);
+  await ctx.sleep(SHELL_UP_MS); // shortcut: a fixed wait for the shell to take input, as the #56 probe; poll its pane if it flakes
+  must(ctx.runIsoFn(ctx.run, "hc", cdStandInSendArgs(moved, to, "idle")), `hc send ${moved}`);
+  layoutSwitch(ctx, "tree");
+  const folder = {
+    parent: "where",
+    children: [
+      ["a", stay],
+      ["b", moved],
+    ],
+  };
+  const repo = {
+    repo: T15.repo,
+    worktrees: [
+      ["main", m],
+      [T15.detach, d],
+    ],
+  };
+  const problems = await poll(() => {
+    const lines = treeProbe(ctx).lines;
+    const base = machineBase(lines, "machine:");
+    const repoCheck = base.kind === "depth" ? repoProblems(lines, { ...repo, depth: base.depth }) : [base.reason];
+    return [...statusCheck("tree")(ctx), ...folderProblems(lines, folder), ...repoCheck];
+  }, ctx.sleep);
+  const tree = shot(ctx, "T15-tree");
+  return [...problems, tree.problem].filter(Boolean);
+}
+
+// T15: every outcome kills what T15 started and switches back to cao.
+async function t15(ctx) {
+  const state = { started: [] };
+  let problems;
+  try {
+    problems = await t15Steps(ctx, state);
+  } catch (e) {
+    problems = [e.message];
+  }
+  killAll(ctx, state.started);
+  try {
+    layoutSwitch(ctx, "cao");
+  } catch (e) {
+    problems.push(e.message);
+  }
+  await ctx.sleep(SETTLE_MS);
+  return [...problems, ...statusCheck("cao")(ctx)];
+}
+
 const poller = (check) => (ctx) => poll(() => check(ctx), ctx.sleep);
 
 export const CASES = [
@@ -2331,6 +2414,7 @@ export const CASES = [
   { id: "T11", title: "tree dims CAO lines while CAO is unreachable", run: t11 },
   { id: "T12", title: "tree: the machine line, the focus mark, the bar's two buttons", run: t12 },
   { id: "T14", title: "tree: the Sessions highlight follows the focus", run: t14 },
+  { id: "T15", title: "tree places agents where they run", run: t15 },
   { id: "C4", title: "swap back to main", run: (ctx) => (layoutSwitch(ctx, "main"), statusCheck("main")(ctx)) },
 ];
 

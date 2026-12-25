@@ -58,6 +58,7 @@ import {
   wfDownProblems,
   wfRetryProblems,
   T14,
+  T15,
 } from "../smoke/cases.mjs";
 import { normalStandInArgs, quietArgs, secondMachineArgs, secondMachineRemoveArgs, standInArgs, subAgentArgs } from "../smoke/home.mjs";
 import { makeRoot, newRun } from "../smoke/iso.mjs";
@@ -145,9 +146,10 @@ const IDS = [
   "T11",
   "T12",
   "T14",
+  "T15",
   "C4",
 ];
-test("the cases run C1, C2, C5 to C9 on cao with the server up, T1 to T10 (tree, server up), C10 (cao), T13 (tree, server up), C3 (down), T11, T12 and T14 (tree, down; Q146 B), C4", () => {
+test("the cases run C1, C2, C5 to C9 on cao with the server up, T1 to T10 (tree, server up), C10 (cao), T13 (tree, server up), C3 (down), T11, T12, T14 and T15 (tree, down; Q146 B), C4", () => {
   assert.deepEqual(
     CASES.map((c) => c.id),
     IDS,
@@ -1004,12 +1006,14 @@ function world(opts = {}) {
   // terminal once T5 has started, as before U7) and the hc run terminals. opts.noFolders: T3's stand-ins have no cwd.
   // U8: since is when space.new started it (P1: Herdr's since, epoch ms)
   const herdrAgents = () =>
-    live(opts.treeDrops ? started.slice(0, -1) : started).map((a) => ({
-      address: a.address,
-      status: a.state,
-      space_name: a.name,
-      since: a.since,
-    }));
+    live(opts.treeDrops ? started.slice(0, -1) : started)
+      .filter((a) => a.state !== null)
+      .map((a) => ({
+        address: a.address,
+        status: a.state,
+        space_name: a.name,
+        since: a.since,
+      }));
   // U8 (T9, until): a CAO stand-in reports from until its flag file exists (opts.flagIgnored: never), then to
   const caoState = (t) => (t.until ? (fs.existsSync(t.until) && !opts.flagIgnored ? t.to : t.state) : t.state);
   const herdrTerminals = () => [
@@ -1031,14 +1035,16 @@ function world(opts = {}) {
   const repos = () =>
     new Map(
       (opts.noRepo ? [] : live(started).filter((a) => a.folder?.includes("/repos/") && !(opts.noRemote && a.machine))).map((a) => {
-        const name = path.basename(a.folder).replace(/-feat-x$/, "");
-        const branch = a.folder.endsWith("-feat-x") ? "feat-x" : "main";
+        // #56 (T15): <root>/repos/target-legal is r15's detached worktree (no branch, a short commit)
+        const detached = path.basename(a.folder) === T15.detach;
+        const name = detached ? T15.repo : path.basename(a.folder).replace(/-feat-x$/, "");
+        const branch = detached ? null : a.folder.endsWith("-feat-x") ? "feat-x" : "main";
         const facts = {
           kind: "facts",
           commonDir: path.join(run.root, "repos", name, ".git"),
           topLevel: a.folder,
           branch,
-          shortCommit: null,
+          shortCommit: detached ? "30075f4" : null,
         };
         return [`${a.machine ?? ""}|${a.folder}`, { state: "facts", facts }];
       }),
@@ -1060,9 +1066,13 @@ function world(opts = {}) {
   const build = (folds = ui.folds) => {
     const raw = herdrTerminals();
     const agentList = herdrAgents();
-    const entries = toAgentEntries(agentList, raw);
+    // #56: panes() as tree-side reads it: each space's pane at its live folder (opts.noPanes: not read, as before #56;
+    // opts.noFolders: T3's panes have no cwd either)
+    const paneCwd = (a) => (opts.noFolders && a.folder?.includes("/folders/notes/") ? null : (a.paneFolder ?? a.folder ?? null));
+    const panes = opts.noPanes ? undefined : live(started).map((a) => ({ terminal: a.address, cwd: paneCwd(a) }));
+    const entries = toAgentEntries(agentList, raw, panes);
     const terms = caoInput(raw, { a1: { state: "ok", agent_profile: "developer" } });
-    const subs = toSubAgentEntries(raw, agentList);
+    const subs = toSubAgentEntries(raw, agentList, panes);
     const subAddrs = new Set(subs.map((s) => s.address));
     const normal = normalEntries(
       entries.filter((e) => !subAddrs.has(e.address)),
@@ -1343,7 +1353,9 @@ function world(opts = {}) {
     if (cmd === "herdr-app" && args[0] === "do" && args[1] === "space.new") {
       const spec = JSON.parse(args[2]);
       const address = `${spec.machine ? `${spec.machine}/` : ""}t${10 + started.length}`;
-      started.push({ address, name: spec.name, folder: spec.folder, state: spec.argv.at(-1), machine: spec.machine, since: clock });
+      // #56 (T15): a space with no argv is a shell, no agent until a stand-in is typed into it (hc send)
+      const state = spec.argv?.at(-1) ?? null;
+      started.push({ address, name: spec.name, folder: spec.folder, state, machine: spec.machine, since: clock });
       // opts.toastStays: T8's first start shows a toast that never ends
       if (opts.toastStays && spec.name === "m8") ui.toasts.push({ from: clock, until: Infinity });
       out = { status: 0, stdout: JSON.stringify({ space: "s", tab: "b", terminal: started.at(-1).address }) };
@@ -1449,6 +1461,11 @@ function world(opts = {}) {
       out = { status: 0, stdout: JSON.stringify({ address: caoRun.at(-1).address }) };
     }
     if (cmd === "hc" && args[0] === "label") labelled[args[1]] = labels(args.slice(2));
+    // #56 (T15): `cd <folder> && exec sh -c "... <state>; ..."` typed into a shell: its pane's cwd moves (terminals()
+    // keeps the start folder) and it reports the state (opts.sendLost: the text never arrives)
+    const sent = cmd === "hc" && args[0] === "send" && !opts.sendLost ? args[2].match(/^cd (\S+) && .*' (\w+); exec sleep/) : null;
+    const shell = sent && started.find((a) => a.address === args[1]);
+    if (shell) Object.assign(shell, { paneFolder: sent[1], state: sent[2], since: clock });
     write();
     return out;
   };
@@ -1526,8 +1543,9 @@ function atFirstDo(w, see) {
 const byId = (results) => Object.fromEntries(results.map((r) => [r.id, r]));
 // the layout switches of a run: C1, C8 (main, cao), then T1 to T8 each tree and back to cao, T9 tree, cao and tree (its
 // mod restart), cao, T10 tree and cao, (#47 R-02) T13 tree, cao, tree (its hidden sidebar) and cao, (U12) T11 after C3
-// tree and cao, (#47) T12 tree, cao, tree (its hidden-sidebar probe) and cao, (#51) T14 tree and cao, then C4
-const SWITCHES = ["cao", "main", "cao", ...Array.from({ length: 17 }, () => ["tree", "cao"]).flat(), "main"];
+// tree and cao, (#47) T12 tree, cao, tree (its hidden-sidebar probe) and cao, (#51) T14 tree and cao, (#56) T15 tree
+// and cao, then C4
+const SWITCHES = ["cao", "main", "cao", ...Array.from({ length: 18 }, () => ["tree", "cao"]).flat(), "main"];
 const keysFolded = (w) => Object.keys(w.ui.folds).some((k) => k.endsWith("/folders/keys"));
 
 test("a good run: the welcome closed by one click on its x, then every case ok with a screenshot, its notes printed", async () => {
@@ -1583,8 +1601,8 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   // T8: m8 and m8b in the long-named repository's main, s8 in a8f, f8 in its feat-x; h8 under s8; cao-t8's s8c and w8c
   const a8 = path.join(w.run.root, "repos", T8.repo);
   const a8f = path.join(w.run.root, "folders", "a8f");
-  // (n9 of T9, T10's three spaces, T11's n11, T12's three spaces and T14's three come after them)
-  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").slice(-15, -11), [
+  // (n9 of T9, T10's three spaces, T11's n11, T12's three spaces, T14's three and T15's four come after them)
+  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").slice(-19, -15), [
     ["herdr-app", ...normalStandInArgs("m8", "idle", a8)],
     ["herdr-app", ...normalStandInArgs("s8", "idle", a8f)],
     ["herdr-app", ...normalStandInArgs("m8b", "idle", a8)],
@@ -1623,7 +1641,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
       .filter((c) => c[2] === "agent.focus")
       .slice(-3)
       .map((c) => c.at(-1)),
-    w.started.slice(-3).map((a) => a.address),
+    w.started.slice(-7, -4).map((a) => a.address), // T15's four start after them
   );
   assert.equal(w.ui.sessionsMark, null);
   for (const f of ["T14-early.png", "T14-focus-a.png", "T14-focus-b.png", "T14-focus-none.png", "T14.png"])
@@ -1716,7 +1734,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
     ],
   );
   // T6, T7, then T8: f8 when it merges the line again, then in its finally everything it started (f8 again); T9, then
-  // T10 (U10), then (U12) T11 after C3, then (#46) T12, then (#51) T14 last
+  // T10 (U10), then (U12) T11 after C3, then (#46) T12, then (#51) T14, then (#56) T15 last
   assert.deepEqual(
     w.calls.filter((c) => c[2] === "terminal.kill").map((c) => c.at(-1)),
     [
@@ -1727,13 +1745,14 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
       ...["cao-local/t29", "cao-local/s11"],
       ...["m2/t30", "cao-local/t31", "t32", "cao-local/s12"],
       ...["cao-local/t33", "cao-local/t34", "t35"],
+      ...["t36", "t37", "t38", "t39"],
     ],
   );
   // T9 (U8): n9 (idle, a pane) in a9f; cao-t9's s9c and w9c (no pane), w9c working until <root>/t9-flag, then idle;
   // the flag removed in the finally; its two screenshots
   const flag = path.join(w.run.root, "t9-flag");
-  // (#46: T12's three spaces after T10's three and T11's one; #51: T14's three after them)
-  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").at(-11), [
+  // (#46: T12's three spaces after T10's three and T11's one; #51: T14's three after them; #56: T15's four)
+  assert.deepEqual(w.calls.filter((c) => c[2] === "space.new").at(-15), [
     "herdr-app",
     ...normalStandInArgs(T9.agent, "idle", path.join(w.run.root, "folders", T9.folder)),
   ]);
@@ -1792,6 +1811,8 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
       ],
       ...[w.run.root, path.join(repo, "r10"), path.join(repo, "r10"), w.run.root, path.join(repo, "r10c"), path.join(repo, "r10c")],
       ...[w.run.root, path.join(repo, "r12"), path.join(repo, "r12"), w.run.root, path.join(repo, "r12c"), path.join(repo, "r12c")],
+      // #56 (T15): r15 with its feat-x and detached worktrees
+      ...[w.run.root, path.join(repo, "r15"), path.join(repo, "r15"), path.join(repo, "r15")],
     ],
   );
   assert.ok(fs.statSync(path.join(notes, "b")).isDirectory());
@@ -1809,7 +1830,8 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   assert.ok(fs.existsSync(path.join(w.options.shotDir, "T3-tree.png")));
   assert.deepEqual(
     w.gitCalls.map((c) => c[0][0]),
-    Array.from({ length: 7 }, () => ["init", "commit", "worktree"]).flat(), // r (T2), r5 (T5), a8 (T8), r10, r10c (T10), r12, r12c (T12)
+    // r (T2), r5 (T5), a8 (T8), r10, r10c (T10), r12, r12c (T12); #56: r15 (T15) with its detached worktree
+    [...Array.from({ length: 7 }, () => ["init", "commit", "worktree"]).flat(), "init", "commit", "worktree", "worktree"],
   );
   assert.ok(fs.existsSync(path.join(w.options.shotDir, "T1-tree.png")));
   assert.ok(fs.existsSync(path.join(w.options.shotDir, "T2-tree.png")));
@@ -2484,8 +2506,8 @@ test("T8: a Sessions click with no mark passes T8 (#46); one that reveals nothin
 
 // ---------- U8 (T9): time in state in the real window ----------
 // U10: T10 runs after T9 and kills its own four terminals (n10m, n10l, n10c, s10c); U12: T11 its two (n11, s11c); #46:
-// T12 its four (n12m, n12c, n12l, s12c); #51: T14 its three (a14, b14, n14) last.
-const T10_KILLS = 13;
+// T12 its four (n12m, n12c, n12l, s12c); #51: T14 its three (a14, b14, n14); #56: T15 its four (w15, a15, m15, d15) last.
+const T10_KILLS = 17;
 // T9's finally on every outcome: its flag removed, n9, s9c and w9c killed, back to cao; C10, C3 and C4 still run.
 const t9Cleanup = (w) => {
   assert.equal(fs.existsSync(path.join(w.run.root, "t9-flag")), false, "flag removed");
@@ -2681,6 +2703,9 @@ test("T11 (U12, Q146 B): after C3, n11 on cao-local and cao-t11's s11c; since ri
 // T12's calls: everything after T11's last kill (cao-local/s11)
 // (#51: up to T14's first space, a14)
 const t14Start = (w) => w.calls.findIndex((c) => c[2] === "space.new" && JSON.parse(c[3]).name === T14.a.agent);
+// #56: T14's calls end where T15's first space starts (or at the end when T15 never starts one)
+const t15Start = (w) => w.calls.findIndex((c) => c[2] === "space.new" && JSON.parse(c[3]).name === T15.moved);
+const t14Calls = (w) => w.calls.slice(t14Start(w), t15Start(w) === -1 ? undefined : t15Start(w));
 const t12Calls = (w) =>
   w.calls.slice(
     w.calls.findLastIndex((c) => c[2] === "terminal.kill" && c.at(-1) === "cao-local/s11") + 1,
@@ -3005,7 +3030,7 @@ test("T14 (#51): a14 then b14 then n14 focused in tree: the mark follows (cao-t1
   const r = byId(await runCases(w.run, w.options));
   assert.deepEqual(r.T14.problems, []);
   assert.equal(r.C4.status, "ok", "C4 runs after it");
-  const calls = w.calls.slice(t14Start(w));
+  const calls = t14Calls(w);
   const spaces = calls.filter((c) => c[2] === "space.new").map((c) => JSON.parse(c[3]));
   assert.deepEqual(
     spaces.map((s) => [s.name, s.machine ?? null]),
@@ -3015,7 +3040,7 @@ test("T14 (#51): a14 then b14 then n14 focused in tree: the mark follows (cao-t1
       [T14.plain, null],
     ],
   );
-  const [a, b, n] = w.started.slice(-3).map((s) => s.address);
+  const [a, b, n] = w.started.slice(-7, -4).map((s) => s.address); // T15's four start after them
   assert.deepEqual(
     calls.filter((c) => c[0] === "hc" && c[1] === "label").map((c) => [c[2], c.find((x) => x.startsWith("cao.session="))]),
     [
@@ -3033,8 +3058,8 @@ test("T14 (#51): a14 then b14 then n14 focused in tree: the mark follows (cao-t1
   );
   assert.deepEqual(
     calls.filter((c) => c[2] === "layout.switch").map((c) => c.at(-1)),
-    ["tree", "cao", "main"],
-    "T14, then C4",
+    ["tree", "cao"],
+    "T14's own switches (T15 and C4 follow)",
   );
   assert.deepEqual(
     r.T14.notes.filter((x) => x.startsWith("T14 T14-")).map((x) => x.replace(/ within \d+ ms/, "")),
@@ -3051,7 +3076,7 @@ test("T14 (#51): a Sessions block that does not follow focus fails T14 on caowin
   const r = byId(await runCases(w.run, w.options));
   assert.match(r.T14.problems[0], /^after agent\.focus cao-local\/t\d+: caowin\.sessionsMark is null, wanted "cao-t14a"$/);
   assert.equal(w.ui.layout, "main", "the finally switched back to cao, then C4 ran");
-  assert.ok(w.calls.slice(t14Start(w)).filter((c) => c[2] === "terminal.kill").length === 3, "the finally killed all three");
+  assert.ok(t14Calls(w).filter((c) => c[2] === "terminal.kill").length === 3, "the finally killed all three");
   const s = world({ focusSelects: true });
   const rs = byId(await runCases(s.run, s.options));
   assert.match(
@@ -3119,4 +3144,40 @@ test("T13: a window that comes back elsewhere after the restart fails T13 naming
     r.T13.problems.join("; "),
     /the Herdr window moved after the restart: was \{"x":0,"y":0,"width":1600,"height":1000\}, now \{"x":40,/,
   );
+});
+
+// ---------- #56 (T15): tree places agents where they run ----------
+
+test("T15 (#56): w15 typed `cd where/b` sits under b, d15 under worktree target-legal; all four killed, back to cao", async () => {
+  const w = world();
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.T15.problems, []);
+  assert.equal(r.C4.status, "ok", "C4 runs after it");
+  const calls = w.calls.slice(t15Start(w));
+  const where = path.join(w.run.root, "folders", "where");
+  const r15 = path.join(w.run.root, "repos", T15.repo);
+  assert.deepEqual(
+    calls.filter((c) => c[2] === "space.new").map((c) => JSON.parse(c[3]).name),
+    [T15.moved, T15.stay, T15.main, T15.detached],
+  );
+  const moved = w.started.find((a) => a.name === T15.moved).address;
+  assert.deepEqual(
+    calls.filter((c) => c[0] === "hc" && c[1] === "send"),
+    [["hc", "send", moved, `cd ${where}/b && exec sh -c "printf '\\033]7501;state=%s:app=stand-in\\007' idle; exec sleep 3600"`]],
+  );
+  assert.deepEqual(w.gitCalls.at(-1), [["worktree", "add", "--detach", path.join(w.run.root, "repos", T15.detach)], r15]);
+  assert.equal(calls.filter((c) => c[2] === "terminal.kill").length, 4);
+  assert.ok(fs.existsSync(path.join(w.options.shotDir, "T15-tree.png")));
+});
+
+test("T15 (#56): a tree that reads no panes() (the bug) fails T15 on folder b; a lost `cd` fails it too; the finally runs", async () => {
+  for (const opts of [{ noPanes: true }, { sendLost: true }]) {
+    const w = world(opts);
+    const r = byId(await runCases(w.run, w.options));
+    assert.equal(r.T15.status, "fail", JSON.stringify(opts));
+    // both agents in where/a: where's one child a merges with it, so there is no where heading with a line b
+    assert.match(r.T15.problems.join("; "), /no folder heading where|folder where has no line b/);
+    assert.equal(w.calls.slice(t15Start(w)).filter((c) => c[2] === "terminal.kill").length, 4, "the finally killed all four");
+    assert.equal(w.ui.layout, "main", "back to cao, then C4");
+  }
 });

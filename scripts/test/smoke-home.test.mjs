@@ -7,6 +7,9 @@ import { loadFixtures } from "../smoke/fake-cao.mjs";
 import {
   NORMAL_STAND_INS,
   SCRATCH_SESSIONS,
+  cdStandInSendArgs,
+  shellSpaceArgs,
+  startShellSpace,
   SECOND_MACHINE,
   secondMachineArgs,
   secondMachineRemoveArgs,
@@ -173,6 +176,54 @@ test("makeScratchRepo: a failing git step stops with its reason; a root that is 
   const real = makeScratchRepo(scratch());
   assert.ok(fs.existsSync(path.join(real.main, ".git")));
   assert.ok(fs.existsSync(path.join(real.worktree, ".git")));
+});
+
+// #56 (T15): a detached worktree beside the branch one, by one more fixed git argument array.
+test("makeScratchRepo (#56): detach adds a detached worktree <root>/repos/<detach>; a bad name is refused before any git", () => {
+  const root = scratch();
+  const calls = [];
+  const out = makeScratchRepo(root, {
+    name: "r15",
+    detach: "target-legal",
+    runGit: (args, opts) => (calls.push([args, opts.cwd]), { status: 0 }),
+  });
+  const r = path.join(root, "repos", "r15");
+  const wt = path.join(root, "repos", "target-legal");
+  assert.deepEqual(out, { main: r, worktree: path.join(root, "repos", "r15-feat-x"), detached: wt });
+  assert.deepEqual(calls.at(-1), [["worktree", "add", "--detach", wt], r]);
+  assert.equal(calls.length, 4);
+  const none = [];
+  assert.throws(() => makeScratchRepo(root, { detach: "../x", runGit: (a) => (none.push(a), { status: 0 }) }), /detach/);
+  assert.equal(none.length, 0);
+  // the real spawner: git sees a detached HEAD there
+  const real = makeScratchRepo(scratch(), { detach: "target-legal" });
+  assert.ok(fs.existsSync(path.join(real.detached, ".git")));
+});
+
+// #56 (T15): a plain shell space (no argv), then a `cd` and a stand-in typed into it, so the pane's folder moves.
+test("shellSpaceArgs and startShellSpace (#56): space.new with name, folder and no program; its terminal returned", () => {
+  const args = shellSpaceArgs("where-cd", "/tmp/hs-x/folders/where/a");
+  assert.deepEqual(args.slice(0, 2), ["do", "space.new"]);
+  assert.deepEqual(JSON.parse(args[2]), { name: "where-cd", folder: "/tmp/hs-x/folders/where/a", focus: false });
+  assert.throws(() => shellSpaceArgs("a b", "/tmp/hs-x"), /name/);
+  assert.throws(() => shellSpaceArgs("ok", "folders/a"), /folder/);
+  const run = { ...newRun(scratch()), gatePassed: true };
+  const calls = [];
+  const ok = (r, cmd, a) => (calls.push([cmd, ...a]), { status: 0, stdout: JSON.stringify({ terminal: "t7" }) });
+  assert.equal(startShellSpace(run, "where-cd", "/tmp/hs-x/folders/where/a", { runIsoFn: ok }), "t7");
+  assert.deepEqual(calls, [["herdr-app", ...shellSpaceArgs("where-cd", "/tmp/hs-x/folders/where/a")]]);
+  assert.throws(() => startShellSpace(run, "where-cd", "/tmp/hs-x", { runIsoFn: () => ({ status: 0, stdout: "{}" }) }), /no terminal/);
+});
+
+test("cdStandInSendArgs (#56): hc send of `cd <folder> && exec sh -c <report>`; an unsafe folder, address or state is refused", () => {
+  const [verb, address, text] = cdStandInSendArgs("t7", "/tmp/hs-x/folders/where/b", "idle");
+  assert.deepEqual([verb, address], ["send", "t7"]);
+  assert.equal(text, `cd /tmp/hs-x/folders/where/b && exec sh -c "printf '\\033]7501;state=%s:app=stand-in\\007' idle; exec sleep 3600"`);
+  assert.equal(cdStandInSendArgs("cao-local/t3", "/tmp/hs-x/b", "working")[1], "cao-local/t3");
+  for (const folder of ["/tmp/hs x/b", "/tmp/hs-x/b;rm", "/tmp/hs-x/$(b)", "b", "/tmp/'b'"])
+    assert.throws(() => cdStandInSendArgs("t7", folder, "idle"), /folder/, folder);
+  assert.throws(() => cdStandInSendArgs("-t7", "/tmp/hs-x/b", "idle"), /address/);
+  assert.throws(() => cdStandInSendArgs("t7", "/tmp/hs-x/b", "idle; rm"), /state/);
 });
 
 // U3 (T3): folders not in git, under the run's root only.

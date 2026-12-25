@@ -10,6 +10,8 @@
 // layout option helpers (only under a /tmp/hs- root; never the operator's settings).
 // U10 (T10): the second scratch machine m2 (add and remove forms), SCRATCH_SESSIONS (the hc sessions teardown and reap
 // stop; Q141 B: defined in iso.mjs, re-exported here) and startMachineAgent (a normal stand-in on cao-local or m2 only).
+// #56 (T15): makeScratchRepo's optional detached worktree, a plain shell space (startShellSpace) and the hc send that
+// types `cd <folder> && exec sh -c <report>` into it (cdStandInSendArgs), only safe path characters, never a quote.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -135,9 +137,11 @@ const GIT_ID = { name: "smoke test", email: "smoke@test.invalid" };
 // The smoke modules' one git spawner (allowed for this file by scripts/test/smoke-guard.test.mjs).
 const runScratchGit = (args, opts) => spawnSync("git", args, { ...opts, encoding: "utf8", timeout: 30_000 });
 
-// name (U5): T5's own repository, so T2's r is left as it is.
-export function makeScratchRepo(root, { runGit = runScratchGit, name = "r" } = {}) {
+// name (U5): T5's own repository, so T2's r is left as it is. detach (#56, T15): also a detached worktree
+// <root>/repos/<detach>, returned as detached.
+export function makeScratchRepo(root, { runGit = runScratchGit, name = "r", detach } = {}) {
   if (!NAME.test(name)) throw new Error(`scratch repo: bad name ${name}`);
+  if (detach !== undefined && !NAME.test(detach)) throw new Error(`scratch repo: bad detach name ${detach}`);
   const env = {
     ...isoEnv(root), // refuses a root that is not a short scratch root, before any git runs
     GIT_CONFIG_NOSYSTEM: "1",
@@ -148,13 +152,15 @@ export function makeScratchRepo(root, { runGit = runScratchGit, name = "r" } = {
   };
   const main = path.join(root, "repos", name);
   const worktree = path.join(root, "repos", `${name}-feat-x`);
+  const detached = detach === undefined ? null : path.join(root, "repos", detach);
   for (const [args, cwd] of [
     [["init", "-b", "main", main], root],
     [["commit", "--allow-empty", "-m", "init"], main],
     [["worktree", "add", "-b", "feat-x", worktree], main],
+    ...(detached ? [[["worktree", "add", "--detach", detached], main]] : []),
   ])
     must(runGit(args, { cwd, env }), `git ${args[0]}`);
-  return { main, worktree };
+  return detached ? { main, worktree, detached } : { main, worktree };
 }
 
 // T3's scratch folders, not in git: each relative path made under <root>/folders/. Its own root check (not only
@@ -207,6 +213,26 @@ function startSpace(run, runIsoFn, name, args) {
 
 export function startNormalAgents(run, { runIsoFn = runIso, list = NORMAL_STAND_INS } = {}) {
   return list.map(([name, state, folder]) => startSpace(run, runIsoFn, name, normalStandInArgs(name, state, folder)));
+}
+
+// #56 (T15): a space with Herdr's default shell (no argv) in folder; startShellSpace returns its terminal address.
+export function shellSpaceArgs(name, folder) {
+  if (!NAME.test(name)) throw new Error(`shell space: bad space name ${name}`);
+  if (!(typeof folder === "string" && path.isAbsolute(folder))) throw new Error(`shell space: folder ${folder} is not an absolute path`);
+  return ["do", "space.new", JSON.stringify({ name, folder, focus: false })];
+}
+export const startShellSpace = (run, name, folder, { runIsoFn = runIso } = {}) =>
+  startSpace(run, runIsoFn, name, shellSpaceArgs(name, folder));
+
+// #56 (T15): hc send text typed into that shell: cd to folder, then the stand-in report in place of the shell, so the
+// pane's cwd (panes()) moves while terminals().cwd stays where the space started (probe of #56). The text is typed into
+// a shell, so folder takes safe path characters only and state is one of STATES.
+const SAFE_FOLDER = /^\/[A-Za-z0-9_./-]+$/;
+export function cdStandInSendArgs(address, folder, state) {
+  if (typeof address !== "string" || !ADDRESS.test(address)) throw new Error(`cd stand-in: bad address ${address}`);
+  if (typeof folder !== "string" || !SAFE_FOLDER.test(folder)) throw new Error(`cd stand-in: folder ${folder} is not a safe absolute path`);
+  if (!STATES.has(state)) throw new Error(`cd stand-in: bad state ${state}`);
+  return ["send", address, `cd ${folder} && exec sh -c "${OSC_STATE} ${state}; exec sleep 3600"`];
 }
 
 // U9 (T6): sub-agent stand-ins. Probe P1 (hc 0.1.23 `hc run --help`): --bg, --parent, --name (1-32 of a-z 0-9 - _),

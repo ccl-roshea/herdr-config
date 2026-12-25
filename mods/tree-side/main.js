@@ -1,5 +1,5 @@
 // The Agents section of the `tree` layout (block `agents`): the heading "Agents", then agents on this computer grouped
-// under a repository heading and a worktree heading (branch, or short commit when detached), then every other agent as
+// under a repository heading and a worktree heading (branch, or folder name when detached), then every other agent as
 // a folder heading tree (U3): agents on this computer with no repository facts (not in git, bare, or a lookup pending or
 // failed) under their folders, nested from the deepest folder they share, `~` for Herdr's home(); then folderless agents
 // as plain lines (U10: a remote agent groups the same way on its own machine). Each agent line is its name and Herdr's status
@@ -65,12 +65,14 @@
 // as options.cao: unreachable, or stale when its checkedAt is more than 30 s old (a missing one counts only once this
 // copy has seen one: this.sawCheck, memory only). CAO lines then carry dim and are drawn at opacity 0.5; normal agents,
 // sub-agents and the machine heading never dim. No new key, timer, spawn or command.
+// #56: readHerdr also reads panes() in the same read as agents() and terminals(), so an agent sits under its pane's
+// live folder (it follows a `cd`), and a detached worktree is headed by its folder name. No new key, timer or spawn.
 // It never runs fetch, writes a file, or writes a caowin.* key; hc only as ["read", address]. Props: machine (U10: the
 // CAO machine), caoPort (unused yet), hiddenRootProfiles and talkableProfiles (as cao.json, for classify).
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import {
-  agents, terminals, focused, run, theme, setShared, setAgentOrder, exec, hc, checking, window, home, props, shared, layoutOptions, machines,
+  agents, terminals, panes, focused, run, theme, setShared, setAgentOrder, exec, hc, checking, window, home, props, shared, layoutOptions, machines,
 } from "herdr";
 import { shapeMark } from "./ui.js";
 import {
@@ -150,9 +152,10 @@ export default class TreeSide extends View {
   readHerdr() {
     const raw = terminals();
     const agentList = agents();
-    const entries = toAgentEntries(agentList, raw);
+    const paneList = panes();
+    const entries = toAgentEntries(agentList, raw, paneList);
     const terms = caoInput(raw, shared("caowin.cache"));
-    const subs = toSubAgentEntries(raw, agentList);
+    const subs = toSubAgentEntries(raw, agentList, paneList);
     const records = [...terms, ...subs, ...entries].map((e) => ({ address: e.address, state: e.state }));
     return { entries, terms, subs, records };
   }
