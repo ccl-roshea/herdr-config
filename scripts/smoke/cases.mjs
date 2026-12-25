@@ -730,10 +730,33 @@ async function c6(ctx, notes) {
   ];
 }
 
+// W0: every way out of C7, a failure included, closes a form left open (Close, then Discard on its question), so one
+// failure does not break the cases after it.
 async function c7(ctx, notes) {
+  try {
+    return await c7Launch(ctx, notes);
+  } finally {
+    if (isOpen(ctx)) await click(ctx, AT.close);
+    if (isOpen(ctx)) await click(ctx, AT.discard);
+  }
+}
+
+// W0: the profile is chosen once dlChooseProfile sends GET /agents/profiles/<name>; not seen in time (an Enter lost to
+// the race), C7 clears the field and types it again once.
+async function c7Launch(ctx, notes) {
   await openForm(ctx);
+  const from = ctx.fake.requests.length;
+  const want = `/agents/profiles/${ctx.profile}`;
+  const chose = () => (ctx.fake.requests.slice(from).some((r) => r.method === "GET" && r.path === want) ? [] : ["no"]);
   await click(ctx, AT.profile);
   await keys(ctx, ctx.profile, "-k", "Return"); // the one match is highlighted; Enter chooses it (comboStep)
+  if ((await poll(chose, ctx.sleep)).length) {
+    notes.push(`C7: no GET ${want} after Enter in Profile; typed it again once`);
+    await click(ctx, AT.profile);
+    const clear = Array.from(ctx.profile, () => ["-k", "BackSpace"]).flat(); // whatever part of the name arrived
+    await keys(ctx, ...clear, ctx.profile, "-k", "Return");
+    if ((await poll(chose, ctx.sleep)).length) return [`the fake server got no GET ${want} after Enter in Profile (typed twice)`];
+  }
   await click(ctx, AT.name);
   await keys(ctx, C7_NAME);
   await click(ctx, AT.workdir);

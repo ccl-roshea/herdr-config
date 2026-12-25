@@ -1309,7 +1309,8 @@ function world(opts = {}) {
     }
     if (inBox(at, 1335, 1399, 885, 910)) {
       if (f.question) return void (f.question = false); // Keep editing
-      if (f.policy === "auto" && f.profile && f.workdir) {
+      // W0 (opts.launchLost: Launch sends nothing)
+      if (f.policy === "auto" && f.profile && f.workdir && !opts.launchLost) {
         // Launch
         fake.requests.push({ method: "POST", path: "/sessions", query: { agent_profile: f.profile, session_name: f.name }, body: {} });
         fake.launched.push({ session: `cao-${f.name}`, terminal: "c7term01" });
@@ -1322,6 +1323,7 @@ function world(opts = {}) {
     else if (inBox(at, 134, 1468, 431, 459)) ui.focus = "workdir";
     else if (inBox(at, 131, 151, 753, 773)) Object.assign(f, { policy: "auto", dirty: true });
   };
+  let profileLost = opts.profileLost ?? 0;
   const typeKeys = (args) => {
     for (let i = 0; i < args.length; i++) {
       if (args[i] === "-s") i++;
@@ -1334,7 +1336,13 @@ function world(opts = {}) {
           else if (ui.form) ui.form.question = true;
         }
         if (key === "Tab" && ui.form && ui.focus === "name") ui.focus = "workdir";
-        if (key === "Return" && ui.form && ui.focus === "profile") ui.form.profile = ui.form.filter;
+        // W0: Enter in Profile chooses the match, and dlChooseProfile sends GET /agents/profiles/<name>
+        // (opts.profileLost: the first n Enters are lost, as the race c7 saw)
+        if (key === "Return" && ui.form && ui.focus === "profile" && profileLost-- <= 0) {
+          ui.form.profile = ui.form.filter;
+          fake.requests.push({ method: "GET", path: `/agents/profiles/${ui.form.filter}`, query: {}, body: null });
+        }
+        if (key === "BackSpace" && ui.form && ui.focus === "profile") ui.form.filter = ui.form.filter.slice(0, -1);
       } else if (opts.keysLost) continue;
       else if (ui.form && ui.focus === "name") Object.assign(ui.form, { name: ui.form.name + args[i], dirty: true });
       else if (ui.form && ui.focus === "profile") Object.assign(ui.form, { filter: ui.form.filter + args[i], dirty: true });
@@ -1661,6 +1669,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   assert.deepEqual(
     w.fake.requests.map((r) => [r.method, r.path, r.query.session_name, r.query.agent_profile]),
     [
+      ["GET", "/agents/profiles/developer", undefined, undefined],
       ["POST", "/sessions", "c7-smoke", "developer"],
       ["GET", "/flows", undefined, undefined],
       ["POST", "/flows", undefined, undefined],
@@ -1944,6 +1953,58 @@ test("a swap that keeps the form open fails C8 and says so in its note", async (
   assert.equal(c8.status, "fail");
   assert.match(c8.problems.join(), /still open after the swap/);
   assert.match(c8.notes.join(), /kept the form open/);
+});
+
+// W0: the clicks C7 made (the window's rect is at 0,0, so a move is the AT point), from its Profile click on
+const c7Moves = (w) => {
+  const at = (p) => (m) => m[0] === p[0] && m[1] === p[1];
+  const from = w.moves.findIndex(at(AT.profile));
+  const to = w.moves.findIndex((m, i) => i > from && at(AT.plus)(m)); // C8 opens its form with +
+  const c7 = w.moves.slice(from, to === -1 ? undefined : to);
+  return { profile: c7.filter(at(AT.profile)).length, tail: c7.slice(c7.findLastIndex(at(AT.profile))).map(JSON.stringify) };
+};
+const posted = (w) => w.fake.requests.some((r) => r.method === "POST" && r.path === "/sessions");
+
+test("W0: the profile choice seen at once: C7 clicks Profile once, types it once, and goes on", async () => {
+  const w = world();
+  const r = byId(await runCases(w.run, w.options));
+  assert.equal(r.C7.status, "ok", r.C7.problems.join("; "));
+  assert.equal(c7Moves(w).profile, 1);
+  assert.ok(!r.C7.notes.some((n) => /typed again/.test(n)), r.C7.notes.join("\n"));
+});
+
+test("W0: the profile choice seen only after one retype: C7 clears Profile, types it again once, and goes on", async () => {
+  const w = world({ profileLost: 1 });
+  const r = byId(await runCases(w.run, w.options));
+  assert.equal(r.C7.status, "ok", r.C7.problems.join("; "));
+  assert.equal(c7Moves(w).profile, 2);
+  assert.ok(
+    r.C7.notes.includes("C7: no GET /agents/profiles/developer after Enter in Profile; typed it again once"),
+    r.C7.notes.join("\n"),
+  );
+  assert.ok(posted(w));
+  assert.equal(r.C8.status, "ok", r.C8.problems.join("; "));
+});
+
+test("W0: the profile choice never seen: a C7 problem, no Launch, and the form closed by Close then Discard", async () => {
+  const w = world({ profileLost: Infinity });
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.C7.problems, ["the fake server got no GET /agents/profiles/developer after Enter in Profile (typed twice)"]);
+  const { profile, tail } = c7Moves(w);
+  assert.equal(profile, 2);
+  assert.ok(!tail.includes(JSON.stringify(AT.launch)), "no Launch");
+  assert.deepEqual(tail.slice(-2), [AT.close, AT.discard].map(JSON.stringify));
+  assert.ok(!posted(w));
+  assert.equal(r.C8.status, "ok", r.C8.problems.join("; "));
+});
+
+test("W0: Launch that sends no POST: a C7 problem, and the form closed by Close then Discard", async () => {
+  const w = world({ launchLost: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.C7.problems, ["the fake server got no POST /sessions with session_name c7-smoke"]);
+  const { tail } = c7Moves(w);
+  assert.deepEqual(tail.slice(-3), [AT.launch, AT.close, AT.discard].map(JSON.stringify));
+  assert.equal(r.C8.status, "ok", r.C8.problems.join("; "));
 });
 
 test("bar help that Esc leaves open is a note, not a failure", async () => {
