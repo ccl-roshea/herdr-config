@@ -36,5 +36,5 @@ Wayland, by hand:
 - [ ] Keys: `alt-n`/`alt-p` in `tree` step top-level agents, wrapping, also from inside a CAO supervisor's peek; `alt-shift-n`/`p` every agent. Day, night and e-ink; the supervisor runs it by script.
 - [ ] Badges: the theme's fill; letters in the better contrast of the theme's runtime foreground and background, as in `q1-1C.png` (lowest: day 5.09:1, night 4.55:1, e-ink 4.53:1; packet herdr-config-r2-u3-fd-q2); two letters; grey e-ink tells different letters apart. Day, night and e-ink; the supervisor runs it by script and pictures.
 - [ ] The `bang` mark's background follows `blocked`, in the `Sessions` block and in `tree`. Day, night and e-ink; the supervisor runs it by script and pictures.
-- [ ] Layout `tree`, marks first: one mark column, one time column, a long name cut in the middle. Day, night and e-ink; the supervisor runs it by script and pictures.
+- [ ] Layout `tree`, marks first: one mark column, one time column, a long name cut in the middle; a supervisor's `v`/`>` folds its workers, a blocked one stays, names at one depth share one x. Day, night and e-ink; the supervisor runs it by script and pictures.
 - [ ] Layout `tree`, the `Sessions` block: the highlighted row comes into view on a highlight change only; a wheel scroll stays. Day, night and e-ink; the supervisor runs it by script and pictures.
