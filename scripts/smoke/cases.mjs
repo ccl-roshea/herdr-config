@@ -26,6 +26,9 @@
 // r2 U2: T16 (last before C4; it brings the fake server up for itself and takes it down again) presses the keys with wtype: ctrl-shift-a, S/H/U in tree (sidebar shown and hidden)
 // and cao, alt-n round tree-side.tops' heads (a no-pane CAO supervisor peeked, and alt-n pressed inside that peek steps
 // on), alt-p, alt-shift-n.
+// r2 U3: T17 (after T16, before C4; fake server down) starts 29 no-pane CAO stand-ins, a target CAO pane last and a
+// plain agent; in tree, focusing the target scrolls its Sessions row into view once (probe caowin.sessionsScroll), a
+// 3 s hold and a plain pane then the target again ask for no scroll.
 import fs from "node:fs";
 import path from "node:path";
 import { runIso, stopScratchSession } from "./iso.mjs";
@@ -2626,6 +2629,95 @@ async function t16(ctx, notes) {
   return [...problems, ...statusCheck("cao")(ctx)];
 }
 
+// ---------- r2 U3 (T17): the highlighted Sessions row comes into view in tree ----------
+
+// 29 no-pane CAO stand-ins (one CAO session each, cao-t17-01..29), then the target, a CAO pane (cao-t17-30) started
+// after every other row so it is the last Sessions row (oldest first; the zero padding keeps equal times in order),
+// and one plain agent n17. With the Spaces block shown, 30+ rows overflow the Sessions block.
+export const T17 = { count: 30, plain: "n17" };
+export const t17Ids = () => Array.from({ length: T17.count }, (_, i) => `t17-${String(i + 1).padStart(2, "0")}`);
+const T17_HOLD_MS = 3_000; // 3 ticks with the highlight unchanged: no new scroll request (AC3.2.2)
+
+// T17 (D10): the probe caowin.sessionsScroll {name, index, n} names `name` with count `n`; a missing probe is null, 0.
+export function sessionsScrollProblems(shared, { name, n }) {
+  const probe = shared["caowin.sessionsScroll"] ?? null;
+  const out = [];
+  if ((probe?.name ?? null) !== name)
+    out.push(`caowin.sessionsScroll.name is ${JSON.stringify(probe?.name ?? null)}, wanted ${JSON.stringify(name)}`);
+  if ((probe?.n ?? 0) !== n) out.push(`caowin.sessionsScroll.n is ${probe?.n ?? 0}, wanted ${n}`);
+  return out;
+}
+const markIs = (ctx, want) => () => {
+  const mark = readShared(ctx.run.root)["caowin.sessionsMark"] ?? null;
+  return mark === want ? [] : [`caowin.sessionsMark is ${JSON.stringify(mark)}, wanted ${JSON.stringify(want)}`];
+};
+
+// T17 steps (FR3.2, FR3.3): in tree, every row listed; agent.focus on the target: the probe names it, n + 1 (AC3.2.1,
+// AC3.2.3); 3 s later n unchanged (AC3.2.2); n17 then the target again: n unchanged (AC3.2.4); shot T17 (AC3.3.3).
+async function t17Steps(ctx, state, notes) {
+  const add = (address) => (state.started.push(address), address);
+  const ids = t17Ids();
+  const targetId = ids.at(-1);
+  const name = `cao-${targetId}`;
+  for (const id of ids.slice(0, -1)) add(startTerminal(ctx.run, standInArgs(`cao-${id}`, id), { runIsoFn: ctx.runIsoFn }));
+  const labels = { "cao.session": name, "cao.terminal_id": targetId, "cao.profile": "developer", "cao.window": targetId };
+  const target = add(startCaoPane(ctx.run, { name: targetId, state: "idle", labels }, { runIsoFn: ctx.runIsoFn }));
+  const plain = add(startNormalAgents(ctx.run, { runIsoFn: ctx.runIsoFn, list: [[T17.plain, "idle"]] })[0]);
+  layoutSwitch(ctx, "tree");
+  const lines = () => treeProbe(ctx).lines;
+  let problems = await poll(
+    () => [
+      ...statusCheck("tree")(ctx),
+      ...state.started.filter((x) => !agentLineOf(lines(), x)).map((x) => `tree-side.lines has no line for ${x}`),
+    ],
+    ctx.sleep,
+  );
+  if (problems.length) return problems;
+  await ctx.sleep(SETTLE_MS);
+  const n0 = readShared(ctx.run.root)["caowin.sessionsScroll"]?.n ?? 0;
+  const want = { name, n: n0 + 1 };
+  must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "agent.focus", "--terminal", target]), `agent.focus ${target}`);
+  problems = await poll(() => sessionsScrollProblems(readShared(ctx.run.root), want), ctx.sleep, T12_SYNC_MS);
+  if (problems.length) return problems.map((p) => `after agent.focus ${target}: ${p}`);
+  const probe = readShared(ctx.run.root)["caowin.sessionsScroll"];
+  notes.push(`T17: caowin.sessionsScroll named ${probe.name} at index ${probe.index} (n ${n0} -> ${probe.n}) after agent.focus`);
+  await ctx.sleep(T17_HOLD_MS);
+  problems = sessionsScrollProblems(readShared(ctx.run.root), want);
+  if (problems.length) return problems.map((p) => `3 s later: ${p}`);
+  for (const [address, mark] of [
+    [plain, null],
+    [target, name],
+  ]) {
+    must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "agent.focus", "--terminal", address]), `agent.focus ${address}`);
+    problems = await poll(markIs(ctx, mark), ctx.sleep, T12_SYNC_MS);
+    if (problems.length) return problems.map((p) => `after agent.focus ${address}: ${p}`);
+  }
+  await ctx.sleep(SETTLE_MS);
+  problems = sessionsScrollProblems(readShared(ctx.run.root), want);
+  if (problems.length) return problems.map((p) => `${T17.plain}, then the target again: ${p}`);
+  const s = shot(ctx, "T17");
+  return s.problem ? [s.problem] : [];
+}
+
+// T17: every outcome kills what T17 started and switches back to cao; each step on its own.
+async function t17(ctx, notes) {
+  const state = { started: [] };
+  let problems;
+  try {
+    problems = await t17Steps(ctx, state, notes);
+  } catch (e) {
+    problems = [e.message];
+  }
+  killAll(ctx, state.started);
+  try {
+    layoutSwitch(ctx, "cao");
+  } catch (e) {
+    problems.push(e.message);
+  }
+  await ctx.sleep(SETTLE_MS);
+  return [...problems, ...statusCheck("cao")(ctx)];
+}
+
 const poller = (check) => (ctx) => poll(() => check(ctx), ctx.sleep);
 
 export const CASES = [
@@ -2671,6 +2763,7 @@ export const CASES = [
   { id: "T14", title: "tree: the Sessions highlight follows the focus", run: t14 },
   { id: "T15", title: "tree places agents where they run", run: t15 },
   { id: "T16", title: "keys: ctrl-shift-a, S/H/U in tree and cao, alt-n/alt-p over top-level agents (from inside a peek too)", run: t16 },
+  { id: "T17", title: "tree: the highlighted Sessions row comes into view", run: t17 },
   { id: "C4", title: "swap back to main", run: (ctx) => (layoutSwitch(ctx, "main"), statusCheck("main")(ctx)) },
 ];
 

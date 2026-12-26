@@ -3880,3 +3880,88 @@ test("buildTree tops (D8): a heading ends the agents above it; a nested folder's
     { address: "q", top: "q" },
   ]);
 });
+
+// ---------- r2 U3: the highlighted Sessions row comes into view (D7; FR3.2) ----------
+
+const NAMES = ["cao-a", "cao-b", "cao-c"];
+
+test("sessionsScroll (AC3.2.3): the first show scrolls to the highlighted row", () => {
+  assert.equal(treeLib.SESSIONS_SCROLL_KEY, "caowin.sessionsScroll");
+  assert.deepEqual(treeLib.sessionsScroll(undefined, "cao-c", NAMES), { last: "cao-c", scrollTo: 2 });
+});
+
+test("sessionsScroll (AC3.2.1, AC3.2.2): a new highlight scrolls once; the same one again does not", () => {
+  assert.deepEqual(treeLib.sessionsScroll("cao-c", "cao-a", NAMES), { last: "cao-a", scrollTo: 0 });
+  assert.deepEqual(treeLib.sessionsScroll("cao-a", "cao-a", NAMES), { last: "cao-a", scrollTo: null });
+});
+
+test("sessionsScroll (AC3.2.4): A, then a plain pane (null), then A again: no scroll and nothing forgotten", () => {
+  const off = treeLib.sessionsScroll("cao-a", null, NAMES);
+  assert.deepEqual(off, { last: "cao-a", scrollTo: null });
+  assert.deepEqual(treeLib.sessionsScroll(off.last, "cao-a", NAMES), { last: "cao-a", scrollTo: null });
+  for (const bad of [undefined, "", 7, {}])
+    assert.deepEqual(treeLib.sessionsScroll("cao-a", bad, NAMES), { last: "cao-a", scrollTo: null });
+});
+
+test("sessionsScroll: a row not listed yet is not scrolled to and last is kept; once listed it is", () => {
+  const before = treeLib.sessionsScroll("cao-a", "cao-d", NAMES);
+  assert.deepEqual(before, { last: "cao-a", scrollTo: null });
+  assert.deepEqual(treeLib.sessionsScroll(before.last, "cao-d", [...NAMES, "cao-d"]), { last: "cao-d", scrollTo: 3 });
+});
+
+test("sessionsScroll: a row filtered out is not scrolled to; when the filter clears it is, unless it was last", () => {
+  assert.deepEqual(treeLib.sessionsScroll("cao-a", "cao-b", ["cao-a"]), { last: "cao-a", scrollTo: null });
+  assert.deepEqual(treeLib.sessionsScroll("cao-a", "cao-b", NAMES), { last: "cao-b", scrollTo: 1 });
+  assert.deepEqual(treeLib.sessionsScroll("cao-b", "cao-b", NAMES), { last: "cao-b", scrollTo: null });
+});
+
+test("sessionsScroll: names that are not a list read as none; never throws", () => {
+  for (const bad of [undefined, null, "cao-a", { 0: "cao-a" }])
+    assert.deepEqual(treeLib.sessionsScroll(undefined, "cao-a", bad), { last: undefined, scrollTo: null });
+});
+
+// ---------- r2 U3: marks-first tree rows (D8; FR3.1) ----------
+
+test("rowSlots (AC3.1.1): a CAO row and a plain row carry the same slots, so marks and times share one x", () => {
+  const cao = { kind: "agent", mark: "spinner", depth: 2, isCao: true, contextPercent: 37, timeAt: NOW - 12_000 };
+  const plain = { kind: "agent", mark: "ring", depth: 1, timeAt: NOW - 5 * 60_000 };
+  assert.deepEqual(treeLib.rowSlots(cao, NOW), { mark: "spinner", depth: 2, context: "37%", time: "12s" });
+  assert.deepEqual(treeLib.rowSlots(plain, NOW), { mark: "ring", depth: 1, context: "", time: "5m" });
+  assert.deepEqual(Object.keys(treeLib.rowSlots(cao, NOW)), Object.keys(treeLib.rowSlots(plain, NOW)));
+});
+
+test("rowSlots: a CAO row without a number has an empty context; a merged agent line too", () => {
+  assert.equal(treeLib.rowSlots({ kind: "agent", mark: "dot", isCao: true, contextPercent: null, timeAt: NOW }, NOW).context, "");
+  assert.equal(treeLib.rowSlots({ kind: "agent", mark: "dot", isCao: true }, NOW).context, "");
+  assert.deepEqual(
+    treeLib.rowSlots({ kind: "merged-agent", mark: "bang", depth: 0, isCao: true, contextPercent: 100, timeAt: NOW - 3_600_000 }, NOW),
+    {
+      mark: "bang",
+      depth: 0,
+      context: "100%",
+      time: "1h",
+    },
+  );
+});
+
+test("rowSlots (AC3.1.1): no time yet keeps an empty time slot", () => {
+  for (const timeAt of [undefined, null, NaN, "12"])
+    assert.equal(treeLib.rowSlots({ kind: "agent", mark: "ring", timeAt }, NOW).time, "", String(timeAt));
+  assert.equal(treeLib.rowSlots({ kind: "agent", mark: "ring", timeAt: NOW }, undefined).time, "", "no clock, no time");
+});
+
+test("rowSlots: every non-agent kind has an empty mark slot and no context or time slot", () => {
+  for (const kind of ["heading", "merged-heading", "helpers", "empty"]) {
+    assert.deepEqual(
+      treeLib.rowSlots({ kind, mark: "none", depth: 3, timeAt: NOW }, NOW),
+      { mark: null, depth: 3, context: null, time: null },
+      kind,
+    );
+  }
+});
+
+test("rowSlots: a bad line or depth", () => {
+  for (const bad of [undefined, null, "agent", 5])
+    assert.deepEqual(treeLib.rowSlots(bad, NOW), { mark: null, depth: 0, context: null, time: null });
+  for (const depth of [-1, 1.5, "2", undefined]) assert.equal(treeLib.rowSlots({ kind: "heading", depth }, NOW).depth, 0, String(depth));
+});
