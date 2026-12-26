@@ -7,6 +7,8 @@ import { loadFixtures } from "../smoke/fake-cao.mjs";
 import {
   NORMAL_STAND_INS,
   SCRATCH_SESSIONS,
+  catSpaceArgs,
+  startCatSpace,
   cdStandInSendArgs,
   shellSpaceArgs,
   startShellSpace,
@@ -71,7 +73,8 @@ test("prepareHome copies the built mods and writes the scratch layout, never tou
   const layoutBefore = fs.readFileSync(path.join(repo, "layouts/cao.json"), "utf8");
   prepareHome(root, 45123, { repo });
   const app = path.join(root, "app");
-  assert.deepEqual(fs.readdirSync(path.join(app, "mods")).sort(), fs.readdirSync(path.join(repo, "dist/mods")).sort());
+  // r2 U5: and focus-status from source (shipped unbuilt), for layout focus
+  assert.deepEqual(fs.readdirSync(path.join(app, "mods")).sort(), [...fs.readdirSync(path.join(repo, "dist/mods")), "focus-status"].sort());
   assert.ok(fs.existsSync(path.join(app, "mods/cao-window-side/main.js")));
   const written = JSON.parse(fs.readFileSync(path.join(app, "layouts/cao.json"), "utf8"));
   assert.deepEqual(written, scratchLayout(JSON.parse(layoutBefore), 45123));
@@ -94,6 +97,17 @@ test("prepareHome (r2 U2) copies this repository's keys.json, so the window smok
   const root = scratch();
   prepareHome(root, 45123, { repo });
   assert.equal(fs.readFileSync(path.join(root, "app/keys.json"), "utf8"), fs.readFileSync(path.join(repo, "config/keys.json"), "utf8"));
+});
+
+test("prepareHome (r2 U5) copies layout focus and its mod focus-status as they ship, so T19 and T20 reach focus", () => {
+  const root = scratch();
+  prepareHome(root, 45123, { repo });
+  for (const [from, to] of [
+    ["layouts/focus.json", "app/layouts/focus.json"],
+    ["mods/focus-status/main.js", "app/mods/focus-status/main.js"],
+    ["mods/focus-status/mod.json", "app/mods/focus-status/mod.json"],
+  ])
+    assert.equal(fs.readFileSync(path.join(root, to), "utf8"), fs.readFileSync(path.join(repo, from), "utf8"), to);
 });
 
 test("a normal stand-in agent is a new Herdr space running sh that reports its state by OSC 7501, then sleeps", () => {
@@ -219,6 +233,20 @@ test("shellSpaceArgs and startShellSpace (#56): space.new with name, folder and 
   assert.equal(startShellSpace(run, "where-cd", "/tmp/hs-x/folders/where/a", { runIsoFn: ok }), "t7");
   assert.deepEqual(calls, [["herdr-app", ...shellSpaceArgs("where-cd", "/tmp/hs-x/folders/where/a")]]);
   assert.throws(() => startShellSpace(run, "where-cd", "/tmp/hs-x", { runIsoFn: () => ({ status: 0, stdout: "{}" }) }), /no terminal/);
+});
+
+test("catSpaceArgs and startCatSpace (r2 U5 T19): space.new running cat -v, not focused; bad names and folders refused", () => {
+  const args = catSpaceArgs("lp19a", "/tmp/hs-x");
+  assert.deepEqual(args.slice(0, 2), ["do", "space.new"]);
+  assert.deepEqual(JSON.parse(args[2]), { name: "lp19a", folder: "/tmp/hs-x", focus: false, argv: ["cat", "-v"] });
+  assert.throws(() => catSpaceArgs("a b", "/tmp/hs-x"), /name/);
+  assert.throws(() => catSpaceArgs("ok", "folders/a"), /folder/);
+  const run = { ...newRun(scratch()), gatePassed: true };
+  const calls = [];
+  const ok = (r, cmd, a) => (calls.push([cmd, ...a]), { status: 0, stdout: JSON.stringify({ terminal: "t9" }) });
+  assert.equal(startCatSpace(run, "lp19a", "/tmp/hs-x", { runIsoFn: ok }), "t9");
+  assert.deepEqual(calls, [["herdr-app", ...catSpaceArgs("lp19a", "/tmp/hs-x")]]);
+  assert.throws(() => startCatSpace(run, "lp19a", "/tmp/hs-x", { runIsoFn: () => ({ status: 0, stdout: "{}" }) }), /no terminal/);
 });
 
 test("cdStandInSendArgs (#56): hc send of `cd <folder> && exec sh -c <report>`; an unsafe folder, address or state is refused", () => {

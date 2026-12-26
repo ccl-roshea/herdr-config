@@ -4,6 +4,7 @@
 // Never starts Herdr or git, or reads the operator's home.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import {
   MAX_READS,
   PART_SEP,
@@ -3903,6 +3904,20 @@ test("sessionsScroll (AC3.2.4): A, then a plain pane (null), then A again: no sc
     assert.deepEqual(treeLib.sessionsScroll("cao-a", bad, NAMES), { last: "cao-a", scrollTo: null });
 });
 
+test("sessionsSettle (r2 U5): the place is written when it changes, settled when a later frame shows it again", () => {
+  const probe = { name: "cao-a", index: 31, n: 2 };
+  const first = treeLib.sessionsSettle(probe, { x: 0, y: 700 }, { width: 200, height: 300 }, { width: 200, height: 1100 });
+  assert.deepEqual(first, { write: { ...probe, y: 700, view: 300, content: 1100 }, settled: false });
+  assert.deepEqual(treeLib.sessionsSettle(first.write, { y: 700 }, { height: 300 }, { height: 1100 }), { write: null, settled: true });
+  assert.deepEqual(treeLib.sessionsSettle(first.write, { y: 0 }, { height: 300 }, { height: 1100 }).write.y, 0);
+});
+
+test("sessionsSettle (r2 U5): before the first frame (zero view) or with no numbers, nothing is written", () => {
+  assert.deepEqual(treeLib.sessionsSettle(null, { y: 0 }, { height: 0 }, { height: 0 }), { write: null, settled: false });
+  assert.deepEqual(treeLib.sessionsSettle(null, undefined, undefined, undefined), { write: null, settled: false });
+  assert.deepEqual(treeLib.sessionsSettle(null, { y: 0 }, { height: 50 }, { height: 50 }).write, { y: 0, view: 50, content: 50 });
+});
+
 test("sessionsScroll: a row not listed yet is not scrolled to and last is kept; once listed it is", () => {
   const before = treeLib.sessionsScroll("cao-a", "cao-d", NAMES);
   assert.deepEqual(before, { last: "cao-a", scrollTo: null });
@@ -4071,4 +4086,133 @@ test("U4 F8, F12 (D9, D10): the fold mark takes one indent step, so the name kee
     const s = treeLib.rowSlots({ kind, depth: 3, fold: { key: "team:x", folded: false } }, NOW);
     assert.deepEqual([s.indent, s.fold], [3, null], kind);
   }
+});
+
+// ---------- r2 U5 part 2 (#62): the last pane on Alt + backtick ----------
+
+test("lastPaneRecord (FR3.4): a new pane goes first, the one it came from next; the list keeps 5", () => {
+  assert.equal(treeLib.LASTPANE_KEY, "lastpane.list");
+  assert.deepEqual(treeLib.lastPaneRecord(undefined, "t1"), ["t1"]);
+  assert.deepEqual(treeLib.lastPaneRecord(["t1"], "t2"), ["t2", "t1"]);
+  assert.deepEqual(treeLib.lastPaneRecord(["t2", "t1", "t3"], "t3"), ["t3", "t2", "t1"], "moved to the front, not twice");
+  assert.deepEqual(treeLib.lastPaneRecord(["t5", "t4", "t3", "t2", "t1"], "t6"), ["t6", "t5", "t4", "t3", "t2"]);
+});
+
+test("lastPaneRecord: the pane already first writes nothing (null), so a render after the write ends there", () => {
+  assert.equal(treeLib.lastPaneRecord(["t2", "t1"], "t2"), null);
+});
+
+test("lastPaneRecord: no focused terminal (a dialog, no pane) writes nothing", () => {
+  for (const current of [null, undefined, "", 7]) assert.equal(treeLib.lastPaneRecord(["t2", "t1"], current), null, String(current));
+});
+
+test("lastPaneRecord: a gone pane stays in the list (it never reads terminals(), which can be empty for a moment)", () => {
+  assert.deepEqual(treeLib.lastPaneRecord(["t2", "gone", "t1"], "t3"), ["t3", "t2", "gone", "t1"]);
+  assert.deepEqual(treeLib.lastPaneRecord("bad", "t1"), ["t1"], "a stored value that is not a list reads as none");
+});
+
+test("lastPaneTarget (FR3.3, FR3.4): the first live pane that is not the current one; a gone one is skipped", () => {
+  assert.equal(treeLib.lastPaneTarget(["t2", "t1"], ["t1", "t2"], "t2"), "t1", "current = index 0 gives index 1");
+  assert.equal(treeLib.lastPaneTarget(["t3", "t2", "t1"], ["t1", "t3"], "t3"), "t1", "t2 gone");
+});
+
+test("lastPaneTarget (Revision 1): no current pane (a peek, nothing recorded) gives index 0, the pane you were in", () => {
+  assert.equal(treeLib.lastPaneTarget(["t2", "t1"], ["t1", "t2"], null), "t2");
+  assert.equal(treeLib.lastPaneTarget(["t2", "t1"], ["t1"], null), "t1", "index 0 gone: the next live one");
+  assert.equal(treeLib.lastPaneTarget(["t2", "t1"], ["t1", "t2"], "t9"), "t2", "a current pane not in the list: index 0");
+});
+
+test("lastPaneTarget: none left (or nothing stored) gives null, never an error", () => {
+  assert.equal(treeLib.lastPaneTarget(["t3", "t2"], ["t3"], "t3"), null);
+  assert.equal(treeLib.lastPaneTarget(["t3"], ["t3"], "t3"), null);
+  assert.equal(treeLib.lastPaneTarget(undefined, undefined, null), null);
+  assert.equal(treeLib.lastPaneTarget(["t3", "t2"], [], null), null, "an empty terminals() reaches nothing");
+});
+
+test("lastPane (FR3.3): after a skip and the record of the target, the key goes back to where you were", () => {
+  let list = ["t3", "t2", "t1"]; // t3 focused, came from t2 (now gone), before that t1
+  const alive = ["t1", "t3"];
+  const target = treeLib.lastPaneTarget(list, alive, "t3");
+  assert.equal(target, "t1");
+  list = treeLib.lastPaneRecord(list, target);
+  assert.deepEqual(list, ["t1", "t3", "t2"]);
+  assert.equal(treeLib.lastPaneTarget(list, alive, "t1"), "t3");
+});
+
+test("lastPaneStep (Revision 1): a pane in focus: pane.focus on the pane before it, no peek to close", () => {
+  const f = { pane: "p1", terminal: "t2" };
+  assert.deepEqual(treeLib.lastPaneStep(f, ["t2", "t1"], ["t1", "t2"], false), { kind: "focus", terminal: "t1", closePeek: false });
+});
+
+test("lastPaneStep (Revision 1): a peek (a terminal, no pane): close the peek, then the pane it was opened from", () => {
+  const f = { pane: null, shown: null, terminal: "cao-local/t3" };
+  assert.deepEqual(treeLib.lastPaneStep(f, ["t2", "t1"], ["t1", "t2", "cao-local/t3"], false), {
+    kind: "focus",
+    terminal: "t2",
+    closePeek: true,
+  });
+  assert.deepEqual(treeLib.lastPaneStep(f, ["t2", "t1"], ["cao-local/t3"], false), { kind: "none" }, "no live target: the peek stays");
+});
+
+test("lastPaneStep (Revision 1): the New session dialog open (focused() still shows the pane under it): nothing", () => {
+  const f = { pane: "p1", terminal: "t2" };
+  assert.deepEqual(treeLib.lastPaneStep(f, ["t2", "t1"], ["t1", "t2"], true), { kind: "none" });
+  assert.deepEqual(treeLib.lastPaneStep(null, ["t2", "t1"], ["t1", "t2"], false), { kind: "focus", terminal: "t2", closePeek: false });
+  assert.deepEqual(treeLib.lastPaneStep(undefined, undefined, undefined, false), { kind: "none" });
+});
+
+// mods/focus-status ships from source (no lib/ there), so it holds a copy of the two functions: their text, from
+// `function <name>(` to the first line that is `}`, an `export ` before it left out, must be the same in both files.
+// The copy is named fs<Name> (lib/names.test.mjs scans every mod folder for a lib/ name), so its name is put back first,
+// and so are the copied names it calls (Revision 1: lastPaneStep calls lastPaneTarget).
+const LASTPANE_COPIED = ["lastPaneRecord", "lastPaneTarget", "lastPaneStep"];
+const copyName = (name) => `fs${name[0].toUpperCase()}${name.slice(1)}`;
+function functionText(source, name) {
+  const lines = source.split("\n");
+  const start = lines.findIndex((l) => l.replace(/^export /, "").startsWith(`function ${name}(`));
+  if (start === -1) return null;
+  const end = lines.findIndex((l, i) => i > start && l === "}");
+  if (end === -1) return null;
+  const text = lines.slice(start, end + 1).join("\n");
+  return text.startsWith("export ") ? text.slice(7) : text;
+}
+const copyProblems = (libSource, copySource) =>
+  LASTPANE_COPIED.flatMap((name) => {
+    const want = functionText(libSource, name);
+    if (want === null) return [`lib/tree.js has no function ${name}`];
+    const copy = LASTPANE_COPIED.reduce((t, n) => t?.replaceAll(`${copyName(n)}(`, `${n}(`), functionText(copySource, copyName(name)));
+    return copy === want ? [] : [`mods/focus-status/main.js: ${copyName(name)} differs from lib/tree.js ${name}`];
+  });
+
+test("focus-status's copy of lastPaneRecord, lastPaneTarget and lastPaneStep is the same text as lib/tree.js's", () => {
+  const lib = fs.readFileSync(new URL("../../lib/tree.js", import.meta.url), "utf8");
+  const copy = fs.readFileSync(new URL("../../mods/focus-status/main.js", import.meta.url), "utf8");
+  assert.deepEqual(copyProblems(lib, copy), []);
+});
+
+test("the copy check fails on a changed copy, a missing one, and a missing original", () => {
+  const lib =
+    "export function lastPaneRecord(list) {\n  return 1;\n}\nexport function lastPaneTarget(list) {\n  return 2;\n}\n" +
+    "export function lastPaneStep(list) {\n  return lastPaneTarget(list);\n}\n";
+  const same = lib.replaceAll("export ", "").replaceAll("function last", "function fsLast").replace("return last", "return fsLast");
+  assert.deepEqual(copyProblems(lib, same), []);
+  assert.deepEqual(copyProblems(lib, same.replace("return 2", "return 3")), [
+    "mods/focus-status/main.js: fsLastPaneTarget differs from lib/tree.js lastPaneTarget",
+  ]);
+  assert.deepEqual(copyProblems(lib, same.replace("function fsLastPaneRecord", "function other")), [
+    "mods/focus-status/main.js: fsLastPaneRecord differs from lib/tree.js lastPaneRecord",
+  ]);
+  assert.deepEqual(copyProblems(lib, same.replace("return fsLastPaneTarget", "return lastPaneRecord")), [
+    "mods/focus-status/main.js: fsLastPaneStep differs from lib/tree.js lastPaneStep",
+  ]);
+  assert.deepEqual(copyProblems(lib, lib), [
+    "mods/focus-status/main.js: fsLastPaneRecord differs from lib/tree.js lastPaneRecord",
+    "mods/focus-status/main.js: fsLastPaneTarget differs from lib/tree.js lastPaneTarget",
+    "mods/focus-status/main.js: fsLastPaneStep differs from lib/tree.js lastPaneStep",
+  ]);
+  assert.deepEqual(copyProblems("", same), [
+    "lib/tree.js has no function lastPaneRecord",
+    "lib/tree.js has no function lastPaneTarget",
+    "lib/tree.js has no function lastPaneStep",
+  ]);
 });

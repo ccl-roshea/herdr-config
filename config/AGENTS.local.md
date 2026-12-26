@@ -33,7 +33,8 @@ and `cfg` links its files from the release its `herdr` component pins.
   header, and a status line at the bottom (`mods/focus-status`). It uses
   theme colour names, so the cfg theme applies.
 - `ctrl-shift-m` swaps `focus` and `main` (the `layout:focus` and
-  `layout:main` sections of `keys.json`).
+  `layout:main` sections of `keys.json`). From `tree` it opens `focus`,
+  and in `focus` it goes back to `tree`.
 - `ctrl-shift-d` / `ctrl-shift-g` toggle Files / Changes in both layouts.
   They open `mods/files-key` / `mods/changes-key`, which run the same
   commands as `main`'s tab-bar buttons and close at once. `focus` keeps
@@ -54,8 +55,10 @@ and `cfg` links its files from the release its `herdr` component pins.
 - `ctrl-shift-s` / `ctrl-shift-h` / `ctrl-shift-u` in `tree` and `cao`:
   New CAO session, Schedules, Workflows, as the buttons.
 - `alt-n` / `alt-p` in `tree`: next or previous top-level agent (a CAO
-  supervisor with no pane is peeked). `alt-shift-n` / `alt-shift-p`:
-  every agent, as `alt-n` / `alt-p` elsewhere.
+  supervisor with no pane is peeked).
+- Alt + backtick (`` alt-` ``) in `tree`, `focus` and `cao`: the pane you
+  were in before, in any tab or space; pressed again, back. It keeps the
+  last 5 panes and skips a closed one.
 - Its mods are built from herdr-config's sources (a port of CAO's example
   window); the files here are the built output. Edit the sources there.
 

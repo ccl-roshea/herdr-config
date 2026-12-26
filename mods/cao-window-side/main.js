@@ -1,4 +1,4 @@
-// Changed by herdr-config from CAO v2.6.0 examples/herdr-app-cao-window: with block prop treeSessions (layout tree only), Schedules and Workflows buttons beside "+", the right sidebar's list polls and show/hide (as cao-window-tabs), and a click stamp on the selected CAO session; every click on a CAO session whose terminal has no pane peeks it, in every layout, through lib/ui.js focusTerminal (#31); (U12), with treeSessions, a 10 s health check stamping checkedAt in caowin.cao, the heading Sessions (unreachable), no retry note and dimmed rows while CAO is unreachable; (#47) a section `bar` (layout tree, right of sheet-tabs): a divider and the labelled Schedules and Workflows buttons, a press writing caowin.rside and a run mark caowin.barRun, and showing or hiding the panel and fetching the open list once itself while the Sessions block is not shown; the Sessions block's first panel sync keeps a panel opened by a bar press of this Herdr run; (#51) with treeSessions, the Sessions row highlighted is the focused agent's CAO session (followed on the tick, published to caowin.sessionsMark), never the stored selection; and (#48) the bar block ticking on the Sessions timer line and polling the open list itself while the Sessions block is not shown; (r2 U2) every copy reads nextCommand() and the bar copy alone acts on layout tree's keys: new (the "+"), schedules and workflows (the bar buttons, via barAct), next-top and prev-top (alt-n / alt-p over tree-side.tops, lib/tree.js topStep); (r2 U3) badges with two letters in the theme's fg or bg (sessionBadge(..., t)), and with treeSessions the highlighted Sessions row scrolled into view once per highlight change (ScrollHandle, newSessionsScroll, trackSessions, probe caowin.sessionsScroll).
+// Changed by herdr-config from CAO v2.6.0 examples/herdr-app-cao-window: with block prop treeSessions (layout tree only), Schedules and Workflows buttons beside "+", the right sidebar's list polls and show/hide (as cao-window-tabs), and a click stamp on the selected CAO session; every click on a CAO session whose terminal has no pane peeks it, in every layout, through lib/ui.js focusTerminal (#31); (U12), with treeSessions, a 10 s health check stamping checkedAt in caowin.cao, the heading Sessions (unreachable), no retry note and dimmed rows while CAO is unreachable; (#47) a section `bar` (layout tree, right of sheet-tabs): a divider and the labelled Schedules and Workflows buttons, a press writing caowin.rside and a run mark caowin.barRun, and showing or hiding the panel and fetching the open list once itself while the Sessions block is not shown; the Sessions block's first panel sync keeps a panel opened by a bar press of this Herdr run; (#51) with treeSessions, the Sessions row highlighted is the focused agent's CAO session (followed on the tick, published to caowin.sessionsMark), never the stored selection; and (#48) the bar block ticking on the Sessions timer line and polling the open list itself while the Sessions block is not shown; (r2 U2) every copy reads nextCommand() and the bar copy alone acts on layout tree's keys: new (the "+"), schedules and workflows (the bar buttons, via barAct), next-top and prev-top (alt-n / alt-p over tree-side.tops, lib/tree.js topStep); (r2 U3) badges with two letters in the theme's fg or bg (sessionBadge(..., t)), and with treeSessions the highlighted Sessions row scrolled into view once per highlight change (ScrollHandle, newSessionsScroll, trackSessions, probe caowin.sessionsScroll); (r2 U5) with treeSessions the root clips instead of scrolling, so the Sessions list scrolls itself, and the probe gets the list's place {y, view, content} once the request has run (sessionsSettle).
 // The left sidebar of the CAO window: one mod, two layout blocks told apart by props().section. "sessions" is
 // one line per session (lib/agents.js sessionLine) with the header "+" that opens the dialog;
 // "agents" is the selected session's header lines and agent tree (agentsHeader, agentRows). Every row is one line:
@@ -51,7 +51,7 @@ import { sessionLine, agentRows, pinMark, focusedRow, sessionSelection, agentsHe
 import { rsideStep, rsideLayoutStep, initialLayoutState, listView } from "./shell.js";
 import { flowRows, publishedFlows, flowsPollDue } from "./flows.js";
 import { workflowsPollDue, WORKFLOW_RUNS_LIMIT } from "./workflows-view.js";
-import { sessionsButtons, barButtons, barPress, barLayoutState, barPollList, focusedSessionName, TREE_HEALTH_MS, healthStamp, treeSessionsHead, treeSessionsNote, topStep, TOPS_KEY, sessionsScroll, SESSIONS_SCROLL_KEY } from "./tree.js";
+import { sessionsButtons, barButtons, barPress, barLayoutState, barPollList, focusedSessionName, TREE_HEALTH_MS, healthStamp, treeSessionsHead, treeSessionsNote, topStep, TOPS_KEY, sessionsScroll, sessionsSettle, SESSIONS_SCROLL_KEY } from "./tree.js";
 import {
   buildModel, holdModel, sharedCache, cacheKey, shownBlock, fallbackPlan, markPending, fallbackResult, prunePins, initialObs, observe, quietHint,
   filterSessions, navStep, applyOutcome, writesDisabled, readOfThisTurn, repaintDue,
@@ -441,6 +441,14 @@ export default class CaoSide extends View {
     this.scrolledTo = undefined;   // the name last scrolled to (lib/tree.js sessionsScroll); memory only
   }
 
+  // r2 U5: render's root keeps upstream's scrollbar without treeSessions; with it the root clips, so the Sessions list's
+  // flex_1 gets the block's height and scrolls itself. Inside a scrolling root it grew to all its rows (T17 2026-12-26:
+  // view 0-1132 of 1132) and never scrolled; overflow_hidden() after overflow_y_scrollbar() still scrolled the root.
+  rootScroll(root) {
+    if (!this.treeSessions) return root.overflow_y_scrollbar();
+    return root.overflow_hidden();
+  }
+
   // D5-D7, D10 (W3 steps 3-6): only when the highlight moves to a listed row, scroll_to_item(index) once, after layout
   // (a visible row stays put), and write the probe caowin.sessionsScroll {name, index, n + 1}; never while checking().
   // A highlight unchanged, or a plain pane, asks for nothing, so a wheel scroll stays. No timer or poll of its own: the
@@ -454,6 +462,13 @@ export default class CaoSide extends View {
       this.sessionsHandle.scroll_to_item(r.scrollTo);
       const n = this.store.get(SESSIONS_SCROLL_KEY)?.n;
       this.store.set(SESSIONS_SCROLL_KEY, { name: r.last, index: r.scrollTo, n: (Number.isInteger(n) ? n : 0) + 1 });
+      this.scrollSettling = true;
+    } else if (this.scrollSettling && !checking()) {
+      // r2 U5: the place the request left, from the handle (the last frame's), until a later frame shows it again
+      const h = this.sessionsHandle;
+      const s = sessionsSettle(this.store.get(SESSIONS_SCROLL_KEY), h.offset(), h.viewport_size(), h.content_size());
+      if (s.write) this.store.set(SESSIONS_SCROLL_KEY, s.write);
+      this.scrollSettling = !s.settled;
     }
     return list.track_scroll(this.sessionsHandle);
   }
@@ -804,7 +819,7 @@ export default class CaoSide extends View {
     const folded = this.isFolded(this.section);
     this.items = [{ kind: "header", section: this.section }];
     const ag = this.section === "agents" ? this.agentsModel(m) : null;
-    const root = v_flex().id(`cao-side-${this.section}`).size_full().min_h(0).overflow_y_scrollbar().bg(t.chrome)
+    const root = this.rootScroll(v_flex().id(`cao-side-${this.section}`).size_full().min_h(0)).bg(t.chrome)
       .border_t(1).border_color(t.border).text_color(t.foreground).text_size(13)
       .track_focus(this.keys).on_key_down((e, cx) => this.onKey(e, cx)).on_click(() => this.keys.focus())
       .on_size_change((size, cx) => {

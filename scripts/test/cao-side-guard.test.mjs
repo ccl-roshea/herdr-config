@@ -57,6 +57,10 @@ const FROZEN = Object.freeze({
 });
 // init's one allowed new call: props() in `this.treeSessions = props()?.treeSessions === true`.
 const ALLOWED_EXTRA = { init: 1 };
+// r2 U5: render's one overflow_y_scrollbar() may move into the new method rootScroll only when it keeps it without
+// treeSessions (exactly these lines); otherwise render keeps all its calls.
+const ROOT_SCROLL =
+  "  rootScroll(root) {\n    if (!this.treeSessions) return root.overflow_y_scrollbar();\n    return root.overflow_hidden();\n";
 
 function* nodes(node) {
   if (!node || typeof node.type !== "string") return;
@@ -105,7 +109,8 @@ function guardProblems(source, frozen = FROZEN) {
       problems.push(`${m.key.name}: new method does not open with if (!this.treeSessions) return`);
   for (const m of methods.filter((x) => !fresh.has(x.key.name))) {
     const n = calls(m.value).filter((c) => !isThisCall(c, fresh)).length;
-    const want = frozen[m.key.name] + (ALLOWED_EXTRA[m.key.name] ?? 0);
+    const moved = m.key.name === "render" && source.includes(ROOT_SCROLL) ? -1 : 0;
+    const want = frozen[m.key.name] + (ALLOWED_EXTRA[m.key.name] ?? 0) + moved;
     if (n !== want) problems.push(`${m.key.name}: ${n} calls besides new methods, want ${want}`);
   }
   for (const name of Object.keys(frozen))
@@ -122,6 +127,13 @@ function guardProblems(source, frozen = FROZEN) {
 
 test("mods/cao-window-side/main.js: new code only in guarded new methods, upstream call counts kept, two timers", () => {
   assert.deepEqual(guardProblems(fs.readFileSync(path.join(repo, FILE), "utf8")), []);
+});
+
+test("r2 U5: render may move its overflow_y_scrollbar() into rootScroll only when rootScroll keeps it without treeSessions", () => {
+  const real = fs.readFileSync(path.join(repo, FILE), "utf8");
+  assert.ok(real.includes(ROOT_SCROLL));
+  const dropped = real.replace(ROOT_SCROLL, ROOT_SCROLL.replace("root.overflow_y_scrollbar()", "root"));
+  assert.deepEqual(guardProblems(dropped), ["render: 28 calls besides new methods, want 29"]);
 });
 
 test("mods/cao-window-side/main.js carries the change notice on line 1", () => {

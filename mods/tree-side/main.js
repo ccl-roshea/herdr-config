@@ -312,11 +312,12 @@ export default class TreeSide extends View {
   }
 
   // r2 U4 (D9, D11): a supervisor's fold mark in the indent step rowSlots gave it, then its name; the mark is its own
-  // click target and stops the press, so the row does not focus too.
+  // click target and stops the press, so the row does not focus too. r2 U5: the target is the row's full 26 px height
+  // (h_full on the body and the mark, the glyph centred in it); it looks the same.
   foldBody(t, line, s) {
-    return h_flex().flex_1().min_w(0).pl(s.indent * 14).items_center()
+    return h_flex().flex_1().min_w(0).h_full().pl(s.indent * 14).items_center()
       // fixed: 14 px, one indent step (the 8 px marker and the 6 px gap of a heading)
-      .child(div().id(`tree-fold-${line.fold.key}`).flex_none().w(14).text_color(t.muted).cursor_pointer().child(s.fold)
+      .child(h_flex().id(`tree-fold-${line.fold.key}`).flex_none().w(14).h_full().items_center().text_color(t.muted).cursor_pointer().child(s.fold)
         .on_click((_e, cx) => {
           cx.stop_propagation();
           this.toggle(line.fold.key, cx);

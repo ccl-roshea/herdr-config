@@ -76,7 +76,8 @@
     "shift-insert": "terminal.paste"
   },
   "layout:focus": {
-    "ctrl-shift-m": "layout.switch:main"
+    "ctrl-shift-m": "focus-status.back",
+    "alt-`": "focus-status.last-pane"
   },
   "layout:main": {
     "ctrl-shift-m": "layout.switch:focus",
@@ -86,7 +87,8 @@
     "ctrl-shift-a": "layout.switch:main",
     "ctrl-shift-s": "cao-window-tabs.new",
     "ctrl-shift-h": "cao-window-tabs.schedules",
-    "ctrl-shift-u": "cao-window-tabs.workflows"
+    "ctrl-shift-u": "cao-window-tabs.workflows",
+    "alt-`": "cao-window-status.last-pane"
   },
   "layout:tree": {
     "ctrl-shift-a": "layout.switch:main",
@@ -95,7 +97,7 @@
     "ctrl-shift-u": "cao-window-side.workflows",
     "alt-n": "cao-window-side.next-top",
     "alt-p": "cao-window-side.prev-top",
-    "alt-shift-n": "agent.next",
-    "alt-shift-p": "agent.prev"
+    "ctrl-shift-m": "cao-window-status.to-focus",
+    "alt-`": "cao-window-status.last-pane"
   }
 }
