@@ -64,6 +64,7 @@ import {
   supervisorFoldProblems,
   t17Ids,
   sessionsScrollProblems,
+  sessionsInViewProblems,
   chordArgs,
   dialogCount,
   headsOf,
@@ -1175,8 +1176,18 @@ function world(opts = {}) {
         ? { last: ui.sessionsMark, scrollTo: names.includes(ui.sessionsMark) ? names.indexOf(ui.sessionsMark) : null }
         : sessionsScroll(ui.scrolledTo, ui.sessionsMark, names);
       ui.scrolledTo = r.last;
+      // r2 U5: with the place the request leaves, the row's top at the view's top (opts.scrollStays: the list stays at 0;
+      // opts.listGrows: the list as tall as its content, its parent cutting it, as seen on 2026-12-26)
+      const content = 6 + names.length * 33 + 4;
       if (Number.isInteger(r.scrollTo) && !opts.noScroll)
-        ui.sessionsScroll = { name: r.last, index: r.scrollTo, n: (ui.sessionsScroll?.n ?? 0) + 1 };
+        ui.sessionsScroll = {
+          name: r.last,
+          index: r.scrollTo,
+          n: (ui.sessionsScroll?.n ?? 0) + 1,
+          y: opts.scrollStays || opts.listGrows ? 0 : 6 + r.scrollTo * 33,
+          view: opts.listGrows ? content : 300,
+          content,
+        };
     }
     fs.writeFileSync(
       path.join(root, "app/shared.json"),
@@ -3627,10 +3638,17 @@ test("T17 (r2 U3): 29 no-pane stand-ins, the target pane last and n17; focus scr
     "T17's own switches, then C4's",
   );
   // the last of 34 rows: this world's 4 earlier CAO sessions still listed, the 29 stand-ins, then the target
-  assert.deepEqual(w.ui.sessionsScroll, { name: `cao-${ids.at(-1)}`, index: 33, n: w.ui.sessionsScroll.n });
+  assert.deepEqual(w.ui.sessionsScroll, {
+    name: `cao-${ids.at(-1)}`,
+    index: 33,
+    n: w.ui.sessionsScroll.n,
+    y: 1095,
+    view: 300,
+    content: 1132,
+  });
   assert.deepEqual(
     r.T17.notes.map((x) => x.replace(/n \d+ -> \d+/, "n N")),
-    [`T17: caowin.sessionsScroll named cao-${ids.at(-1)} at index 33 (n N) after agent.focus`],
+    [`T17: caowin.sessionsScroll named cao-${ids.at(-1)} at index 33 (n N), view 1095-1395 of 1132`],
   );
   assert.ok(fs.existsSync(path.join(w.options.shotDir, "T17.png")));
 });
@@ -3644,6 +3662,41 @@ test("T17 (r2 U3): a list scrolled on every render fails T17 3 s later; one neve
   const n = world({ noScroll: true });
   const rn = byId(await runCases(n.run, n.options));
   assert.match(rn.T17.problems[0], /^after agent\.focus cao-local\/t\d+: caowin\.sessionsScroll\.name is null, wanted "cao-t17-30"$/);
+});
+
+test("T17 (r2 U5): a list asked to scroll that stays at the top fails T17 after agent.focus; the finally runs", async () => {
+  const w = world({ scrollStays: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.equal(r.T17.problems.length, 1);
+  assert.match(
+    r.T17.problems[0],
+    /^after agent\.focus cao-local\/t\d+: Sessions row 33 at 1095-1126 is outside the view 0-300 \(content 1132\)$/,
+  );
+  const g = world({ listGrows: true });
+  const rg = byId(await runCases(g.run, g.options));
+  assert.match(
+    rg.T17.problems.join("; "),
+    /^after agent\.focus cao-local\/t\d+: the Sessions list does not scroll: its view 1132 is its whole content 1132, so its parent cuts it$/,
+  );
+  assert.equal(t17Calls(w).filter((c) => c[2] === "terminal.kill").length, 31, "the finally killed everything");
+  assert.equal(w.ui.layout, "main", "back to cao, then C4");
+});
+
+test("sessionsInViewProblems (r2 U5): the row inside the view; outside above or below; no place yet", () => {
+  const at = (y) => ({ "caowin.sessionsScroll": { name: "a", index: 3, n: 1, y, view: 100, content: 400 } });
+  assert.deepEqual(sessionsInViewProblems(at(105)), []);
+  assert.deepEqual(sessionsInViewProblems(at(106)), ["Sessions row 3 at 105-136 is outside the view 106-206 (content 400)"]);
+  assert.deepEqual(sessionsInViewProblems(at(36)), []);
+  assert.deepEqual(sessionsInViewProblems(at(35)), ["Sessions row 3 at 105-136 is outside the view 35-135 (content 400)"]);
+  assert.deepEqual(sessionsInViewProblems({ "caowin.sessionsScroll": { name: "a", index: 3, n: 1 } }), [
+    "caowin.sessionsScroll has no place (y, view, content) yet",
+  ]);
+  assert.deepEqual(sessionsInViewProblems({}), ["caowin.sessionsScroll has no place (y, view, content) yet"]);
+  const whole = { "caowin.sessionsScroll": { name: "a", index: 33, n: 1, y: 0, view: 1132, content: 1132 } };
+  assert.deepEqual(sessionsInViewProblems(whole), []);
+  assert.deepEqual(sessionsInViewProblems(whole, { overflows: true }), [
+    "the Sessions list does not scroll: its view 1132 is its whole content 1132, so its parent cuts it",
+  ]);
 });
 
 // ---------- r2 U4 (T18): fold a supervisor's workers (#58) ----------

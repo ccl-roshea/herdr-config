@@ -2804,6 +2804,20 @@ export function sessionsScrollProblems(shared, { name, n }) {
   if ((probe?.n ?? 0) !== n) out.push(`caowin.sessionsScroll.n is ${probe?.n ?? 0}, wanted ${n}`);
   return out;
 }
+// r2 U5: the probe's row is in the Sessions list's view: its place {y, view, content} (the handle's, once the request
+// has run) holds the row, whose top in the content is the padding 6 then index rows at AT.sessionPitch (31 px + gap 2).
+// overflows: more rows than fit, so the list itself must scroll (a view as tall as its content is cut by its parent:
+// T17 2026-12-26, view 0-1132 of 1132).
+export function sessionsInViewProblems(shared, { overflows = false } = {}) {
+  const p = shared["caowin.sessionsScroll"] ?? null;
+  if (![p?.index, p?.y, p?.view, p?.content].every(Number.isFinite)) return ["caowin.sessionsScroll has no place (y, view, content) yet"];
+  if (overflows && p.view >= p.content)
+    return [`the Sessions list does not scroll: its view ${p.view} is its whole content ${p.content}, so its parent cuts it`];
+  const top = 6 + p.index * AT.sessionPitch;
+  const bottom = top + AT.sessionPitch - 2;
+  if (top >= p.y && bottom <= p.y + p.view) return [];
+  return [`Sessions row ${p.index} at ${top}-${bottom} is outside the view ${p.y}-${p.y + p.view} (content ${p.content})`];
+}
 const markIs = (ctx, want) => () => {
   const mark = readShared(ctx.run.root)["caowin.sessionsMark"] ?? null;
   return mark === want ? [] : [`caowin.sessionsMark is ${JSON.stringify(mark)}, wanted ${JSON.stringify(want)}`];
@@ -2834,10 +2848,19 @@ async function t17Steps(ctx, state, notes) {
   const n0 = readShared(ctx.run.root)["caowin.sessionsScroll"]?.n ?? 0;
   const want = { name, n: n0 + 1 };
   must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "agent.focus", "--terminal", target]), `agent.focus ${target}`);
-  problems = await poll(() => sessionsScrollProblems(readShared(ctx.run.root), want), ctx.sleep, T12_SYNC_MS);
+  // r2 U5: the row is in view once the request has run (the probe's place), not only asked for
+  const seen = () => {
+    const sh = readShared(ctx.run.root);
+    const named = sessionsScrollProblems(sh, want);
+    return named.length ? named : sessionsInViewProblems(sh, { overflows: true });
+  };
+  problems = await poll(seen, ctx.sleep, T12_SYNC_MS);
   if (problems.length) return problems.map((p) => `after agent.focus ${target}: ${p}`);
   const probe = readShared(ctx.run.root)["caowin.sessionsScroll"];
-  notes.push(`T17: caowin.sessionsScroll named ${probe.name} at index ${probe.index} (n ${n0} -> ${probe.n}) after agent.focus`);
+  notes.push(
+    `T17: caowin.sessionsScroll named ${probe.name} at index ${probe.index} (n ${n0} -> ${probe.n}), view ${probe.y}-${probe.y + probe.view} of ${probe.content}`,
+  );
+  await ctx.sleep(SETTLE_MS); // r2 U5: the list has settled before the shot
   const scrolled = shot(ctx, "T17-scrolled"); // r2 U4 (supervisor): the Sessions list seen while scrolled, in tree
   if (scrolled.problem) return [scrolled.problem];
   await ctx.sleep(T17_HOLD_MS);

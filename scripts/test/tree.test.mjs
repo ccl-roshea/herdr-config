@@ -3903,6 +3903,20 @@ test("sessionsScroll (AC3.2.4): A, then a plain pane (null), then A again: no sc
     assert.deepEqual(treeLib.sessionsScroll("cao-a", bad, NAMES), { last: "cao-a", scrollTo: null });
 });
 
+test("sessionsSettle (r2 U5): the place is written when it changes, settled when a later frame shows it again", () => {
+  const probe = { name: "cao-a", index: 31, n: 2 };
+  const first = treeLib.sessionsSettle(probe, { x: 0, y: 700 }, { width: 200, height: 300 }, { width: 200, height: 1100 });
+  assert.deepEqual(first, { write: { ...probe, y: 700, view: 300, content: 1100 }, settled: false });
+  assert.deepEqual(treeLib.sessionsSettle(first.write, { y: 700 }, { height: 300 }, { height: 1100 }), { write: null, settled: true });
+  assert.deepEqual(treeLib.sessionsSettle(first.write, { y: 0 }, { height: 300 }, { height: 1100 }).write.y, 0);
+});
+
+test("sessionsSettle (r2 U5): before the first frame (zero view) or with no numbers, nothing is written", () => {
+  assert.deepEqual(treeLib.sessionsSettle(null, { y: 0 }, { height: 0 }, { height: 0 }), { write: null, settled: false });
+  assert.deepEqual(treeLib.sessionsSettle(null, undefined, undefined, undefined), { write: null, settled: false });
+  assert.deepEqual(treeLib.sessionsSettle(null, { y: 0 }, { height: 50 }, { height: 50 }).write, { y: 0, view: 50, content: 50 });
+});
+
 test("sessionsScroll: a row not listed yet is not scrolled to and last is kept; once listed it is", () => {
   const before = treeLib.sessionsScroll("cao-a", "cao-d", NAMES);
   assert.deepEqual(before, { last: "cao-a", scrollTo: null });
