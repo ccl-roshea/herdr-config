@@ -38,6 +38,8 @@ const U8_FUNCTIONS = ["formatAge", "seenStep", "trTimes", "hasSeconds", "tickPer
 const U10_FUNCTIONS = ["toMachineList", "homeStep", "dueHomes", "readHome", "trMachineSection"];
 // U12 (NFR7.1): CAO failure states; the 30 s rule takes now as a parameter.
 const U12_FUNCTIONS = ["caoFreshness", "healthStamp", "treeSessionsHead", "treeSessionsNote", "trIsCaoLine"];
+// r2 U3 (D7, D8): the Sessions scroll decision and the tree row's slots; now is a parameter.
+const R2U3_FUNCTIONS = ["sessionsScroll", "rowSlots"];
 const IMPURE = new Set(["cx", "exec", "hc", "run", "fetch"]);
 
 // Every node under node, depth first.
@@ -161,6 +163,11 @@ test("lib/tree.js: the U8 and U10 functions and buildTree read no clock", () => 
 test("lib/tree.js (U12, NFR7.1): the five U12 functions are pure, synchronous top-level declarations and read no clock", () => {
   assert.deepEqual(purityProblems(read("lib/tree.js"), U12_FUNCTIONS), []);
   assert.deepEqual(clockProblems(read("lib/tree.js"), U12_FUNCTIONS), []);
+});
+
+test("lib/tree.js (r2 U3): sessionsScroll and rowSlots are pure, synchronous top-level declarations and read no clock", () => {
+  assert.deepEqual(purityProblems(read("lib/tree.js"), R2U3_FUNCTIONS), []);
+  assert.deepEqual(clockProblems(read("lib/tree.js"), R2U3_FUNCTIONS), []);
 });
 
 // U10 (NFR7.1, spawn guard): every `*.spawn` sits in a method lookups, homeReads or contextReads, and each of those

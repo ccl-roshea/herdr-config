@@ -42,11 +42,11 @@
 // U7: path compression (buildTree's options.compress, always on): a heading with exactly one child shares its line with
 // it, down the chain, parts joined by " \u00b7 " (PART_SEP); a chain ending in one agent is a merged agent line (its mark
 // and CAO context left, no name; a CAO one says `supervisor`), with its helpers, sub-agents and workers below. A merged
-// line too long for its row is cut in the middle by Herdr's text_ellipsis_middle [Q118 A]; other lines keep the end
-// cut. A click on an open merged heading folds its deepest heading [Q116 A]; on a folded one it removes all its keys
+// line too long for its row is cut in the middle by Herdr's text_ellipsis_middle [Q118 A] (r2 U3: every tree line is).
+// A click on an open merged heading folds its deepest heading [Q116 A]; on a folded one it removes all its keys
 // from "tree-side.folds" (read-modify-write). A merged agent line has no fold [Q117 A]: a click focuses or peeks its
 // agent. No new key, timer, spawn or command.
-// U8: time in state. Each agent and merged agent row draws, after its mark and before the context left, how long the
+// U8: time in state. Each agent and merged agent row draws, at its right end (r2 U3: after the context left), how long the
 // agent has been in its state (`12s`, `5m`, `2h`, `3d`) in a fixed 28 px column: from Herdr's since, else from when this
 // copy first saw a new status (first-seen memory in this.seen, never stored, so a restart shows no time until the next
 // change). The lines carry the start (timeAt), never the drawn text, so a tick writes no shared key. The one timer
@@ -66,6 +66,10 @@
 // as options.cao: unreachable, or stale when its checkedAt is more than 30 s old (a missing one counts only once this
 // copy has seen one: this.sawCheck, memory only). CAO lines then carry dim and are drawn at opacity 0.5; normal agents,
 // sub-agents and the machine heading never dim. No new key, timer, spawn or command.
+// r2 U3 (FR3.1, FR3.4): marks first. Every row starts with a 14 px mark slot (empty on headings, helpers and "No
+// agents"), then the indent and the text, cut in the middle; an agent row ends with the 30 px context slot (empty on a
+// plain row) and the 28 px time slot, right-aligned, so marks share one x and times another (lib/tree.js rowSlots).
+// Heights unchanged. No new key, timer, spawn or command.
 // #56: readHerdr also reads panes() in the same read as agents() and terminals(), so an agent sits under its pane's
 // live folder (it follows a `cd`), and a detached worktree is headed by its folder name. No new key, timer or spawn.
 // It never runs fetch, writes a file, or writes a caowin.* key; hc only as ["read", address]. Props: machine (U10: the
@@ -78,8 +82,8 @@ import {
 import { shapeMark } from "./ui.js";
 import {
   PART_SEP, REFRESH_MS, buildTree, caoFreshness, caoInput, capFolds, capHelpers, clickAction, contextLeft, dueHomes, dueLookups, dueReads,
-  formatAge, hasSeconds, homeStep, lookupRepo, lookupStep, normalEntries, orderChanged, placeSubAgents, publishOrder,
-  readFolds, readHelperFolds, readHome, readStep, refreshTick, repoKey, revealScrollStep, revealTick, seenStep, tickPeriod,
+  hasSeconds, homeStep, lookupRepo, lookupStep, normalEntries, orderChanged, placeSubAgents, publishOrder,
+  readFolds, readHelperFolds, readHome, readStep, refreshTick, repoKey, revealScrollStep, revealTick, rowSlots, seenStep, tickPeriod,
   toAgentEntries, toMachineList, toSubAgentEntries, toggleFold, toggleHelpers, unfoldKeys,
 } from "./tree.js";
 
@@ -283,18 +287,31 @@ export default class TreeSide extends View {
     }
   }
 
-  // U7 (W2, W6): a line's text, its parts joined by PART_SEP. A merged line too long for its row is cut in the middle by
-  // Herdr (text_ellipsis_middle; probe P1: no companion needed) [Q118 A]; other lines keep the end cut.
+  // U7 (W2, W6), r2 U3 (D9, FR3.4): a line's text, its parts joined by PART_SEP. Every tree line too long for its row is
+  // cut in the middle by Herdr (text_ellipsis_middle; probe P1: no companion needed), so its start and end stay readable.
   lineText(line) {
-    const text = div().flex_1().min_w(0);
-    const merged = line.kind === "merged-heading" || line.kind === "merged-agent";
-    return (merged ? text.text_ellipsis_middle() : text.truncate()).child(line.parts.join(PART_SEP));
+    // truncates: the line's text, in the middle
+    return div().flex_1().min_w(0).text_ellipsis_middle().child(line.parts.join(PART_SEP));
   }
 
-  // Headings, (U7) merged headings and (U9) helpers lines: a marker, the label, a click that folds or unfolds. #46: a
-  // marked heading (over the focused agent, hidden by its fold) has the selected background.
-  headingView(t, line) {
-    return h_flex().id(`tree-${line.key}`).h(22).pr(8).pl(8 + line.depth * 14).gap(6).items_center().text_size(12).rounded(6)
+  // r2 U3 (W4, D8): every row starts with the mark slot, so marks sit in one column whatever the depth; then the indent
+  // and the text. s is rowSlots(line, now); a null mark is an empty slot of the same width.
+  markSlot(t, s) {
+    // fixed: 14 px, the widest status mark
+    return s.mark === null ? div().flex_none().w(14) : shapeMark(s.mark, t);
+  }
+
+  // The indent (s.depth * 14) and the row's text, with the heading marker before it when given.
+  body(line, s, marker) {
+    return h_flex().flex_1().min_w(0).pl(s.depth * 14).gap(6).items_center()
+      .when(marker !== null, (e) => e.child(div().flex_none().w(8).child(marker)))
+      .child(this.lineText(line));
+  }
+
+  // Headings, (U7) merged headings and (U9) helpers lines: the empty mark slot, a marker, the label, a click that folds
+  // or unfolds. #46: a marked heading (over the focused agent, hidden by its fold) has the selected background.
+  headingView(t, line, s) {
+    return h_flex().id(`tree-${line.key}`).h(22).pr(8).pl(8).gap(6).items_center().text_size(12).rounded(6)
       .when(line.marked === true, (e) => e.bg(t.selected))
       .when(line.dim === true, (e) => e.opacity(0.5))   // U12: a CAO line while CAO is unreachable or stale
       .text_color(t.muted).cursor_pointer().hover((st) => st.bg(t.hover))
@@ -304,37 +321,37 @@ export default class TreeSide extends View {
         else if (action.unfold) this.unfold(action.unfold, cx);
         else if (action.helpers) this.toggleHelper(action.helpers, action.folded, cx);
       })
-      .child(div().flex_none().w(8).child(line.folded ? ">" : "v"))
-      .child(this.lineText(line));
+      .child(this.markSlot(t, s))
+      .child(this.body(line, s, line.folded ? ">" : "v"));
   }
 
-  // The agent row's trailing part, for agent and merged-agent lines: the mark, the time in state (U8), then on a CAO
-  // line the context left. now: the render's one clock read.
-  agentTail(t, line, now) {
+  // The agent row's trailing part, for agent and merged-agent lines (r2 U3, D8): the context left (empty on a plain
+  // row, so every agent row has the slot), then the time in state (U8), right-aligned; both always drawn, so the times
+  // share one x.
+  agentTail(t, s) {
     return [
-      shapeMark(line.mark, t),
-      // U8: fixed width, always drawn, so marks and context keep their columns; nothing when there is no time
-      div().flex_none().w(28).text_size(11).text_color(t.muted)
-        .child(Number.isFinite(line.timeAt) ? formatAge(now - line.timeAt) : ""),
-      // U5 (M2): fixed width so marks keep one column; nothing when unknown
-      ...(line.isCao ? [div().flex_none().w(30).text_size(11).text_color(t.muted)
-        .child(Number.isFinite(line.contextPercent) ? `${line.contextPercent}%` : "")] : []),
+      // fixed: 30 px, "100%"
+      div().flex_none().w(30).text_size(11).text_color(t.muted).child(s.context),
+      // fixed: 28 px, "59m"
+      div().flex_none().w(28).text_size(11).text_color(t.muted).text_right().child(s.time),
     ];
   }
 
-  // "No agents" (U11): dim, the height of a heading line, no click.
-  emptyView(t, line) {
-    return h_flex().id(`tree-${line.key}`).h(22).px(8).items_center().text_size(12).text_color(t.dim)
-      .child(div().flex_1().min_w(0).truncate().child(line.parts.join(" ")));
+  // "No agents" (U11): dim, the height of a heading line, no click; the empty mark slot keeps the text in its column.
+  emptyView(t, line, s) {
+    return h_flex().id(`tree-${line.key}`).h(22).px(8).gap(6).items_center().text_size(12).text_color(t.dim)
+      .child(this.markSlot(t, s))
+      .child(this.body(line, s, null));
   }
 
-  // Agent and (U7) merged agent lines: the text, the mark, the context column; a click focuses or peeks. A merged agent
-  // line has no fold [Q117 A]. #46: a marked one (the focused agent's line) has the selected background, as a
-  // heading.
+  // Agent and (U7) merged agent lines: the mark, the text, the context and time columns; a click focuses or peeks. A
+  // merged agent line has no fold [Q117 A]. #46: a marked one (the focused agent's line) has the selected background,
+  // as a heading.
   lineView(t, line, now) {
-    if (line.kind === "heading" || line.kind === "merged-heading" || line.kind === "helpers") return this.headingView(t, line);
-    if (line.kind === "empty") return this.emptyView(t, line);
-    return h_flex().id(`tree-${line.key}`).h(26).pr(8).pl(8 + line.depth * 14).gap(6).items_center().text_size(12.5).rounded(6)
+    const s = rowSlots(line, now);
+    if (line.kind === "heading" || line.kind === "merged-heading" || line.kind === "helpers") return this.headingView(t, line, s);
+    if (line.kind === "empty") return this.emptyView(t, line, s);
+    return h_flex().id(`tree-${line.key}`).h(26).pr(8).pl(8).gap(6).items_center().text_size(12.5).rounded(6)
       .when(line.marked === true, (e) => e.bg(t.selected))
       .when(line.dim === true, (e) => e.opacity(0.5))   // U12: marks and times stay in place, only dimmed
       .cursor_pointer().hover((st) => st.bg(t.hover))
@@ -342,8 +359,9 @@ export default class TreeSide extends View {
         const action = clickAction(line);
         if (action.command) run(action.command, action.args);   // fire-and-forget: run() returns nothing
       })
-      .child(this.lineText(line))
-      .children(this.agentTail(t, line, now));
+      .child(this.markSlot(t, s))
+      .child(this.body(line, s, null))
+      .children(this.agentTail(t, s));
   }
 
   render(cx) {
