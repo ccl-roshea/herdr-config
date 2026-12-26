@@ -82,6 +82,9 @@ export const AT = {
   // r2 U4 (T18): x of a supervisor's fold mark at depth 1 (under the machine heading), the column of the machine
   // heading's own `v` (T5-tree.png, 2026-12-26: `v` glyph x 34-42, supervisor names from x 48); its 14 px target is 34-48.
   treeFoldX: 40,
+  // r2 U5 (T18): a mark click 11 px off the row's centre, 2 px inside a 26 px agent row's edge, above or below the
+  // 12.5 px text, so it hits only when the mark's click area is the full row height
+  treeFoldEdge: 11,
   treeListBottom: 960,
   // U6 (T7, C10; probe P4, 2026-12-18, P1-scrolled.png and P4-cao.png, five Sessions rows): a Sessions row's centre y
   // (first row, then a 33 px pitch) and the list's visible bottom, in tree and in cao; x inside the row's name.
@@ -1376,14 +1379,16 @@ async function t18Steps(ctx, state) {
   problems = await poll(want({ folded: false, shown: [s, idle, blocked] }), ctx.sleep);
   if (problems.length) return [...problems, "after the second Sessions click"];
   // fold again, click the name (a peek of s18; the fold stays), then the mark opens it (review-01 Major)
-  const markClick = async (folded, where) => {
+  // r2 U5: these two clicks land dy px off the row's centre, near its top and bottom edge, outside the mark's text: the
+  // mark's click area is the whole 26 px row height
+  const markClick = async (folded, where, dy) => {
     const at = rowAt();
     if (at.kind === "error") return [at.reason];
-    await click(ctx, [AT.treeFoldX, at.point[1]]);
+    await click(ctx, [AT.treeFoldX, at.point[1] + dy]);
     const p = await poll(want({ folded }), ctx.sleep);
-    return p.length ? [...p, where] : [];
+    return p.length ? [...p, `${where} (clicked the mark at (${AT.treeFoldX}, ${at.point[1] + dy}))`] : [];
   };
-  problems = await markClick(true, "after folding again");
+  problems = await markClick(true, "after folding again", -AT.treeFoldEdge);
   if (problems.length) return problems;
   row = rowAt();
   if (row.kind === "error") return [row.reason];
@@ -1392,7 +1397,7 @@ async function t18Steps(ctx, state) {
   if (problems.length) return problems;
   problems = want({ folded: true })().map((p) => `after the click on the name: ${p}`);
   if (problems.length) return problems;
-  problems = await markClick(false, "after the mark click that opens it");
+  problems = await markClick(false, "after the mark click that opens it", AT.treeFoldEdge);
   return [...problems, ...shots.filter((x) => x.problem).map((x) => x.problem)];
 }
 

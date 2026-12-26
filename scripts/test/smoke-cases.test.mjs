@@ -1315,10 +1315,12 @@ function world(opts = {}) {
       ? { top: size.listTop, x: AT.treeRowX, maxY: size.listBottom, scrollY: ui.scroll?.y ?? 0 }
       : { top: AT.treeListTop, x: AT.treeRowX, maxY: AT.treeListBottom };
     // r2 U4 (T18): a click on a supervisor's fold mark flips its fold and stops there (opts.markNoFold: nothing;
-    // opts.markClickThrough: the row's own click runs too, as with no stop_propagation)
+    // opts.markClickThrough: the row's own click runs too, as with no stop_propagation). r2 U5: the mark takes the whole
+    // 26 px row height (opts.markTextHigh: only the 12.5 px text, as U4 had it)
+    const markHalf = opts.markTextHigh ? 6 : 13;
     const marked = lines.find((l) => {
       const p = l.fold ? treeRowPoint(lines, l.key, geo) : null;
-      return p?.kind === "point" && near([AT.treeFoldX, p.point[1]]);
+      return p?.kind === "point" && inBox(at, AT.treeFoldX - 2, AT.treeFoldX + 2, p.point[1] - markHalf, p.point[1] + markHalf);
     });
     if (marked) {
       if (!opts.markNoFold) ui.folds = toggleFold(ui.folds, marked.fold.key);
@@ -3766,4 +3768,15 @@ test("T18 (r2 U4): a name click that opens a folded team fails T18 on the click 
   const g = world();
   await runCases(g.run, g.options);
   assert.equal(g.moves.filter((m) => m[0] === AT.treeFoldX).length, 3, "fold, fold again, open");
+});
+
+test("T18 (r2 U5): a mark whose click area is only its text fails T18 on the click near the row's top edge", async () => {
+  const w = world({ markTextHigh: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T18.problems.join("; "), /cao:cao-t18 is open, wanted folded; after folding again \(clicked the mark at \(40, \d+\)\)/);
+  assert.equal(w.ui.layout, "main", "back to cao, then C4");
+  const g = world();
+  await runCases(g.run, g.options);
+  const ys = g.moves.filter((m) => m[0] === AT.treeFoldX).map((m) => m[1]);
+  assert.deepEqual([ys[1] - ys[0], ys[2] - ys[0]], [-AT.treeFoldEdge, AT.treeFoldEdge], "centre, top edge, bottom edge");
 });
