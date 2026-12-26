@@ -12,6 +12,7 @@
 // stop; Q141 B: defined in iso.mjs, re-exported here) and startMachineAgent (a normal stand-in on cao-local or m2 only).
 // #56 (T15): makeScratchRepo's optional detached worktree, a plain shell space (startShellSpace) and the hc send that
 // types `cd <folder> && exec sh -c <report>` into it (cdStandInSendArgs), only safe path characters, never a quote.
+// r2 U5 (T19): a space running `cat -v` (startCatSpace), so a key that reaches the program shows on its screen.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -41,6 +42,12 @@ export function prepareHome(root, port, { repo = REPO } = {}) {
   }
   // r2 U2: this repository's key bindings, so the smoke test's key presses (T16) and `npm run window` use them
   fs.copyFileSync(path.join(repo, "config", "keys.json"), path.join(app, "keys.json"));
+  // r2 U5: layout focus and its mod focus-status as they ship (from source, not built), so ctrl-shift-m and Alt +
+  // backtick reach focus (T19, T20)
+  fs.copyFileSync(path.join(repo, "layouts", "focus.json"), path.join(app, "layouts", "focus.json"));
+  fs.mkdirSync(path.join(app, "mods", "focus-status"), { recursive: true });
+  for (const f of ["main.js", "mod.json"])
+    fs.copyFileSync(path.join(repo, "mods", "focus-status", f), path.join(app, "mods", "focus-status", f));
   // Herdr runs an agent's argv in the interactive shell; zsh with no .zshrc would stop at its new-user menu.
   fs.writeFileSync(path.join(root, "home", ".zshrc"), "");
 }
@@ -225,6 +232,14 @@ export function shellSpaceArgs(name, folder) {
 }
 export const startShellSpace = (run, name, folder, { runIsoFn = runIso } = {}) =>
   startSpace(run, runIsoFn, name, shellSpaceArgs(name, folder));
+
+// r2 U5 (T19): a space running `cat -v` in folder, not focused: what is typed into it shows on its screen (hc read),
+// an Alt + backtick that reached it as `^[``. startCatSpace returns its terminal address.
+export function catSpaceArgs(name, folder) {
+  const [, , spec] = shellSpaceArgs(name, folder);
+  return ["do", "space.new", JSON.stringify({ ...JSON.parse(spec), argv: ["cat", "-v"] })];
+}
+export const startCatSpace = (run, name, folder, { runIsoFn = runIso } = {}) => startSpace(run, runIsoFn, name, catSpaceArgs(name, folder));
 
 // #56 (T15): hc send text typed into that shell: cd to folder, then the stand-in report in place of the shell, so the
 // pane's cwd (panes()) moves while terminals().cwd stays where the space started (probe of #56). The text is typed into

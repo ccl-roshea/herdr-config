@@ -52,13 +52,13 @@
       "local": "config/AGENTS.local.md",
       "cfg": "components/herdr/home/.config/herdr-app/AGENTS.local.md",
       "sha256": "4025ba71541662bb3911b964bf0ccf237d13356d98aebfddc5c4da76471fb988",
-      "changed": "says the file is managed by herdr-config and where each part is edited now, drops desktop and 10-theme, and adds a CAO window section; the Focus layout and Worktrees sections are unchanged; r2 U2: the CAO window section lists the keys of tree and cao (ctrl-shift-a swap, ctrl-shift-s/h/u, alt-n/alt-p over top-level agents, alt-shift-n/alt-shift-p)"
+      "changed": "says the file is managed by herdr-config and where each part is edited now, drops desktop and 10-theme, and adds a CAO window section; the Focus layout and Worktrees sections are unchanged; r2 U2: the CAO window section lists the keys of tree and cao (ctrl-shift-a swap, ctrl-shift-s/h/u, alt-n/alt-p over top-level agents); r2 U5 (#61, #62): the Focus layout section says ctrl-shift-m opens focus from tree and goes back there, the CAO window section drops alt-shift-n/alt-shift-p and adds Alt + backtick (alt-`), the last pane in tree, focus and cao"
     },
     {
       "local": "config/keys.json",
       "cfg": "components/herdr/home/.config/herdr-app/keys.json",
       "sha256": "d35246c47ebde1b5113e559d68526115af08a9a46ccf26652f0dbff419738c3b",
-      "changed": "adds the ctrl-shift-a swap (FR4.3, FR11.5, ADR-003): \"layout:main\" gains \"ctrl-shift-a\": \"layout.switch:cao\" and a new \"layout:cao\" holds \"ctrl-shift-a\": \"layout.switch:main\"; cfg#168 adds the same in cfg, not yet in f402c08; r2 U2 (#44, #57, story 51 of #1): \"layout:main\" ctrl-shift-a now goes to tree, a new \"layout:tree\" holds ctrl-shift-a back to main, ctrl-shift-s/h/u to cao-window-side.new/schedules/workflows, alt-n/alt-p to cao-window-side.next-top/prev-top and alt-shift-n/alt-shift-p to agent.next/prev, and \"layout:cao\" gains ctrl-shift-s/h/u to cao-window-tabs.new/schedules/workflows"
+      "changed": "adds the ctrl-shift-a swap (FR4.3, FR11.5, ADR-003): \"layout:main\" gains \"ctrl-shift-a\": \"layout.switch:cao\" and a new \"layout:cao\" holds \"ctrl-shift-a\": \"layout.switch:main\"; cfg#168 adds the same in cfg, not yet in f402c08; r2 U2 (#44, #57, story 51 of #1): \"layout:main\" ctrl-shift-a now goes to tree, a new \"layout:tree\" holds ctrl-shift-a back to main, ctrl-shift-s/h/u to cao-window-side.new/schedules/workflows, alt-n/alt-p to cao-window-side.next-top/prev-top, and \"layout:cao\" gains ctrl-shift-s/h/u to cao-window-tabs.new/schedules/workflows; r2 U5 (#61, #62): \"layout:tree\" gains ctrl-shift-m to cao-window-status.to-focus and Alt + backtick (alt-`) to cao-window-status.last-pane, \"layout:cao\" gains alt-` to cao-window-status.last-pane, \"layout:focus\" ctrl-shift-m now goes to focus-status.back (back to the layout focus was opened from, else main) and gains alt-` to focus-status.last-pane; r2 U2's alt-shift-n/alt-shift-p in \"layout:tree\" are gone (Herdr's global alt-n/alt-p do the same outside tree)"
     },
     {
       "local": "config/programs.json",
@@ -93,7 +93,8 @@
     {
       "local": "mods/focus-status/main.js",
       "cfg": "components/herdr/home/.config/herdr-app/mods/focus-status/main.js",
-      "sha256": "ff0b04bc72aedb8051402078e457705d5b6130797b99ca960441b0810699a270"
+      "sha256": "ff0b04bc72aedb8051402078e457705d5b6130797b99ca960441b0810699a270",
+      "changed": "r2 U5 (#61, #62): takes layout focus's keys from nextCommand(): back (ctrl-shift-m) switches to the layout shared focus.from named when focus opened (taken into memory in init and cleared at once; none: main), last-pane (Alt + backtick) focuses the newest live pane in shared lastpane.list that is not the focused one (in a peek: overlay.close, then the pane it was opened from; the New session dialog's lease live: nothing); render records the focused pane in shared lastpane.list, written only when it changes (no timer); holds a copy of lib/tree.js lastPaneRecord, lastPaneTarget and lastPaneStep, as this mod ships from source; the status line itself is unchanged"
     },
     {
       "local": "mods/focus-status/mod.json",

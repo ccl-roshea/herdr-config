@@ -25,10 +25,17 @@
 // worktree heading target-legal (its folder name, not its short commit).
 // r2 U2: T16 (last before C4; it brings the fake server up for itself and takes it down again) presses the keys with wtype: ctrl-shift-a, S/H/U in tree (sidebar shown and hidden)
 // and cao, alt-n round tree-side.tops' heads (a no-pane CAO supervisor peeked, and alt-n pressed inside that peek steps
-// on), alt-p, alt-shift-n.
+// on), alt-p. r2 U5 (FR4.2): its alt-shift-n step went with the key.
 // r2 U3: T17 (after T16, before C4; fake server down) starts 29 no-pane CAO stand-ins, a target CAO pane last and a
 // plain agent; in tree, focusing the target scrolls its Sessions row into view once (probe caowin.sessionsScroll), a
 // 3 s hold and a plain pane then the target again ask for no scroll.
+// r2 U5 (#62): T19 (after T18, before C4) starts three `cat -v` spaces A, B, C (each its own space) and, in tree with
+// the left sidebar hidden, presses Alt + backtick: B to A and back, C with B closed to A (skipped) and back, from A in
+// a peek of a no-pane CAO supervisor back to A (the peek closed), from A with the New session dialog open nothing (the
+// dialog stays, the focus stays), a move in tree then the key in focus, then the key in cao. After each focus move or press it types one letter and reads every
+// screen (hc read): only the wanted one has it, and none shows a backtick (the press never reaches the program).
+// r2 U5 (#61): T20 (after T19) presses ctrl-shift-m tree -> focus -> tree, then tree -> focus, layout.switch main,
+// ctrl-shift-m main -> focus, and ctrl-shift-m must end in main (the record of tree was cleared when focus opened).
 import fs from "node:fs";
 import path from "node:path";
 import { runIso, stopScratchSession } from "./iso.mjs";
@@ -41,6 +48,7 @@ import {
   secondMachineRemoveArgs,
   setLayoutOption,
   standInArgs,
+  startCatSpace,
   startCaoPane,
   startMachineAgent,
   startNormalAgents,
@@ -2565,10 +2573,11 @@ async function t15(ctx) {
 // ---------- r2 U2 (T16): the keys of tree and cao ----------
 
 // wtype arguments for a Herdr key name ("ctrl-shift-s", "alt-n"): each modifier held, the key, the modifiers let go.
+// r2 U5: Herdr's backtick is the keysym grave (key-probe 2026-12-26).
 export function chordArgs(chord) {
   const parts = String(chord).split("-");
   const key = parts.pop();
-  return [...parts.flatMap((m) => ["-M", m]), "-k", key, ...[...parts].reverse().flatMap((m) => ["-m", m])];
+  return [...parts.flatMap((m) => ["-M", m]), "-k", key === "`" ? "grave" : key, ...[...parts].reverse().flatMap((m) => ["-m", m])];
 }
 // tree-side.tops' heads (address === top), in line order; anything else is none.
 export const headsOf = (tops) =>
@@ -2581,12 +2590,6 @@ export function nextHead(tops, address, dir) {
   const i = heads.indexOf(address);
   if (i === -1) return dir === 1 ? heads[0] : heads.at(-1);
   return heads[(i + dir + heads.length) % heads.length];
-}
-// The agent after address in tree-side.order (Herdr's agent.next), wrapping; null when address is not in it.
-export function nextAgent(order, address) {
-  const list = Array.isArray(order) ? order : [];
-  const i = list.indexOf(address);
-  return i === -1 ? null : list[(i + 1) % list.length];
 }
 // T16: each address is a head in tree-side.tops (r2 U2 D8).
 export function topsProblems(tops, addresses) {
@@ -2637,7 +2640,7 @@ async function panelKey(ctx, chord, want, where) {
 // by its peek and mark, and the alt-n pressed inside that open peek must reach the head after s16c (supervisor Q1,
 // noted); alt-p steps back. The tree sidebar hidden: alt-n still steps, ctrl-shift-s still opens one dialog. Shown again:
 // ctrl-shift-s one dialog; ctrl-shift-h Schedules, ctrl-shift-u Workflows, again closed (one action per press: two
-// copies acting would toggle twice); alt-shift-n is Herdr's agent.next; ctrl-shift-a tree -> main -> tree. In cao:
+// copies acting would toggle twice); ctrl-shift-a tree -> main -> tree. In cao:
 // ctrl-shift-s, ctrl-shift-h, ctrl-shift-u, ctrl-shift-a -> main. Shots T16-*.
 async function t16Steps(ctx, state, notes) {
   const add = (address) => (state.started.push(address), address);
@@ -2716,13 +2719,6 @@ async function t16Steps(ctx, state, notes) {
     if (name) shots.push(shot(ctx, name));
     if (problems.length) return problems;
   }
-  // alt-shift-n is Herdr's agent.next over tree-side.order (FR2.7, D9)
-  const from = readStatus(ctx.run, ctx.runIsoFn).status?.agent ?? null;
-  const next = nextAgent(treeProbe(ctx).order, from);
-  if (next === null) return [`alt-shift-n: the focused agent ${from} is not in tree-side.order`];
-  await press(ctx, "alt-shift-n");
-  problems = await poll(() => focusedOn(ctx, next, true), ctx.sleep);
-  if (problems.length) return problems.map((p) => `alt-shift-n from ${from}: ${p}`);
   // ctrl-shift-a tree -> main -> tree (FR2.2, D10)
   await press(ctx, "ctrl-shift-a");
   problems = await poll(layoutIs(ctx, "main"), ctx.sleep);
@@ -2905,6 +2901,242 @@ async function t17(ctx, notes) {
   return [...problems, ...statusCheck("cao")(ctx)];
 }
 
+// ---------- r2 U5 (T19, T20): the last pane on Alt + backtick; ctrl-shift-m tree -> focus and back ----------
+
+export const T19 = { a: "lp19a", b: "lp19b", c: "lp19c", session: "cao-t19", supervisor: "s19c" };
+// the key spelling a real key press proved (key-probe 2026-12-26); wtype presses it as Alt + grave (chordArgs)
+export const LAST_PANE = "alt-`";
+// one letter typed after each focus move or press, a new one each time, so a screen shows where each one went
+const T19_MARKS = "abcdefghijklmnop";
+
+// T19 (FR3.1, FR3.3): screens: {address: hc read text} of the live cat -v terminals. mark is on want's screen and on no
+// other, and no screen shows a backtick (cat -v shows an Alt + backtick that reached the program as ^[`). want null
+// (Revision 1: the dialog keeps the keys): mark is on no screen.
+export function lastPaneProblems(screens, want, mark) {
+  const out = [];
+  for (const [address, text] of Object.entries(screens)) {
+    if (text.includes("`")) out.push(`a backtick reached ${address}: ${JSON.stringify(text.trim().slice(-40))}`);
+    if (address !== want && text.includes(mark))
+      out.push(`${mark} reached ${address}, ${want === null ? "wanted on no screen" : `wanted only ${want}`}`);
+  }
+  if (want !== null && !(screens[want] ?? "").includes(mark)) out.push(`${mark} did not reach ${want}`);
+  return out;
+}
+
+// T19: the focus is on want: the next mark typed (wtype) shows on want's screen only, read from every live cat -v
+// terminal in state.cats (hc read; a failed read is a problem). Problems carry where.
+async function t19FocusOn(ctx, state, want, where) {
+  const mark = T19_MARKS[state.marks++];
+  await keys(ctx, mark);
+  const check = () => {
+    const screens = {};
+    for (const address of state.cats) {
+      const r = ctx.runIsoFn(ctx.run, "hc", ["read", address]);
+      if (r.error || r.status !== 0) return [`hc read ${address} failed: ${(r.stderr || r.stdout || "").trim()}`];
+      screens[address] = r.stdout;
+    }
+    return lastPaneProblems(screens, want, mark);
+  };
+  return (await poll(check, ctx.sleep)).map((p) => `${where}: ${p}`);
+}
+// T19: Alt + backtick from `from`, then the focus on want.
+async function t19Press(ctx, state, from, want, where = `${LAST_PANE} from ${from}`) {
+  await press(ctx, LAST_PANE);
+  return t19FocusOn(ctx, state, want, where);
+}
+// T19: pane.focus on address, then the focus on it.
+async function t19Focus(ctx, state, address) {
+  must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "pane.focus", "--terminal", address]), `pane.focus ${address}`);
+  await ctx.sleep(SETTLE_MS);
+  return t19FocusOn(ctx, state, address, `pane.focus ${address}`);
+}
+// T19 (Revision 1): from `from`, a peek of a no-pane CAO supervisor (a peek records nothing), then Alt + backtick: the
+// peek closed and `from` has the focus; the supervisor's screen is read with the cat -v ones (typed text echoes there),
+// so neither the mark nor a backtick may reach it. A failure notes herdr-app status and the supervisor's hc read.
+async function t19PeekPress(ctx, state, from, notes) {
+  const labels = { "cao.profile": "supervisor", "cao.window": T19.supervisor };
+  const sup = startTerminal(ctx.run, standInArgs(T19.session, T19.supervisor, { labels }), { runIsoFn: ctx.runIsoFn });
+  state.cats.push(sup);
+  // a terminal hc run just started can be unknown to Herdr for a moment ("no running terminal"), so the peek is retried
+  const peekOf = () => {
+    const r = ctx.runIsoFn(ctx.run, "herdr-app", ["do", "terminal.peek", "--terminal", sup]);
+    return !r.error && r.status === 0 ? [] : [`terminal.peek ${sup} failed: ${(r.stderr || r.stdout || r.error?.message || "").trim()}`];
+  };
+  const where = `${LAST_PANE} from ${from} inside the peek of ${sup}`;
+  let opened = await poll(peekOf, ctx.sleep);
+  if (!opened.length) opened = await poll(() => (overlays(ctx).includes(PEEK) ? [] : [`no peek after terminal.peek ${sup}`]), ctx.sleep);
+  if (opened.length) return opened;
+  await press(ctx, LAST_PANE);
+  const problems = await t19FocusOn(ctx, state, from, where);
+  if (overlays(ctx).includes(PEEK)) problems.push(`${where}: the peek is still open`);
+  if (problems.length) {
+    const s = readStatus(ctx.run, ctx.runIsoFn);
+    const r = ctx.runIsoFn(ctx.run, "hc", ["read", sup]);
+    notes.push(`T19 peek: herdr-app status ${s.problem ?? JSON.stringify(s.status)}; hc read ${sup}: ${JSON.stringify(r.stdout ?? "")}`);
+  }
+  return problems;
+}
+// T19 (Revision 1): from `from`, the New session dialog opened (ctrl-shift-s), then Alt + backtick: the dialog is still
+// open (overlay and lease), herdr-app status shows the same focused pane, and the next mark reaches no screen (the
+// dialog keeps the keys; a pane.focus under it would give them to that pane, probe). Then the dialog is closed.
+async function t19DialogPress(ctx, state, from) {
+  const where = `${LAST_PANE} from ${from} with the New session dialog open`;
+  await waitNoLease(ctx);
+  await press(ctx, "ctrl-shift-s");
+  const opened = await poll(() => (isOpen(ctx) ? [] : [`ctrl-shift-s opened no New CAO session dialog`]), ctx.sleep);
+  if (opened.length) return opened;
+  const paneOf = () => readStatus(ctx.run, ctx.runIsoFn).status?.focused_pane ?? null;
+  const before = paneOf();
+  await press(ctx, LAST_PANE);
+  const problems = isOpen(ctx) && leaseLive(ctx) ? [] : [`${where}: the dialog is no longer open`];
+  const after = paneOf();
+  if (after !== before) problems.push(`${where}: the focused pane moved from ${before} to ${after}`);
+  problems.push(...(await t19FocusOn(ctx, state, null, where)));
+  if (problems.length) return problems;
+  await click(ctx, AT.close);
+  if (isOpen(ctx)) await click(ctx, AT.discard); // the typed mark made the form edited: Close asks first
+  return isOpen(ctx) ? [`${where}: the dialog did not close`] : [];
+}
+
+// T19 steps (FR3.1-FR3.6): A, B and C are cat -v terminals, each in a space of its own, so every press below crosses
+// spaces, not only tabs. In tree with the left sidebar hidden (FR3.5): A, B; the key -> A, again -> B. C; B closed; the
+// key -> A (B skipped), again -> C. A move to A made in tree; a peek of a no-pane CAO supervisor, the key -> A, the
+// peek closed (Revision 1); the New session dialog open, the key does nothing (Revision 1); in focus the key -> C (the list carried over). In cao the key -> A. Every check also finds
+// no backtick on any screen. Shots T19-tree, T19-focus.
+async function t19Steps(ctx, state, notes) {
+  const [a, b, c] = [T19.a, T19.b, T19.c].map((name) => {
+    const address = startCatSpace(ctx.run, name, ctx.run.root, { runIsoFn: ctx.runIsoFn });
+    state.cats.push(address);
+    return address;
+  });
+  notes.push(`T19: A ${a}, B ${b}, C ${c}, each in its own space`);
+  layoutSwitch(ctx, "tree");
+  let problems = await poll(layoutIs(ctx, "tree"), ctx.sleep);
+  if (problems.length) return problems;
+  must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "layout.toggle", "--id", "sidebar"]), "layout.toggle sidebar");
+  state.toggled = true;
+  await ctx.sleep(SETTLE_MS);
+  const steps = [
+    () => t19Focus(ctx, state, a),
+    () => t19Focus(ctx, state, b),
+    () => t19Press(ctx, state, b, a),
+    () => t19Press(ctx, state, a, b),
+    () => t19Focus(ctx, state, c),
+  ];
+  for (const step of steps) {
+    problems = await step();
+    if (problems.length) return problems;
+  }
+  const tree = shot(ctx, "T19-tree");
+  must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "terminal.kill", "--terminal", b]), `terminal.kill ${b}`);
+  state.cats = state.cats.filter((x) => x !== b);
+  await ctx.sleep(SETTLE_MS);
+  for (const step of [
+    () => t19Press(ctx, state, c, a, `${LAST_PANE} from ${c}, ${b} closed`),
+    () => t19Press(ctx, state, a, c),
+    () => t19Focus(ctx, state, a),
+    () => t19PeekPress(ctx, state, a, notes),
+    () => t19DialogPress(ctx, state, a),
+  ]) {
+    problems = await step();
+    if (problems.length) return problems;
+  }
+  layoutSwitch(ctx, "focus");
+  problems = await poll(layoutIs(ctx, "focus"), ctx.sleep);
+  if (problems.length) return problems;
+  problems = await t19Press(ctx, state, a, c, `focus, ${LAST_PANE} from ${a}`);
+  if (problems.length) return problems;
+  const focus = shot(ctx, "T19-focus");
+  layoutSwitch(ctx, "cao");
+  problems = await poll(layoutIs(ctx, "cao"), ctx.sleep);
+  if (problems.length) return problems;
+  problems = await t19Press(ctx, state, c, a, `cao, ${LAST_PANE} from ${c}`);
+  return [...problems, tree.problem, focus.problem].filter(Boolean);
+}
+
+// T19: every outcome shows the tree sidebar again, kills what T19 started and is still live, and switches back to cao;
+// each step on its own.
+async function t19(ctx, notes) {
+  const state = { cats: [], marks: 0, toggled: false };
+  let problems;
+  try {
+    problems = await t19Steps(ctx, state, notes);
+  } catch (e) {
+    problems = [e.message];
+  }
+  try {
+    if (overlays(ctx).includes(PEEK)) ctx.runIsoFn(ctx.run, "herdr-app", ["do", "overlay.close"]); // a failed peek step
+    if (isOpen(ctx)) await click(ctx, AT.close); // a failed dialog step
+    if (isOpen(ctx)) await click(ctx, AT.discard);
+  } catch (e) {
+    problems.push(e.message);
+  }
+  if (state.toggled)
+    try {
+      layoutSwitch(ctx, "tree");
+      await ctx.sleep(SETTLE_MS);
+      must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "layout.toggle", "--id", "sidebar"]), "layout.toggle sidebar");
+    } catch (e) {
+      problems.push(e.message);
+    }
+  killAll(ctx, state.cats);
+  try {
+    layoutSwitch(ctx, "cao");
+  } catch (e) {
+    problems.push(e.message);
+  }
+  await ctx.sleep(SETTLE_MS);
+  return [...problems, ...statusCheck("cao")(ctx)];
+}
+
+// T20 steps (FR2.1-FR2.4): tree -> ctrl-shift-m -> focus -> ctrl-shift-m -> tree; then exactly tree -> ctrl-shift-m ->
+// focus -> layout.switch main (as the layout list does) -> ctrl-shift-m -> focus -> ctrl-shift-m, which must end in main.
+async function t20Steps(ctx) {
+  const key = async (from, want) => {
+    await press(ctx, "ctrl-shift-m");
+    return (await poll(layoutIs(ctx, want), ctx.sleep)).map((p) => `${from}, after ctrl-shift-m: ${p}`);
+  };
+  layoutSwitch(ctx, "tree");
+  let problems = await poll(layoutIs(ctx, "tree"), ctx.sleep);
+  if (problems.length) return problems;
+  for (const [from, want] of [
+    ["tree", "focus"],
+    ["focus", "tree"],
+    ["tree", "focus"],
+  ]) {
+    problems = await key(from, want);
+    if (problems.length) return problems;
+  }
+  layoutSwitch(ctx, "main");
+  problems = await poll(layoutIs(ctx, "main"), ctx.sleep);
+  if (problems.length) return problems.map((p) => `layout.switch main: ${p}`);
+  for (const [from, want] of [
+    ["main", "focus"],
+    ["focus (opened from main)", "main"],
+  ]) {
+    problems = await key(from, want);
+    if (problems.length) return problems;
+  }
+  return [];
+}
+
+// T20: every outcome switches back to cao.
+async function t20(ctx) {
+  let problems;
+  try {
+    problems = await t20Steps(ctx);
+  } catch (e) {
+    problems = [e.message];
+  }
+  try {
+    layoutSwitch(ctx, "cao");
+  } catch (e) {
+    problems.push(e.message);
+  }
+  await ctx.sleep(SETTLE_MS);
+  return [...problems, ...statusCheck("cao")(ctx)];
+}
+
 const poller = (check) => (ctx) => poll(() => check(ctx), ctx.sleep);
 
 export const CASES = [
@@ -2952,6 +3184,12 @@ export const CASES = [
   { id: "T16", title: "keys: ctrl-shift-a, S/H/U in tree and cao, alt-n/alt-p over top-level agents (from inside a peek too)", run: t16 },
   { id: "T17", title: "tree: the highlighted Sessions row comes into view", run: t17 },
   { id: "T18", title: "tree folds a supervisor's workers", run: t18 },
+  {
+    id: "T19",
+    title: "keys: Alt + backtick goes to the last pane in tree (sidebar hidden), focus and cao, skipping a closed one",
+    run: t19,
+  },
+  { id: "T20", title: "keys: ctrl-shift-m tree -> focus -> back, and never to a stale layout", run: t20 },
   { id: "C4", title: "swap back to main", run: (ctx) => (layoutSwitch(ctx, "main"), statusCheck("main")(ctx)) },
 ];
 
