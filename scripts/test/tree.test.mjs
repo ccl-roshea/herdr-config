@@ -4043,6 +4043,13 @@ test("U4 F6, F11 (D3): a folded worker stays with its lines when something under
   assert.ok(u4Has(deep, "w1") && u4Has(deep, "w3"));
 });
 
+test("U4 F13 (D3, review-01): an errored sub-agent hidden by a helpers fold keeps no folded worker visible", () => {
+  const subAgents = u4Subs([["cao-local/w1", [u4Sub("h4", "error")]]]);
+  const { lines } = caoTree(u4Terms(), { folds: U4_FOLDED, subAgents, options: { helpers: "folded" } });
+  assert.equal(u4Has(lines, "h4"), false, "the helpers fold hides the errored sub-agent");
+  assert.equal(u4Has(lines, "w1"), false, "so its worker goes with the team");
+});
+
 test("U4 F7 (AC6.1.6): a Sessions click unfolds the supervisor too: team:<name> last, the scroll target first", () => {
   const linesOf = linesStub([{ key: "machine:cao-local", kind: "heading", depth: 0 }, caoLine("cao-A", 1)]);
   const seen = revealTick({}, sel("cao-B"), linesOf).state;

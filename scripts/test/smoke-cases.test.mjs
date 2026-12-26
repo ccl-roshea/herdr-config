@@ -1262,6 +1262,8 @@ function world(opts = {}) {
   const clickLine = (l) => {
     if ((opts.foldIgnored && l.key === KEYS_KEY()) || (opts.t6NoFold && l.kind === "helpers") || (opts.t7NoFold && l.key === "cao:cao-t7"))
       return;
+    // r2 U4: opts.nameUnfolds: a click on a supervisor's name opens its folded team too (AC6.1.2 broken)
+    if (opts.nameUnfolds && l.fold?.folded) ui.folds = toggleFold(ui.folds, l.fold.key);
     const a = clickAction(l);
     const t8 = l.parts?.[0] === T8.repo; // T8's repository line, merged
     if (a.fold) {
@@ -1714,7 +1716,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
     w.moves.filter((m) => m[0] === AT.sessionX),
     [t7Row, t7Row, t8Row, [AT.sessionX, AT.caoSessionsTop], t7Row, t7Row],
   );
-  // r2 U4 (T18): s18, w18a (idle) and w18b (blocked) as cao-t18 stand-ins; one click on the fold mark
+  // r2 U4 (T18): s18, w18a (idle) and w18b (blocked) as cao-t18 stand-ins; three clicks on the fold mark
   assert.deepEqual(
     w.calls.filter((c) => c[0] === "hc" && c.includes("cao.session=cao-t18")),
     [
@@ -1735,7 +1737,7 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
       ],
     ],
   );
-  assert.equal(w.moves.filter((m) => m[0] === AT.treeFoldX).length, 1);
+  assert.equal(w.moves.filter((m) => m[0] === AT.treeFoldX).length, 3, "fold, fold again, open");
   const { flows, workflows } = AT.agents131;
   assert.deepEqual(
     w.moves.filter((m) => [flows, workflows].some((b) => b[0] === m[0] && b[1] === m[1])),
@@ -3700,4 +3702,15 @@ test("T18 (r2 U4): a Sessions click that leaves the fold folded fails T18 after 
   const r = byId(await runCases(w.run, w.options));
   assert.match(r.T18.problems.join("; "), /cao:cao-t18 is folded, wanted open/);
   assert.deepEqual(w.ui.folds, {}, "the finally opens the fold again");
+});
+
+// review-01 Major: the name is clicked while the team is folded, and the mark opens it again in a good run
+test("T18 (r2 U4): a name click that opens a folded team fails T18 on the click on the name; three mark clicks in a good run", async () => {
+  const w = world({ nameUnfolds: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T18.problems.join("; "), /after the click on the name: cao:cao-t18 is open, wanted folded/);
+  assert.equal(w.ui.peek, false);
+  const g = world();
+  await runCases(g.run, g.options);
+  assert.equal(g.moves.filter((m) => m[0] === AT.treeFoldX).length, 3, "fold, fold again, open");
 });

@@ -1322,7 +1322,8 @@ export function supervisorFoldProblems(lines, { key, fold, folded, shown = [], h
 // T18 steps (AC6.1.1-AC6.1.6), agents resized to AT.agents131 as T7: the team open with the mark; a Sessions click
 // reveals it (the peek of the no-pane s18 closed again); a click on the mark folds it: w18a gone, w18b (blocked) shown,
 // no peek (the row's own click did not run); a peek of the hidden w18a marks s18's line; a second Sessions click
-// unfolds it; a click on the name peeks s18 and leaves the fold open. Shots T18-open, T18-folded.
+// unfolds it; the mark folds it again, a click on the name peeks s18 and leaves it folded, the mark opens it. Shots
+// T18-open, T18-folded.
 async function t18Steps(ctx, state) {
   const [s, idle, blocked] = state.started;
   const size = AT.agents131;
@@ -1374,13 +1375,25 @@ async function t18Steps(ctx, state) {
   if (problems.length) return problems;
   problems = await poll(want({ folded: false, shown: [s, idle, blocked] }), ctx.sleep);
   if (problems.length) return [...problems, "after the second Sessions click"];
+  // fold again, click the name (a peek of s18; the fold stays), then the mark opens it (review-01 Major)
+  const markClick = async (folded, where) => {
+    const at = rowAt();
+    if (at.kind === "error") return [at.reason];
+    await click(ctx, [AT.treeFoldX, at.point[1]]);
+    const p = await poll(want({ folded }), ctx.sleep);
+    return p.length ? [...p, where] : [];
+  };
+  problems = await markClick(true, "after folding again");
+  if (problems.length) return problems;
   row = rowAt();
   if (row.kind === "error") return [row.reason];
   await click(ctx, row.point);
   problems = await peeked(`after the click on ${T18.session}'s name`, "T18-peek-settle");
   if (problems.length) return problems;
-  problems = want({ folded: false })();
-  return [...problems.map((p) => `after the click on the name: ${p}`), ...shots.filter((x) => x.problem).map((x) => x.problem)];
+  problems = want({ folded: true })().map((p) => `after the click on the name: ${p}`);
+  if (problems.length) return problems;
+  problems = await markClick(false, "after the mark click that opens it");
+  return [...problems, ...shots.filter((x) => x.problem).map((x) => x.problem)];
 }
 
 // T18's finally: a fold left folded (a failed step) is clicked open again, so no team:cao-t18 key stays in the folds.
