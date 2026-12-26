@@ -61,6 +61,7 @@ import {
   T15,
   T16,
   T17,
+  supervisorFoldProblems,
   t17Ids,
   sessionsScrollProblems,
   chordArgs,
@@ -161,9 +162,10 @@ const IDS = [
   "T15",
   "T16",
   "T17",
+  "T18",
   "C4",
 ];
-test("the cases run C1, C2, C5 to C9 on cao with the server up, T1 to T10 (tree, server up), C10 (cao), T13 (tree, server up), C3 (down), T11, T12, T14 and T15 (tree, down; Q146 B), T16 (keys, server up again), T17 (tree, down), C4", () => {
+test("the cases run C1, C2, C5 to C9 on cao with the server up, T1 to T10 (tree, server up), C10 (cao), T13 (tree, server up), C3 (down), T11, T12, T14 and T15 (tree, down; Q146 B), T16 (keys, server up again), T17 and T18 (tree, down), C4", () => {
   assert.deepEqual(
     CASES.map((c) => c.id),
     IDS,
@@ -1232,7 +1234,8 @@ function world(opts = {}) {
     const key = `cao:${name}`;
     const keys = revealKeys(build({}).lines, key);
     if (!keys.length) return;
-    ui.folds = unfoldKeys(ui.folds, keys);
+    // r2 U4 (D8): the supervisor's fold opens too, as revealTick's keys (opts.revealKeepsFold: not, as before U4)
+    ui.folds = unfoldKeys(ui.folds, opts.revealKeepsFold ? keys : [...keys, `team:${name}`]);
     const lines = build().lines;
     const top = 6 + lines.slice(0, teamRange(lines, key).first).reduce((s, l) => s + H(l), 0);
     const height = ui.agentsPx === null ? AT.treeListBottom - AT.treeListTop : ui.agentsPx - AT.agentsChrome;
@@ -1259,6 +1262,8 @@ function world(opts = {}) {
   const clickLine = (l) => {
     if ((opts.foldIgnored && l.key === KEYS_KEY()) || (opts.t6NoFold && l.kind === "helpers") || (opts.t7NoFold && l.key === "cao:cao-t7"))
       return;
+    // r2 U4: opts.nameUnfolds: a click on a supervisor's name opens its folded team too (AC6.1.2 broken)
+    if (opts.nameUnfolds && l.fold?.folded) ui.folds = toggleFold(ui.folds, l.fold.key);
     const a = clickAction(l);
     const t8 = l.parts?.[0] === T8.repo; // T8's repository line, merged
     if (a.fold) {
@@ -1298,6 +1303,17 @@ function world(opts = {}) {
     const geo = size
       ? { top: size.listTop, x: AT.treeRowX, maxY: size.listBottom, scrollY: ui.scroll?.y ?? 0 }
       : { top: AT.treeListTop, x: AT.treeRowX, maxY: AT.treeListBottom };
+    // r2 U4 (T18): a click on a supervisor's fold mark flips its fold and stops there (opts.markNoFold: nothing;
+    // opts.markClickThrough: the row's own click runs too, as with no stop_propagation)
+    const marked = lines.find((l) => {
+      const p = l.fold ? treeRowPoint(lines, l.key, geo) : null;
+      return p?.kind === "point" && near([AT.treeFoldX, p.point[1]]);
+    });
+    if (marked) {
+      if (!opts.markNoFold) ui.folds = toggleFold(ui.folds, marked.fold.key);
+      if (opts.markClickThrough) clickLine(marked);
+      return true;
+    }
     const hit = lines.find((l) => {
       const p = treeRowPoint(lines, l.key, geo);
       return p.kind === "point" && near(p.point);
@@ -1644,7 +1660,7 @@ const byId = (results) => Object.fromEntries(results.map((r) => [r.id, r]));
 // tree and cao, (#47) T12 tree, cao, tree (its hidden-sidebar probe) and cao, (#51) T14 tree and cao, (#56) T15 tree
 // and cao, then C4
 // r2 U2: T16 switches to main itself (its ctrl-shift-a presses are keys, not calls), then to cao for the cao keys and in
-// its finally; r2 U3: T17 tree and cao, then C4
+// its finally; r2 U3: T17 tree and cao; r2 U4: T18 tree and cao, then C4
 const SWITCHES = [
   "cao",
   "main",
@@ -1652,6 +1668,8 @@ const SWITCHES = [
   ...Array.from({ length: 18 }, () => ["tree", "cao"]).flat(),
   "main",
   "cao",
+  "cao",
+  "tree",
   "cao",
   "tree",
   "cao",
@@ -1686,14 +1704,40 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
       ["herdr-app", "do", "layout.resize", "--id", "agents", "--weight", "3"],
       ["herdr-app", "do", "layout.resize", "--id", "agents", "--px", "120"],
       ["herdr-app", "do", "layout.resize", "--id", "agents", "--weight", "3"],
+      // r2 U4: T18, sized as T7
+      ["herdr-app", "do", "layout.resize", "--id", "agents", "--px", "131"],
+      ["herdr-app", "do", "layout.resize", "--id", "agents", "--weight", "3"],
     ],
   );
   const t7Row = [AT.sessionX, AT.agents131.sessionsTop + 4 * AT.sessionPitch];
   const t8Row = [AT.sessionX, AT.agents120.sessionsTop + 4 * AT.sessionPitch];
+  // r2 U4: T18's two Sessions clicks on cao-t18, in the row of cao-t7 (T17's rows gone)
   assert.deepEqual(
     w.moves.filter((m) => m[0] === AT.sessionX),
-    [t7Row, t7Row, t8Row, [AT.sessionX, AT.caoSessionsTop]],
+    [t7Row, t7Row, t8Row, [AT.sessionX, AT.caoSessionsTop], t7Row, t7Row],
   );
+  // r2 U4 (T18): s18, w18a (idle) and w18b (blocked) as cao-t18 stand-ins; three clicks on the fold mark
+  assert.deepEqual(
+    w.calls.filter((c) => c[0] === "hc" && c.includes("cao.session=cao-t18")),
+    [
+      ["hc", ...standInArgs("cao-t18", "s18", { labels: { "cao.profile": "supervisor", "cao.window": "s18" }, state: "idle" })],
+      [
+        "hc",
+        ...standInArgs("cao-t18", "w18a", {
+          labels: { "cao.caller": "s18", "cao.profile": "developer", "cao.window": "w18a" },
+          state: "idle",
+        }),
+      ],
+      [
+        "hc",
+        ...standInArgs("cao-t18", "w18b", {
+          labels: { "cao.caller": "s18", "cao.profile": "developer", "cao.window": "w18b" },
+          state: "blocked",
+        }),
+      ],
+    ],
+  );
+  assert.equal(w.moves.filter((m) => m[0] === AT.treeFoldX).length, 3, "fold, fold again, open");
   const { flows, workflows } = AT.agents131;
   assert.deepEqual(
     w.moves.filter((m) => [flows, workflows].some((b) => b[0] === m[0] && b[1] === m[1])),
@@ -1703,11 +1747,25 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   assert.deepEqual(w.ui.folds, {}, "keys, cao-t7 and T8's repository all left open");
   // Q113 X: each T7 Sessions click peeks the no-pane cao-t7 and T7 closes it (T6 closes its own once); T8 closes the
   // peek of its Sessions click and of its click on cao-t8 <dot> supervisor; #31: C10 closes the peek of its click;
-  // #46: T12 closes the peek of its FR2.7 probe
-  assert.equal(w.calls.filter((c) => c[2] === "overlay.close").length, 7);
+  // #46: T12 closes the peek of its FR2.7 probe; r2 U4: T18 closes four (two Sessions clicks, the peek of the hidden
+  // w18a, the click on the name)
+  assert.equal(w.calls.filter((c) => c[2] === "overlay.close").length, 11);
   assert.equal(w.ui.peek, false);
-  assert.deepEqual(w.ui.selection, { kind: "session", name: "cao-alpha" });
-  for (const f of ["T7-reveal.png", "T7-panel.png", "T7.png", "T8-merged.png", "T8-split.png", "T8-marked.png", "T8.png", "C10.png"])
+  // r2 U4: T18's Sessions clicks (tree, with the at stamp) come after C10's click on cao-alpha
+  assert.deepEqual(w.ui.selection, { kind: "session", name: "cao-t18", at: w.ui.selection.at });
+  for (const f of [
+    "T7-reveal.png",
+    "T7-panel.png",
+    "T7.png",
+    "T18-open.png",
+    "T18-folded.png",
+    "T8-merged.png",
+    "T8-split.png",
+    "T8-marked.png",
+    "T8.png",
+    "C10.png",
+    "T17-scrolled.png",
+  ])
     assert.ok(fs.existsSync(path.join(w.options.shotDir, f)), f);
   // T8: m8 and m8b in the long-named repository's main, s8 in a8f, f8 in its feat-x; h8 under s8; cao-t8's s8c and w8c
   const a8 = path.join(w.run.root, "repos", T8.repo);
@@ -1731,8 +1789,8 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   // revealed cao-t8 <dot> supervisor at the top of the view. U10: the repository line is the first under This computer,
   // below cao-local's block and This computer's heading (226 px of rows in this world), no longer row 0
   const above = 226;
-  // #46: T12's click on n12m's line is the last at treeRowX
-  assert.deepEqual(w.moves.filter((m) => m[0] === AT.treeRowX).slice(-5, -1), [
+  // #46: then T12's click on n12m's line; r2 U4: T18's click on cao-t18's name is the last at treeRowX
+  assert.deepEqual(w.moves.filter((m) => m[0] === AT.treeRowX).slice(-6, -2), [
     [AT.treeRowX, AT.treeListTop + 6 + above + 13],
     [AT.treeRowX, AT.treeListTop + 6 + above + 11],
     [AT.treeRowX, AT.treeListTop + 6 + above + 11],
@@ -1864,6 +1922,8 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
       // r2 U3 (T17): the 29 stand-ins, the target pane, n17
       ...Array.from({ length: 29 }, (_, i) => `cao-local/s${14 + i}`),
       ...["cao-local/t42", "t43"],
+      // r2 U4 (T18): s18, w18a, w18b
+      ...["cao-local/s43", "cao-local/s44", "cao-local/s45"],
     ],
   );
   // T9 (U8): n9 (idle, a pane) in a9f; cao-t9's s9c and w9c (no pane), w9c working until <root>/t9-flag, then idle;
@@ -1937,9 +1997,9 @@ test("a good run: the welcome closed by one click on its x, then every case ok w
   assert.ok(fs.statSync(path.join(notes, "b")).isDirectory());
   // T4 clicked the keys heading twice at its computed row (fold, unfold) and left it open; screenshot while folded
   // (T6 then clicks h6a once and its helpers line twice, at the same x; T7 its revealed heading once, at the top of the
-  // resized list; T8 its four; #46: T12 n12m's line once)
+  // resized list; T8 its four; #46: T12 n12m's line once; r2 U4: T18 cao-t18's name once)
   const treeClicks = w.moves.filter((m) => m[0] === AT.treeRowX);
-  assert.equal(treeClicks.length, 11);
+  assert.equal(treeClicks.length, 12);
   assert.deepEqual(treeClicks[5], [AT.treeRowX, AT.agents131.listTop + 11]);
   const keysRow = treeClicks.slice(0, 2);
   assert.deepEqual(keysRow[0], keysRow[1]);
@@ -2298,8 +2358,8 @@ test("a tree that keeps first-seen order fails T4 on the order, before any click
   assert.deepEqual(r.T4.problems, ["tree-side.lines has t17 after t16", "tree-side.order has t17 after t16"]);
   assert.equal(
     w.moves.filter((m) => m[0] === AT.treeRowX).length,
-    9,
-    "no fold click in T4; only T6's three, T7's one, T8's four and T12's focus click",
+    10,
+    "no fold click in T4; only T6's three, T7's one, T8's four, T12's focus click and T18's click on the name",
   );
   assert.equal(r.C3.status, "ok");
   assert.equal(r.C4.status, "ok");
@@ -2392,9 +2452,9 @@ test("T6: helpers that never fold fail T6 naming the click; it still puts helper
     w.calls
       .filter((c) => c[1] === "do" && c[2] === "layout.switch")
       .map((c) => c.at(-1))
-      .slice(-8),
-    ["tree", "cao", "main", "cao", "cao", "tree", "cao", "main"],
-    "T15's tree and cao, T16's main, cao and cao, T17's tree and cao, C4's main",
+      .slice(-10),
+    ["tree", "cao", "main", "cao", "cao", "tree", "cao", "tree", "cao", "main"],
+    "T15's tree and cao, T16's main, cao and cao, T17's tree and cao, T18's tree and cao, C4's main",
   );
   assert.equal(r.C3.status, "ok");
   assert.ok(w.lines.includes("FAIL T6 tree nests sub-agents"));
@@ -2499,7 +2559,11 @@ test("T7: buttons that do nothing fail T7; a stand-in that cannot start fails it
   w2.options.runIsoFn = (run, cmd, args) => (args.includes("cao.window=w7") ? { status: 1, stderr: "no core" } : inner(run, cmd, args));
   const r2 = byId(await runCases(w2.run, w2.options));
   assert.match(r2.T7.problems.join("; "), /hc run.*no core/);
-  assert.equal(w2.calls.filter((c) => c[2] === "layout.resize" && c.includes("131")).length, 0, "T7 never resized");
+  assert.equal(
+    w2.calls.slice(0, t18Start(w2)).filter((c) => c[2] === "layout.resize" && c.includes("131")).length,
+    0,
+    "T7 never resized (T18's own resize comes last)",
+  );
   assert.deepEqual(
     w2.calls
       .filter((c) => c[2] === "terminal.kill" && c.at(-1).startsWith("cao-local/"))
@@ -2588,7 +2652,7 @@ test("T7: the finally closes a peek left open (a failed reveal) before it closes
 // ---------- U7 (T8): compression in the real window ----------
 // T8's finally on every outcome: the 120 px resize undone when it was made, everything T8 started killed, back to cao.
 const t8Cleanup = (w, { resized }) => {
-  const resizes = w.calls.filter((c) => c[2] === "layout.resize").slice(2);
+  const resizes = w.calls.filter((c) => c[2] === "layout.resize").slice(2, -2); // r2 U4: T18's two come last
   assert.deepEqual(
     resizes.map((c) => c.slice(5)),
     resized
@@ -2679,8 +2743,9 @@ test("T8: a Sessions click with no mark passes T8 (#46); one that reveals nothin
 // ---------- U8 (T9): time in state in the real window ----------
 // U10: T10 runs after T9 and kills its own four terminals (n10m, n10l, n10c, s10c); U12: T11 its two (n11, s11c); #46:
 // T12 its four (n12m, n12c, n12l, s12c); #51: T14 its three (a14, b14, n14); #56: T15 its four (w15, a15, m15, d15); r2
-// U2: T16 its three (k16a, k16b, s16c); r2 U3: T17 its 31 (29 stand-ins, the target and n17) last.
-const T10_KILLS = 51;
+// U2: T16 its three (k16a, k16b, s16c); r2 U3: T17 its 31 (29 stand-ins, the target and n17); r2 U4: T18 its three
+// (s18, w18a, w18b) last.
+const T10_KILLS = 54;
 // T9's finally on every outcome: its flag removed, n9, s9c and w9c killed, back to cao; C10, C3 and C4 still run.
 const t9Cleanup = (w) => {
   assert.equal(fs.existsSync(path.join(w.run.root, "t9-flag")), false, "flag removed");
@@ -2758,7 +2823,7 @@ test("C10 (#31): the fixed click peeks, C10 closes the peek before C3, and C3, T
   assert.deepEqual([r.C10.status, r.C10.problems], ["ok", []]);
   assert.equal(box.peekAtC3, false, "no peek open when C3 starts");
   for (const id of ["C3", "T11", "C4"]) assert.equal(r[id].status, "ok", `${id}: ${r[id].problems.join("; ")}`);
-  assert.deepEqual(w.ui.selection, { kind: "session", name: "cao-alpha" });
+  assert.equal(w.ui.selection.name, "cao-t18", "r2 U4: T18's Sessions click comes after C10's");
 });
 
 test("C10 (#31): upstream's toast in cao (at once or 1 s late) fails C10; no peek fails it too", async () => {
@@ -3517,7 +3582,13 @@ test("t17Ids (T17): t17-01 to t17-30, zero-padded so names sort as started", () 
 
 // T17's calls: from its first stand-in to the end of the run (C4's switch to main is the last).
 const t17Start = (w) => w.calls.findIndex((c) => c[0] === "hc" && c.includes("cao.session=cao-t17-01"));
-const t17Calls = (w) => w.calls.slice(t17Start(w));
+// r2 U4: T18 starts right after T17 and before C4; C4's switch is kept as the last of T17's (T18's own cut out)
+const t18Start = (w) => w.calls.findIndex((c) => c[0] === "hc" && c.includes("cao.session=cao-t18"));
+const t18End = (w) => w.calls.findLastIndex((c) => c[2] === "layout.switch" && c.at(-1) === "cao");
+const t17Calls = (w) => {
+  const from = t18Start(w);
+  return from === -1 ? w.calls.slice(t17Start(w)) : [...w.calls.slice(t17Start(w), from), ...w.calls.slice(t18End(w) + 1)];
+};
 
 test("T17 (r2 U3): 29 no-pane stand-ins, the target pane last and n17; focus scrolls once, a hold and A-plain-A do not; killed, back to cao", async () => {
   const w = world();
@@ -3573,4 +3644,73 @@ test("T17 (r2 U3): a list scrolled on every render fails T17 3 s later; one neve
   const n = world({ noScroll: true });
   const rn = byId(await runCases(n.run, n.options));
   assert.match(rn.T17.problems[0], /^after agent\.focus cao-local\/t\d+: caowin\.sessionsScroll\.name is null, wanted "cao-t17-30"$/);
+});
+
+// ---------- r2 U4 (T18): fold a supervisor's workers (#58) ----------
+test("supervisorFoldProblems: the fold key and state, shown and hidden agents, the mark; no line at all", () => {
+  const key = "cao:cao-t18";
+  const lines = [
+    { key, fold: { key: "team:cao-t18", folded: true }, marked: true, target: { address: "a/s" } },
+    { key: "x", target: { address: "a/b" } },
+  ];
+  const base = { key, fold: "team:cao-t18" };
+  assert.deepEqual(supervisorFoldProblems(lines, { ...base, folded: true, shown: ["a/s", "a/b"], hidden: ["a/w"], marked: true }), []);
+  assert.deepEqual(supervisorFoldProblems(lines, { ...base, folded: false, shown: ["a/w"], hidden: ["a/b"], marked: false }), [
+    "cao:cao-t18 is folded, wanted open",
+    "tree-side.lines has no line for a/w",
+    "a/b is shown while cao:cao-t18 is folded",
+    "cao:cao-t18 is marked",
+  ]);
+  assert.deepEqual(supervisorFoldProblems([{ key }], { ...base, folded: false }), [
+    "cao:cao-t18 has fold null, wanted the key team:cao-t18",
+  ]);
+  assert.deepEqual(supervisorFoldProblems(null, base), ["tree-side.lines has no line cao:cao-t18"]);
+});
+
+test("T18 (r2 U4): s18, w18a and w18b started; the mark folds (w18b blocked stays), the name peeks; killed, open, back to cao", async () => {
+  const w = world();
+  const r = byId(await runCases(w.run, w.options));
+  assert.deepEqual(r.T18.problems, []);
+  assert.equal(r.C4.status, "ok", "C4 runs after it");
+  assert.deepEqual(
+    w.calls
+      .filter((c) => c[2] === "terminal.kill")
+      .slice(-3)
+      .map((c) => c.at(-1)),
+    ["cao-local/s43", "cao-local/s44", "cao-local/s45"], // s18, w18a, w18b: this world's stand-in addresses
+  );
+  assert.deepEqual(w.ui.folds, {}, "T18 leaves its fold open");
+  assert.equal(w.ui.peek, false);
+  for (const f of ["T18-open.png", "T18-folded.png"]) assert.ok(fs.existsSync(path.join(w.options.shotDir, f)), f);
+});
+
+test("T18 (r2 U4): a mark that folds nothing fails T18 naming the click; one whose click reaches the row fails on the peek", async () => {
+  const n = world({ markNoFold: true });
+  const rn = byId(await runCases(n.run, n.options));
+  assert.match(rn.T18.problems.join("; "), /cao:cao-t18 is open, wanted folded/);
+  assert.match(rn.T18.problems.join("; "), /clicked the mark at \(40, \d+\)/);
+  assert.equal(n.ui.layout, "main", "back to cao, then C4");
+  const t = world({ markClickThrough: true });
+  const rt = byId(await runCases(t.run, t.options));
+  assert.match(rt.T18.problems.join("; "), /a click on the fold mark also peeked s18/);
+  assert.deepEqual(t.ui.folds, {}, "the finally opens the fold again");
+  assert.equal(t.ui.peek, false, "the finally closes the peek");
+});
+
+test("T18 (r2 U4): a Sessions click that leaves the fold folded fails T18 after the second click", async () => {
+  const w = world({ revealKeepsFold: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T18.problems.join("; "), /cao:cao-t18 is folded, wanted open/);
+  assert.deepEqual(w.ui.folds, {}, "the finally opens the fold again");
+});
+
+// review-01 Major: the name is clicked while the team is folded, and the mark opens it again in a good run
+test("T18 (r2 U4): a name click that opens a folded team fails T18 on the click on the name; three mark clicks in a good run", async () => {
+  const w = world({ nameUnfolds: true });
+  const r = byId(await runCases(w.run, w.options));
+  assert.match(r.T18.problems.join("; "), /after the click on the name: cao:cao-t18 is open, wanted folded/);
+  assert.equal(w.ui.peek, false);
+  const g = world();
+  await runCases(g.run, g.options);
+  assert.equal(g.moves.filter((m) => m[0] === AT.treeFoldX).length, 3, "fold, fold again, open");
 });

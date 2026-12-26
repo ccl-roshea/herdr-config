@@ -72,6 +72,9 @@
 // Heights unchanged. No new key, timer, spawn or command.
 // #56: readHerdr also reads panes() in the same read as agents() and terminals(), so an agent sits under its pane's
 // live folder (it follows a `cd`), and a detached worktree is headed by its folder name. No new key, timer or spawn.
+// r2 U4 (#58): a CAO supervisor with workers has a fold mark (`v` open, `>` folded) before its name, in the last
+// indent step, so its name keeps its x; a click on the mark folds or unfolds (key team:<CAO session name> in
+// "tree-side.folds", the same read-modify-write as a heading), a click elsewhere on the row focuses or peeks as before.
 // It never runs fetch, writes a file, or writes a caowin.* key; hc only as ["read", address]. Props: machine (U10: the
 // CAO machine), caoPort (unused yet), hiddenRootProfiles and talkableProfiles (as cao.json, for classify).
 import { View, div } from "gpui-kit";
@@ -301,10 +304,23 @@ export default class TreeSide extends View {
     return s.mark === null ? div().flex_none().w(14) : shapeMark(s.mark, t);
   }
 
-  // The indent (s.depth * 14) and the row's text, with the heading marker before it when given.
+  // The indent (s.indent * 14) and the row's text, with the heading marker before it when given.
   body(line, s, marker) {
-    return h_flex().flex_1().min_w(0).pl(s.depth * 14).gap(6).items_center()
+    return h_flex().flex_1().min_w(0).pl(s.indent * 14).gap(6).items_center()
       .when(marker !== null, (e) => e.child(div().flex_none().w(8).child(marker)))
+      .child(this.lineText(line));
+  }
+
+  // r2 U4 (D9, D11): a supervisor's fold mark in the indent step rowSlots gave it, then its name; the mark is its own
+  // click target and stops the press, so the row does not focus too.
+  foldBody(t, line, s) {
+    return h_flex().flex_1().min_w(0).pl(s.indent * 14).items_center()
+      // fixed: 14 px, one indent step (the 8 px marker and the 6 px gap of a heading)
+      .child(div().id(`tree-fold-${line.fold.key}`).flex_none().w(14).text_color(t.muted).cursor_pointer().child(s.fold)
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          this.toggle(line.fold.key, cx);
+        }))
       .child(this.lineText(line));
   }
 
@@ -360,7 +376,7 @@ export default class TreeSide extends View {
         if (action.command) run(action.command, action.args);   // fire-and-forget: run() returns nothing
       })
       .child(this.markSlot(t, s))
-      .child(this.body(line, s, null))
+      .child(s.fold === null ? this.body(line, s, null) : this.foldBody(t, line, s))
       .children(this.agentTail(t, s));
   }
 

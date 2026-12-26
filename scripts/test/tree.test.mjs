@@ -2161,7 +2161,7 @@ test("revealTick (TC6.15, Q105 A): no team line waits; the line appears: keys on
   const r1 = revealTick(seen, sel("cao-N"), linesStub([caoLine("cao-A")]));
   assert.deepEqual([r1.keys, r1.state.pending], [[], "cao-N"]);
   const r2 = revealTick(r1.state, sel("cao-N"), linesStub([caoLine("cao-A"), caoLine("cao-N")]));
-  assert.deepEqual([r2.keys, r2.state.pending], [["cao:cao-N"], null]);
+  assert.deepEqual([r2.keys, r2.state.pending], [["cao:cao-N", "team:cao-N"], null]); // r2 U4 (D8): the supervisor's fold too
   const linesOf = linesStub([caoLine("cao-N")]);
   const r3 = revealTick(r2.state, sel("cao-N"), linesOf);
   assert.deepEqual([r3.keys, linesOf.calls], [[], 0]);
@@ -2181,7 +2181,7 @@ test("revealTick (TC6.19): an absent first value, then a good one reveals", () =
   const r1 = revealTick({}, undefined, linesOf);
   assert.deepEqual([r1.keys, linesOf.calls], [[], 0]);
   const r2 = revealTick(r1.state, sel("cao-A"), linesOf);
-  assert.deepEqual([r2.keys, r2.state.pending], [["cao:cao-A"], null]);
+  assert.deepEqual([r2.keys, r2.state.pending], [["cao:cao-A", "team:cao-A"], null]);
 });
 
 test("revealScrollStep (TC6.20): last team line, then the heading, then the probe, then done", () => {
@@ -3925,8 +3925,8 @@ test("sessionsScroll: names that are not a list read as none; never throws", () 
 test("rowSlots (AC3.1.1): a CAO row and a plain row carry the same slots, so marks and times share one x", () => {
   const cao = { kind: "agent", mark: "spinner", depth: 2, isCao: true, contextPercent: 37, timeAt: NOW - 12_000 };
   const plain = { kind: "agent", mark: "ring", depth: 1, timeAt: NOW - 5 * 60_000 };
-  assert.deepEqual(treeLib.rowSlots(cao, NOW), { mark: "spinner", depth: 2, context: "37%", time: "12s" });
-  assert.deepEqual(treeLib.rowSlots(plain, NOW), { mark: "ring", depth: 1, context: "", time: "5m" });
+  assert.deepEqual(treeLib.rowSlots(cao, NOW), { mark: "spinner", depth: 2, indent: 2, fold: null, context: "37%", time: "12s" });
+  assert.deepEqual(treeLib.rowSlots(plain, NOW), { mark: "ring", depth: 1, indent: 1, fold: null, context: "", time: "5m" });
   assert.deepEqual(Object.keys(treeLib.rowSlots(cao, NOW)), Object.keys(treeLib.rowSlots(plain, NOW)));
 });
 
@@ -3938,6 +3938,8 @@ test("rowSlots: a CAO row without a number has an empty context; a merged agent 
     {
       mark: "bang",
       depth: 0,
+      indent: 0,
+      fold: null,
       context: "100%",
       time: "1h",
     },
@@ -3954,7 +3956,7 @@ test("rowSlots: every non-agent kind has an empty mark slot and no context or ti
   for (const kind of ["heading", "merged-heading", "helpers", "empty"]) {
     assert.deepEqual(
       treeLib.rowSlots({ kind, mark: "none", depth: 3, timeAt: NOW }, NOW),
-      { mark: null, depth: 3, context: null, time: null },
+      { mark: null, depth: 3, indent: 3, fold: null, context: null, time: null },
       kind,
     );
   }
@@ -3962,6 +3964,111 @@ test("rowSlots: every non-agent kind has an empty mark slot and no context or ti
 
 test("rowSlots: a bad line or depth", () => {
   for (const bad of [undefined, null, "agent", 5])
-    assert.deepEqual(treeLib.rowSlots(bad, NOW), { mark: null, depth: 0, context: null, time: null });
+    assert.deepEqual(treeLib.rowSlots(bad, NOW), { mark: null, depth: 0, indent: 0, fold: null, context: null, time: null });
   for (const depth of [-1, 1.5, "2", undefined]) assert.equal(treeLib.rowSlots({ kind: "heading", depth }, NOW).depth, 0, String(depth));
+});
+
+// ---------- r2 U4: fold a supervisor's workers (#58; D1-D9) ----------
+
+// cao-A: supervisor s, workers w1 (idle unless given) and w2 (blocked); more terms after them.
+const u4Terms = (w1 = {}, ...more) => team(sup("s"), wrk("w1", "s", w1), wrk("w2", "s", { state: "blocked" }), ...more);
+const U4_FOLDED = treeLib.readFolds(JSON.stringify({ "team:cao-A": true }));
+const u4Line = (lines, id) => lines.find((l) => l.target?.address === `cao-local/${id}` || l.target?.address === id);
+const u4Has = (lines, id) => u4Line(lines, id) !== undefined;
+const u4Marked = (lines) => lines.filter((l) => l.marked === true).map((l) => l.key);
+const u4Sub = (address, state = "idle") => ({ address, machine: null, state, isSub: true, termName: address, hasPane: true });
+const u4Subs = (entries) => ({ nested: new Map(entries), orphans: [] });
+
+test("U4 F1 (AC6.1.1): a supervisor with workers carries an open fold keyed by its CAO session; its workers show", () => {
+  const { lines } = caoTree(u4Terms());
+  assert.deepEqual(u4Line(lines, "s").fold, { key: "team:cao-A", folded: false });
+  assert.ok(u4Has(lines, "w1") && u4Has(lines, "w2"));
+});
+
+test("U4 F2 (AC6.1.3, AC6.1.4): folded from the stored text: the idle worker goes, the blocked one stays; tops keep both", () => {
+  const { lines, tops } = caoTree(u4Terms(), { folds: U4_FOLDED });
+  assert.deepEqual(u4Line(lines, "s").fold, { key: "team:cao-A", folded: true });
+  assert.equal(u4Has(lines, "w1"), false);
+  assert.ok(u4Has(lines, "w2"));
+  assert.ok(
+    tops.some((t) => t.address === "cao-local/w1"),
+    "alt-n / alt-p see the hidden worker (D4)",
+  );
+  assert.equal(
+    lines.some((l) => l.hidden !== undefined),
+    false,
+    "the hidden flag never leaves buildTree",
+  );
+});
+
+test("U4 F3, F9 (AC6.1.1): no fold without workers, on a worker with workers, on another top-level CAO agent, on a plain agent", () => {
+  assert.equal("fold" in u4Line(caoTree(team(sup("s"))).lines, "s"), false);
+  const nested = caoTree(team(sup("s"), wrk("w1", "s"), wrk("w3", "w1"))).lines;
+  assert.ok(u4Line(nested, "s").fold);
+  assert.equal("fold" in u4Line(nested, "w1"), false);
+  const other = caoTree(team(sup("s"), caoRaw("o", { profile: "developer", window: "o" }), wrk("w4", "o"))).lines;
+  assert.equal("fold" in u4Line(other, "o"), false);
+  const plain = buildTree({ agents: [local("t1", null)], caoTerms: u4Terms() }).lines;
+  assert.equal("fold" in u4Line(plain, "t1"), false);
+});
+
+test("U4 F4 (AC6.1.5): focus on a hidden worker marks the supervisor's line; compressed, the merged line, which keeps the fold", () => {
+  const focus = "cao-local/w1";
+  const { lines } = caoTree(u4Terms(), { folds: U4_FOLDED, options: { focus } });
+  assert.deepEqual(u4Marked(lines), ["agent:cao-local/s"]);
+  const merged = caoTree(u4Terms(), { folds: U4_FOLDED, options: { focus, compress: true } }).lines;
+  const head = merged.find((l) => l.kind === "merged-agent");
+  assert.deepEqual(head.fold, { key: "team:cao-A", folded: true });
+  assert.equal(head.marked, true);
+  assert.deepEqual(u4Marked(merged), [head.key]);
+});
+
+test("U4 F5, F10 (D7): with the supervisor's helpers shown, a hidden worker or its sub-agent marks the supervisor, never a helpers line", () => {
+  const subAgents = u4Subs([
+    ["cao-local/s", [u4Sub("h1")]],
+    ["cao-local/w1", [u4Sub("h2")]],
+  ]);
+  for (const focus of ["cao-local/w1", "h2"]) {
+    const { lines } = caoTree(u4Terms(), { folds: U4_FOLDED, subAgents, options: { focus } });
+    assert.ok(u4Has(lines, "h1"), "the supervisor's own helpers stay (D5)");
+    assert.equal(u4Has(lines, "h2"), false);
+    assert.deepEqual(u4Marked(lines), ["agent:cao-local/s"], focus);
+  }
+});
+
+test("U4 F6, F11 (D3): a folded worker stays with its lines when something under it is blocked", () => {
+  const sub = caoTree(u4Terms(), { folds: U4_FOLDED, subAgents: u4Subs([["cao-local/w1", [u4Sub("h3", "blocked")]]]) }).lines;
+  assert.ok(u4Has(sub, "w1") && u4Has(sub, "h3"));
+  const deep = caoTree(u4Terms({}, wrk("w3", "w1", { state: "blocked" })), { folds: U4_FOLDED }).lines;
+  assert.ok(u4Has(deep, "w1") && u4Has(deep, "w3"));
+});
+
+test("U4 F13 (D3, review-01): an errored sub-agent hidden by a helpers fold keeps no folded worker visible", () => {
+  const subAgents = u4Subs([["cao-local/w1", [u4Sub("h4", "error")]]]);
+  const { lines } = caoTree(u4Terms(), { folds: U4_FOLDED, subAgents, options: { helpers: "folded" } });
+  assert.equal(u4Has(lines, "h4"), false, "the helpers fold hides the errored sub-agent");
+  assert.equal(u4Has(lines, "w1"), false, "so its worker goes with the team");
+});
+
+test("U4 F7 (AC6.1.6): a Sessions click unfolds the supervisor too: team:<name> last, the scroll target first", () => {
+  const linesOf = linesStub([{ key: "machine:cao-local", kind: "heading", depth: 0 }, caoLine("cao-A", 1)]);
+  const seen = revealTick({}, sel("cao-B"), linesOf).state;
+  assert.deepEqual(revealTick(seen, sel("cao-A"), linesOf).keys, ["cao:cao-A", "machine:cao-local", "team:cao-A"]);
+  assert.deepEqual(revealTick(seen, sel("cao-Z"), linesOf).keys, [], "no team line yet: the reveal waits");
+});
+
+test("U4 F8, F12 (D9, D10): the fold mark takes one indent step, so the name keeps its x; other lines indent by depth", () => {
+  const row = (over) => treeLib.rowSlots({ kind: "agent", mark: "ring", depth: 2, ...over }, NOW);
+  assert.deepEqual(
+    [row({ fold: { key: "team:x", folded: false } }).fold, row({ fold: { key: "team:x", folded: false } }).indent],
+    ["v", 1],
+  );
+  assert.equal(row({ fold: { key: "team:x", folded: true } }).fold, ">");
+  assert.deepEqual([row({}).fold, row({}).indent], [null, 2]);
+  assert.equal(row({ depth: 0, fold: { key: "team:x", folded: true } }).indent, 0);
+  assert.equal(treeLib.rowSlots({ kind: "merged-agent", mark: "ring", depth: 1, fold: { key: "team:x", folded: false } }, NOW).indent, 0);
+  for (const kind of ["heading", "helpers", "empty"]) {
+    const s = treeLib.rowSlots({ kind, depth: 3, fold: { key: "team:x", folded: false } }, NOW);
+    assert.deepEqual([s.indent, s.fold], [3, null], kind);
+  }
 });

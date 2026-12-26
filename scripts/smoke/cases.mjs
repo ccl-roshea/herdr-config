@@ -79,6 +79,9 @@ export const AT = {
   // 417-447 header, first heading row 453-475); x inside the Agents block; the block's visible bottom (above the footer).
   treeListTop: 447,
   treeRowX: 60,
+  // r2 U4 (T18): x of a supervisor's fold mark at depth 1 (under the machine heading), the column of the machine
+  // heading's own `v` (T5-tree.png, 2026-12-26: `v` glyph x 34-42, supervisor names from x 48); its 14 px target is 34-48.
+  treeFoldX: 40,
   treeListBottom: 960,
   // U6 (T7, C10; probe P4, 2026-12-18, P1-scrolled.png and P4-cao.png, five Sessions rows): a Sessions row's centre y
   // (first row, then a 33 px pitch) and the list's visible bottom, in tree and in cao; x inside the row's name.
@@ -1277,6 +1280,160 @@ async function t7(ctx) {
     problems.push(`closing the panel: ${e.message}`);
   }
   try {
+    if (state.resized) resizeAgents(ctx, ["--weight", "3"]);
+  } catch (e) {
+    problems.push(e.message);
+  }
+  killAll(ctx, state.started);
+  try {
+    layoutSwitch(ctx, "cao");
+  } catch (e) {
+    problems.push(e.message);
+  }
+  await ctx.sleep(SETTLE_MS);
+  return [...problems, ...statusCheck("cao")(ctx)];
+}
+
+// ---------- r2 U4 (T18): fold a supervisor's workers (#58) ----------
+
+// CAO session cao-t18: supervisor s18, workers w18a (idle) and w18b (blocked), all no-pane stand-ins as T7's, so the
+// Spaces block, and with it the Sessions rows of AT.agents131, stay as T7 measured them. Runs after T17, last before
+// C4: once T17 has killed its stand-ins the Sessions rows are T7's again (sessionsOrder), cao-t18 in cao-t7's row.
+export const T18 = { session: "cao-t18", supervisor: "s18", idle: "w18a", blocked: "w18b" };
+const T18_KEY = `cao:${T18.session}`;
+const T18_FOLD = `team:${T18.session}`;
+
+// T18 (FR5.1, FR5.3): the line holding key carries fold {key: fold, folded}; each of shown has an agent line, none of
+// hidden has one; marked (when given) is whether that line has the focus mark.
+export function supervisorFoldProblems(lines, { key, fold, folded, shown = [], hidden = [], marked }) {
+  const list = Array.isArray(lines) ? lines : [];
+  const head = list.find((l) => lineHas(l, key));
+  if (!head) return [`tree-side.lines has no line ${key}`];
+  const out = [];
+  if (head.fold?.key !== fold) out.push(`${key} has fold ${JSON.stringify(head.fold ?? null)}, wanted the key ${fold}`);
+  else if (head.fold.folded !== folded) out.push(`${key} is ${head.fold.folded ? "folded" : "open"}, wanted ${folded ? "folded" : "open"}`);
+  const has = (a) => list.some((l) => l?.target?.address === a);
+  out.push(...shown.filter((a) => !has(a)).map((a) => `tree-side.lines has no line for ${a}`));
+  out.push(...hidden.filter(has).map((a) => `${a} is shown while ${key} is folded`));
+  if (marked !== undefined && (head.marked === true) !== marked) out.push(`${key} is ${marked ? "not " : ""}marked`);
+  return out;
+}
+
+// T18 steps (AC6.1.1-AC6.1.6), agents resized to AT.agents131 as T7: the team open with the mark; a Sessions click
+// reveals it (the peek of the no-pane s18 closed again); a click on the mark folds it: w18a gone, w18b (blocked) shown,
+// no peek (the row's own click did not run); a peek of the hidden w18a marks s18's line; a second Sessions click
+// unfolds it; the mark folds it again, a click on the name peeks s18 and leaves it folded, the mark opens it. Shots
+// T18-open, T18-folded.
+async function t18Steps(ctx, state) {
+  const [s, idle, blocked] = state.started;
+  const size = AT.agents131;
+  const want = (more) => () => supervisorFoldProblems(treeProbe(ctx).lines, { key: T18_KEY, fold: T18_FOLD, ...more });
+  let problems = await poll(want({ folded: false, shown: [s, idle, blocked] }), ctx.sleep);
+  if (problems.length) return problems;
+  resizeAgents(ctx, ["--px", String(size.px)]);
+  state.resized = true;
+  problems = await resized(ctx, size.px);
+  if (problems.length) return problems;
+  const focusNow = () => focusOf(readStatus(ctx.run, ctx.runIsoFn).status);
+  const peeked = async (where, shotName) => {
+    const focus = focusNow();
+    const p = await poll(() => (overlays(ctx).includes(PEEK) ? [] : [`no peek ${where}`]), ctx.sleep);
+    return p.length ? p : closePeek(ctx, focus, shotName);
+  };
+  const sessionsClick = async (where) => {
+    const row = sessionRowPoint(sessionsOrder(ctx, T18.session), T18.session, sessionsGeometry(size));
+    if (row.kind === "error") return [row.reason];
+    await click(ctx, row.point);
+    const p = await poll(() => {
+      const sh = readShared(ctx.run.root);
+      return revealProblems(sh["tree-side.lines"], sh["tree-side.scroll"], T18_KEY);
+    }, ctx.sleep);
+    return p.length ? [...p, where] : peeked(where, "T18-peek-settle");
+  };
+  const rowAt = () => {
+    const sh = readShared(ctx.run.root);
+    return treeRowPoint(sh["tree-side.lines"], T18_KEY, resizedGeometry(size, sh["tree-side.scroll"]?.y ?? 0));
+  };
+  problems = await sessionsClick(`after the first Sessions click on ${T18.session}`);
+  if (problems.length) return problems;
+  const shots = [shot(ctx, "T18-open")];
+  let row = rowAt();
+  if (row.kind === "error") return [row.reason];
+  await click(ctx, [AT.treeFoldX, row.point[1]]);
+  problems = await poll(want({ folded: true, shown: [s, blocked], hidden: [idle] }), ctx.sleep);
+  if (problems.length) return [...problems, `clicked the mark at (${AT.treeFoldX}, ${row.point[1]})`];
+  await ctx.sleep(SETTLE_MS);
+  if (overlays(ctx).includes(PEEK)) return ["a click on the fold mark also peeked s18 (the row's click ran too)"];
+  shots.push(shot(ctx, "T18-folded"));
+  const focus = focusNow();
+  must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "terminal.peek", "--terminal", idle]), `terminal.peek ${idle}`);
+  problems = await poll(want({ folded: true, marked: true }), ctx.sleep);
+  const closed = await closePeek(ctx, focus, "T18-peek-settle");
+  if (problems.length) return [...problems, `during the peek of the hidden ${idle}`];
+  if (closed.length) return closed;
+  problems = await sessionsClick(`after the second Sessions click on ${T18.session}`);
+  if (problems.length) return problems;
+  problems = await poll(want({ folded: false, shown: [s, idle, blocked] }), ctx.sleep);
+  if (problems.length) return [...problems, "after the second Sessions click"];
+  // fold again, click the name (a peek of s18; the fold stays), then the mark opens it (review-01 Major)
+  const markClick = async (folded, where) => {
+    const at = rowAt();
+    if (at.kind === "error") return [at.reason];
+    await click(ctx, [AT.treeFoldX, at.point[1]]);
+    const p = await poll(want({ folded }), ctx.sleep);
+    return p.length ? [...p, where] : [];
+  };
+  problems = await markClick(true, "after folding again");
+  if (problems.length) return problems;
+  row = rowAt();
+  if (row.kind === "error") return [row.reason];
+  await click(ctx, row.point);
+  problems = await peeked(`after the click on ${T18.session}'s name`, "T18-peek-settle");
+  if (problems.length) return problems;
+  problems = want({ folded: true })().map((p) => `after the click on the name: ${p}`);
+  if (problems.length) return problems;
+  problems = await markClick(false, "after the mark click that opens it");
+  return [...problems, ...shots.filter((x) => x.problem).map((x) => x.problem)];
+}
+
+// T18's finally: a fold left folded (a failed step) is clicked open again, so no team:cao-t18 key stays in the folds.
+async function t18Unfold(ctx) {
+  const sh = readShared(ctx.run.root);
+  const head = (Array.isArray(sh["tree-side.lines"]) ? sh["tree-side.lines"] : []).find((l) => lineHas(l, T18_KEY));
+  if (head?.fold?.folded !== true) return [];
+  const row = treeRowPoint(sh["tree-side.lines"], T18_KEY, resizedGeometry(AT.agents131, sh["tree-side.scroll"]?.y ?? 0));
+  if (row.kind === "error") return [row.reason];
+  await click(ctx, [AT.treeFoldX, row.point[1]]);
+  return poll(() => supervisorFoldProblems(treeProbe(ctx).lines, { key: T18_KEY, fold: T18_FOLD, folded: false }), ctx.sleep);
+}
+
+// T18: every outcome closes an open peek, opens a fold left folded, sizes agents back, kills what T18 started and
+// switches back to cao.
+async function t18(ctx) {
+  const state = { started: [], resized: false };
+  let problems;
+  try {
+    const sup = { "cao.profile": "supervisor", "cao.window": T18.supervisor };
+    const worker = (id) => ({ "cao.caller": T18.supervisor, "cao.profile": "developer", "cao.window": id });
+    for (const [id, labels, st] of [
+      [T18.supervisor, sup, "idle"],
+      [T18.idle, worker(T18.idle), "idle"],
+      [T18.blocked, worker(T18.blocked), "blocked"],
+    ])
+      state.started.push(startTerminal(ctx.run, standInArgs(T18.session, id, { labels, state: st }), { runIsoFn: ctx.runIsoFn }));
+    layoutSwitch(ctx, "tree");
+    problems = await t18Steps(ctx, state);
+  } catch (e) {
+    problems = [e.message];
+  }
+  try {
+    // a peek takes the clicks, so it is closed before the unfold, and again after it (a broken mark's click may peek)
+    const unpeek = async () => {
+      if (overlays(ctx).includes(PEEK)) await closePeek(ctx, focusOf(readStatus(ctx.run, ctx.runIsoFn).status), "T18-peek-settle");
+    };
+    await unpeek();
+    if (state.resized) problems.push(...(await t18Unfold(ctx)).map((p) => `unfolding in the finally: ${p}`));
+    await unpeek();
     if (state.resized) resizeAgents(ctx, ["--weight", "3"]);
   } catch (e) {
     problems.push(e.message);
@@ -2681,6 +2838,8 @@ async function t17Steps(ctx, state, notes) {
   if (problems.length) return problems.map((p) => `after agent.focus ${target}: ${p}`);
   const probe = readShared(ctx.run.root)["caowin.sessionsScroll"];
   notes.push(`T17: caowin.sessionsScroll named ${probe.name} at index ${probe.index} (n ${n0} -> ${probe.n}) after agent.focus`);
+  const scrolled = shot(ctx, "T17-scrolled"); // r2 U4 (supervisor): the Sessions list seen while scrolled, in tree
+  if (scrolled.problem) return [scrolled.problem];
   await ctx.sleep(T17_HOLD_MS);
   problems = sessionsScrollProblems(readShared(ctx.run.root), want);
   if (problems.length) return problems.map((p) => `3 s later: ${p}`);
@@ -2764,6 +2923,7 @@ export const CASES = [
   { id: "T15", title: "tree places agents where they run", run: t15 },
   { id: "T16", title: "keys: ctrl-shift-a, S/H/U in tree and cao, alt-n/alt-p over top-level agents (from inside a peek too)", run: t16 },
   { id: "T17", title: "tree: the highlighted Sessions row comes into view", run: t17 },
+  { id: "T18", title: "tree folds a supervisor's workers", run: t18 },
   { id: "C4", title: "swap back to main", run: (ctx) => (layoutSwitch(ctx, "main"), statusCheck("main")(ctx)) },
 ];
 
