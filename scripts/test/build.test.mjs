@@ -24,8 +24,8 @@ const copyRepo = (name) => {
   return root;
 };
 
-test("the build list is the side mod, then the status mod, then the tabs mod, then the panel mod, then the tree mod", () => {
-  assert.deepEqual(BUILD_MODS, ["cao-window-side", "cao-window-status", "cao-window-tabs", "cao-window-panel", "tree-side"]);
+test("the build list is the side mod, then the status mod, then the panel mod, then the tree mod (#68: no tabs mod)", () => {
+  assert.deepEqual(BUILD_MODS, ["cao-window-side", "cao-window-status", "cao-window-panel", "tree-side"]);
 });
 
 test("the tree mod bundles the library (lib/tree.js with it), then its main.js", () => {
@@ -67,7 +67,7 @@ test("the file list is lib/*.js, then the mod's other .js, then main.js, each gr
   );
 });
 
-test("the build writes the side mod (main.js, mod.json, three drawings), the status mod (main.js, mod.json), the tabs mod (main.js, mod.json, two drawings), the panel mod and the tree mod (main.js, mod.json each), and nothing else anywhere", () => {
+test("the build writes the side mod (main.js, mod.json, five drawings), the status mod, the panel mod and the tree mod (main.js, mod.json each), and nothing else anywhere", () => {
   const root = copyRepo("one");
   const before = listTree(root);
   buildMods(root);
@@ -76,16 +76,14 @@ test("the build writes the side mod (main.js, mod.json, three drawings), the sta
     "dist/mods/cao-window-panel/main.js",
     "dist/mods/cao-window-panel/mod.json",
     "dist/mods/cao-window-side/crown.svg",
+    "dist/mods/cao-window-side/flows.svg",
     "dist/mods/cao-window-side/main.js",
     "dist/mods/cao-window-side/mod.json",
     "dist/mods/cao-window-side/pin-filled.svg",
     "dist/mods/cao-window-side/pin-tilted.svg",
+    "dist/mods/cao-window-side/workflows.svg",
     "dist/mods/cao-window-status/main.js",
     "dist/mods/cao-window-status/mod.json",
-    "dist/mods/cao-window-tabs/flows.svg",
-    "dist/mods/cao-window-tabs/main.js",
-    "dist/mods/cao-window-tabs/mod.json",
-    "dist/mods/cao-window-tabs/workflows.svg",
     "dist/mods/tree-side/main.js",
     "dist/mods/tree-side/mod.json",
   ]);

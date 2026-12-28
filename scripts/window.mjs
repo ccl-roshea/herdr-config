@@ -1,7 +1,7 @@
 // npm run window: the form checklist's window (docs/release/checklist.md). Started only by a person, never by
 // npm test, scripts/check.mjs or the release script. It first builds the mods from this checkout's sources (in
 // process, build.mjs's buildMods), so the window never shows a stale dist/. It opens the smoke test's isolated Herdr visibly on the
-// operator's own Wayland desktop: a scratch Herdr home with the built mods and layout `cao`, its own core (the
+// operator's own Wayland desktop: a scratch Herdr home with the built mods and layout `tree`, its own core (the
 // core-id gate holds before any mutating call), the CAO machine with labelled stand-in terminals, and the fake
 // cao-server with the fixtures, which refuses some names on purpose. Herdr gets only the operator's compositor
 // socket, as an absolute WAYLAND_DISPLAY; HOME, XDG_RUNTIME_DIR and HERDR_APP_HOME stay scratch, and there is no

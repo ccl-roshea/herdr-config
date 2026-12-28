@@ -1,5 +1,5 @@
-// The scratch Herdr home (BR3.1, BR3.2): the built mods and layouts `cao` and `tree` with only caoPort pointed at the
-// fake server, the headless sway config, then, in the scratch core, the CAO machine and labelled stand-in terminals for
+// The scratch Herdr home (BR3.1, BR3.2): the built mods and layout `tree` (#68: layout `cao` is gone) with only
+// caoPort pointed at the fake server, the headless sway config, then, in the scratch core, the CAO machine and labelled stand-in terminals for
 // the fixture CAO sessions, normal stand-in agents in scratch spaces (cases T1, T2, T3), (for T2) a scratch git
 // repository with one linked worktree under the run's root, and (for T3) scratch folders not in git under it.
 // hc flags from `hc machine add --help` (--via, --name, --session) and `hc run --help` (--bg, --no-parent, --on,
@@ -36,10 +36,8 @@ export function prepareHome(root, port, { repo = REPO } = {}) {
   const app = path.join(root, "app");
   fs.cpSync(mods, path.join(app, "mods"), { recursive: true });
   fs.mkdirSync(path.join(app, "layouts"), { recursive: true });
-  for (const name of ["cao.json", "tree.json"]) {
-    const layout = JSON.parse(fs.readFileSync(path.join(repo, "layouts", name), "utf8"));
-    fs.writeFileSync(path.join(app, "layouts", name), `${JSON.stringify(scratchLayout(layout, port), null, 2)}\n`);
-  }
+  const tree = JSON.parse(fs.readFileSync(path.join(repo, "layouts", "tree.json"), "utf8"));
+  fs.writeFileSync(path.join(app, "layouts", "tree.json"), `${JSON.stringify(scratchLayout(tree, port), null, 2)}\n`);
   // r2 U2: this repository's key bindings, so the smoke test's key presses (T16) and `npm run window` use them
   fs.copyFileSync(path.join(repo, "config", "keys.json"), path.join(app, "keys.json"));
   // r2 U5: layout focus and its mod focus-status as they ship (from source, not built), so ctrl-shift-m and Alt +

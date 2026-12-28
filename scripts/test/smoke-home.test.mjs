@@ -58,7 +58,7 @@ const withoutPorts = (node) =>
       : node;
 
 test("scratchLayout changes every caoPort and nothing else, and leaves its input alone", () => {
-  const original = JSON.parse(fs.readFileSync(path.join(repo, "layouts/cao.json"), "utf8"));
+  const original = JSON.parse(fs.readFileSync(path.join(repo, "layouts/tree.json"), "utf8"));
   const before = structuredClone(original);
   const out = scratchLayout(original, 45123);
   assert.deepEqual(original, before);
@@ -70,15 +70,17 @@ test("scratchLayout changes every caoPort and nothing else, and leaves its input
 
 test("prepareHome copies the built mods and writes the scratch layout, never touching the repository's file", () => {
   const root = scratch();
-  const layoutBefore = fs.readFileSync(path.join(repo, "layouts/cao.json"), "utf8");
+  const layoutBefore = fs.readFileSync(path.join(repo, "layouts/tree.json"), "utf8");
   prepareHome(root, 45123, { repo });
   const app = path.join(root, "app");
   // r2 U5: and focus-status from source (shipped unbuilt), for layout focus
   assert.deepEqual(fs.readdirSync(path.join(app, "mods")).sort(), [...fs.readdirSync(path.join(repo, "dist/mods")), "focus-status"].sort());
   assert.ok(fs.existsSync(path.join(app, "mods/cao-window-side/main.js")));
-  const written = JSON.parse(fs.readFileSync(path.join(app, "layouts/cao.json"), "utf8"));
+  // #68: layout tree (and focus), no layout cao
+  assert.deepEqual(fs.readdirSync(path.join(app, "layouts")).sort(), ["focus.json", "tree.json"]);
+  const written = JSON.parse(fs.readFileSync(path.join(app, "layouts/tree.json"), "utf8"));
   assert.deepEqual(written, scratchLayout(JSON.parse(layoutBefore), 45123));
-  assert.equal(fs.readFileSync(path.join(repo, "layouts/cao.json"), "utf8"), layoutBefore);
+  assert.equal(fs.readFileSync(path.join(repo, "layouts/tree.json"), "utf8"), layoutBefore);
 });
 
 test("prepareHome also writes layout tree with caoPort pointed at the fake server, and an empty .zshrc in the scratch home", () => {
@@ -291,7 +293,7 @@ test("makeScratchFolders: an empty, absolute or .. path is refused before any fo
 test("prepareHome fails with a clear reason when the mods are not built", () => {
   const fakeRepo = scratch();
   fs.mkdirSync(path.join(fakeRepo, "layouts"));
-  fs.writeFileSync(path.join(fakeRepo, "layouts/cao.json"), "{}");
+  fs.writeFileSync(path.join(fakeRepo, "layouts/tree.json"), "{}");
   assert.throws(() => prepareHome(scratch(), 1, { repo: fakeRepo }), /dist\/mods.*build/);
 });
 

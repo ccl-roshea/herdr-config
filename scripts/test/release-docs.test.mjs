@@ -32,27 +32,29 @@ test("this repository's checklist template, records, README table and step file 
   assert.deepEqual(releaseDocsProblems(copy()), []);
 });
 
-test("C1's v0.1.0 rows are the four mods and layout cao, linked under ~/.config/herdr-app/", () => {
+// #68: the layout cao and the mod cao-window-tabs are gone; cao-window-side carries their two icons.
+test("C1's v0.1.0 rows are the three CAO mods and no layout, linked under ~/.config/herdr-app/", () => {
   assert.deepEqual(
     C1_V0_1_0.map((r) => r.src),
-    [
-      "dist/mods/cao-window-side/",
-      "dist/mods/cao-window-status/",
-      "dist/mods/cao-window-tabs/",
-      "dist/mods/cao-window-panel/",
-      "layouts/cao.json",
-    ],
+    ["dist/mods/cao-window-side/", "dist/mods/cao-window-status/", "dist/mods/cao-window-panel/"],
   );
   assert.deepEqual(
     C1_V0_1_0.map((r) => `~/.config/herdr-app/${r.target}`),
     [
       "~/.config/herdr-app/mods/cao-window-side/",
       "~/.config/herdr-app/mods/cao-window-status/",
-      "~/.config/herdr-app/mods/cao-window-tabs/",
       "~/.config/herdr-app/mods/cao-window-panel/",
-      "~/.config/herdr-app/layouts/cao.json",
     ],
   );
+  assert.deepEqual(C1_V0_1_0[0].files, [
+    "main.js",
+    "mod.json",
+    "crown.svg",
+    "pin-filled.svg",
+    "pin-tilted.svg",
+    "flows.svg",
+    "workflows.svg",
+  ]);
 });
 
 test("C1's v0.2.0 rows are the moved mods, the Focus layout, the config files, the commands and the marketplace", () => {
@@ -136,8 +138,8 @@ test("each broken part is a problem of its own", () => {
     [
       "a README row missing",
       "README.md",
-      (t) => t.replace(/^\| `layouts\/cao\.json`.*\n/m, ""),
-      /README install table: no row for layouts\/cao\.json/,
+      (t) => t.replace(/^\| `dist\/mods\/cao-window-side\/`.*\n/m, ""),
+      /README install table: no row for dist\/mods\/cao-window-side\//,
     ],
     [
       "a wrong target",

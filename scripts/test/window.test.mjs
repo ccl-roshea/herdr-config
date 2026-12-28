@@ -221,9 +221,9 @@ test("Q140 A: windowRun forwards uidOf and isDir: the app's pid of another user 
 test("a build that fails is refused before the operator is read or a root is made", async () => {
   const w = world();
   w.deps.build = () => {
-    throw new Error("cao-window-tabs: the bundler exited 1: boom");
+    throw new Error("cao-window-side: the bundler exited 1: boom");
   };
-  await assert.rejects(windowRun(w.deps), /the build failed: cao-window-tabs: the bundler exited 1: boom/);
+  await assert.rejects(windowRun(w.deps), /the build failed: cao-window-side: the bundler exited 1: boom/);
   assert.equal(w.reads(), 0);
   assert.equal(w.calls.length, 0);
 });
