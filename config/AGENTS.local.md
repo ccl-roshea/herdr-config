@@ -7,7 +7,7 @@ and `cfg` links its files from the release its `herdr` component pins.
 - Edit nothing here. Each part is edited in its own repository, committed,
   then reaches this machine when the operator runs `cfg sync`:
   - herdr-config: `keys.json`, `programs.json`, this file, the layouts
-    `focus` and `cao` and their mods, and the commands `handoff`,
+    `focus` and `tree` and their mods, and the commands `handoff`,
     `teardown` and `herdr-recover`. A change there reaches this machine
     only once a new release is tagged and `cfg`'s pin is raised to it.
   - `cfg`, in `components/herdr` (`~/rs/cfg`): the theme files in
@@ -45,18 +45,15 @@ and `cfg` links its files from the release its `herdr` component pins.
 
 ## CAO window
 
-- `layouts/cao.json` is the CAO window: `main` with the CAO sessions and
-  their agents in the sidebar, a CAO top bar and status line, and a Schedules and
-  Workflows panel (`mods/cao-window-*`).
 - `layouts/tree.json` is `main` with the CAO sessions, an Agents tree
   (`mods/tree-side`) and the CAO status bar.
-- `ctrl-shift-a`: `main` to `tree`, `tree` to `main`, `cao` to `main`
+- `ctrl-shift-a`: `main` to `tree`, `tree` to `main`
   (the `layout:*` sections of `keys.json`).
-- `ctrl-shift-s` / `ctrl-shift-h` / `ctrl-shift-u` in `tree` and `cao`:
+- `ctrl-shift-s` / `ctrl-shift-h` / `ctrl-shift-u` in `tree`:
   New CAO session, Schedules, Workflows, as the buttons.
 - `alt-n` / `alt-p` in `tree`: next or previous top-level agent (a CAO
   supervisor with no pane is peeked).
-- Alt + backtick (`` alt-` ``) in `tree`, `focus` and `cao`: the pane you
+- Alt + backtick (`` alt-` ``) in `tree` and `focus`: the pane you
   were in before, in any tab or space; pressed again, back. It keeps the
   last 5 panes and skips a closed one.
 - Its mods are built from herdr-config's sources (a port of CAO's example

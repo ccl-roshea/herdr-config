@@ -75,7 +75,7 @@ function publish(d, { version, facts, work, log }) {
 function dryRun({ version, facts, work, log }) {
   const file = path.join(work, tarballName(version));
   const args = publishArgs({ version, file, sha: facts.head, sha256: "<sha256>", previousTag: facts.previousTag, repo: facts.repo });
-  log(`dry run: every check passed. With --release it would build ${file} (git archive ${facts.head} plus dist/) and run:`);
+  log(`dry run: every check passed. With --release it would build ${file} (git archive ${facts.head} plus the built dist/mods/) and run:`);
   log(`  gh ${quoted(args)}`);
   log("dry run: nothing was made (no tag, no Release, no tarball)");
   return 0;

@@ -83,13 +83,6 @@
     "ctrl-shift-m": "layout.switch:focus",
     "ctrl-shift-a": "layout.switch:tree"
   },
-  "layout:cao": {
-    "ctrl-shift-a": "layout.switch:main",
-    "ctrl-shift-s": "cao-window-tabs.new",
-    "ctrl-shift-h": "cao-window-tabs.schedules",
-    "ctrl-shift-u": "cao-window-tabs.workflows",
-    "alt-`": "cao-window-status.last-pane"
-  },
   "layout:tree": {
     "ctrl-shift-a": "layout.switch:main",
     "ctrl-shift-s": "cao-window-side.new",

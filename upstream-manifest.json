@@ -233,22 +233,12 @@
     },
     {
       "upstream": "mods/cao-window-tabs/flows.svg",
-      "local": "mods/cao-window-tabs/flows.svg",
+      "local": "mods/cao-window-side/flows.svg",
       "sha256": "3aac14896be4c0bfa27d7f5c8bb5d9a6261fa545c425753e3bd95f1e4cdcd795"
     },
     {
-      "upstream": "mods/cao-window-tabs/main.js",
-      "local": "mods/cao-window-tabs/main.js",
-      "sha256": "75c55683c32c3b6376f74eeb9ec6851ecdfc7497e2b5a721436e8a170f87ebb2"
-    },
-    {
-      "upstream": "mods/cao-window-tabs/mod.json",
-      "local": "mods/cao-window-tabs/mod.json",
-      "sha256": "e8e0a91d23a0addf19f9f4dab48f597f252a1d44e5063e4d6ae884a88cbf735d"
-    },
-    {
       "upstream": "mods/cao-window-tabs/workflows.svg",
-      "local": "mods/cao-window-tabs/workflows.svg",
+      "local": "mods/cao-window-side/workflows.svg",
       "sha256": "99c719700c193b0d7060c1567ede1ac1249cc092d6f35c5792eed36f59f348a7"
     },
     {

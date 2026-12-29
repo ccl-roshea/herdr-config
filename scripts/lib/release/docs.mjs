@@ -11,13 +11,12 @@ export const SCREEN_LINES = 40;
 const mod = (name, files) => ({ src: `dist/mods/${name}/`, files, target: `mods/${name}/` });
 
 // C1 paths_v0_1_0 (contract-summary.md), each target relative to Herdr's home: no script here names the operator's
-// home, so a README target is checked as "~/" ... "herdr-app/" plus this.
+// home, so a README target is checked as "~/" ... "herdr-app/" plus this. #68: as the tarball holds it now, not as
+// v0.1.0 shipped it: the layout `cao` and the mod cao-window-tabs are gone, their two icons are cao-window-side's.
 export const C1_V0_1_0 = [
-  mod("cao-window-side", ["main.js", "mod.json", "crown.svg", "pin-filled.svg", "pin-tilted.svg"]),
+  mod("cao-window-side", ["main.js", "mod.json", "crown.svg", "pin-filled.svg", "pin-tilted.svg", "flows.svg", "workflows.svg"]),
   mod("cao-window-status", ["main.js", "mod.json"]),
-  mod("cao-window-tabs", ["main.js", "mod.json", "flows.svg", "workflows.svg"]),
   mod("cao-window-panel", ["main.js", "mod.json"]),
-  { src: "layouts/cao.json", files: ["cao.json"], target: "layouts/cao.json" },
 ];
 // C1 paths_added_v0_2_0: the files moved from cfg, shipped from source. A target starting with / is that exact path
 // (cfg installs the commands there); null is a path cfg chooses (the marketplace). settings.json is never shipped.

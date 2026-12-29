@@ -6,11 +6,13 @@
 // U12: T10 (server up) also checks that no tree line is dimmed; T11 runs after C3 with the fake CAO server down and
 // passes only when the tree copy stamped caowin.cao after T11's switch to tree and every CAO line is dimmed [Q146 B].
 // #33: before the cases, the run waits up to 10 s for Herdr's window and up to 10 s for the welcome to close.
-// #23: AT.caoSessionsBottom re-measured for layout `cao` rebuilt from Herdr 0.1.21's `main`.
+// #68: layout `cao` is gone, so the home layout is `tree`: C1 loads it, C5 to C8 open New session by tree's Sessions `+`
+// (AT.plus re-measured), every case ends back in tree, the "another layout and back" steps use main, and C10 is gone
+// (T7 does its Sessions click and peek in tree). 29 cases.
 // #45-#47: T12 (after T11, server still down: the focus mark and the bar need no CAO call) adds m2 again for a machine heading with one child chain, moves the focus mark
 // by a click and by agent.focus, presses the bar's Schedules and Workflows, probes a peek and a hidden left sidebar
 // (notes), and shoots the window at 1000 px wide.
-// #47 R-01, R-02: T13 (after C10, server up) presses the bar's Schedules with the left sidebar hidden (the list loads by
+// #47 R-01, R-02: T13 (after T10, server up) presses the bar's Schedules with the left sidebar hidden (the list loads by
 // itself), shows the sidebar (the panel stays), then restarts the scratch Herdr (ctx.restartWindow): the panel is hidden.
 // #48: T13, sidebar still hidden after the press, adds a flow on the fake server (POST /flows through ctx.fetchFn) and
 // waits for the list to show it with no press (the bar's own poll), then counts the GET /flows of the hand-over.
@@ -23,8 +25,8 @@
 // #56: T15 (after T14) starts a shell in where/a, types `cd where/b` and a stand-in into it, and starts a stand-in in a
 // detached worktree target-legal: the first sits under folder b (its pane's live folder), the second under the
 // worktree heading target-legal (its folder name, not its short commit).
-// r2 U2: T16 (last before C4; it brings the fake server up for itself and takes it down again) presses the keys with wtype: ctrl-shift-a, S/H/U in tree (sidebar shown and hidden)
-// and cao, alt-n round tree-side.tops' heads (a no-pane CAO supervisor peeked, and alt-n pressed inside that peek steps
+// r2 U2: T16 (last before C4; it brings the fake server up for itself and takes it down again) presses the keys with wtype: ctrl-shift-a, S/H/U in tree (sidebar shown and hidden),
+// alt-n round tree-side.tops' heads (a no-pane CAO supervisor peeked, and alt-n pressed inside that peek steps
 // on), alt-p. r2 U5 (FR4.2): its alt-shift-n step went with the key.
 // r2 U3: T17 (after T16, before C4; fake server down) starts 29 no-pane CAO stand-ins, a target CAO pane last and a
 // plain agent; in tree, focusing the target scrolls its Sessions row into view once (probe caowin.sessionsScroll), a
@@ -32,7 +34,7 @@
 // r2 U5 (#62): T19 (after T18, before C4) starts three `cat -v` spaces A, B, C (each its own space) and, in tree with
 // the left sidebar hidden, presses Alt + backtick: B to A and back, C with B closed to A (skipped) and back, from A in
 // a peek of a no-pane CAO supervisor back to A (the peek closed), from A with the New session dialog open nothing (the
-// dialog stays, the focus stays), a move in tree then the key in focus, then the key in cao. After each focus move or press it types one letter and reads every
+// dialog stays, the focus stays), a move in tree then the key in focus. After each focus move or press it types one letter and reads every
 // screen (hc read): only the wanted one has it, and none shows a backtick (the press never reaches the program).
 // r2 U5 (#61): T20 (after T19) presses ctrl-shift-m tree -> focus -> tree, then tree -> focus, layout.switch main,
 // ctrl-shift-m main -> focus, and ctrl-shift-m must end in main (the record of tree was cleared when focus opened).
@@ -73,7 +75,9 @@ const C7_NAME = "c7-smoke";
 // shortcut: fixed coordinates from one layout and zoom 1; re-measure from a screenshot if the form or bar moves.
 export const AT = {
   welcomeClose: [1104, 227],
-  plus: [244, 63],
+  // #68: the Sessions header's `+` in tree (agents at weight 3), measured 2026-12-28 from a scratch smoke Herdr's
+  // shot of tree with the fixture CAO sessions: button x 234-255, y 237-258, glyph centre (244, 248); was (244, 63) in cao.
+  plus: [244, 248],
   profile: [800, 190],
   name: [800, 275],
   workdir: [800, 445],
@@ -94,16 +98,11 @@ export const AT = {
   // 12.5 px text, so it hits only when the mark's click area is the full row height
   treeFoldEdge: 11,
   treeListBottom: 960,
-  // U6 (T7, C10; probe P4, 2026-12-18, P1-scrolled.png and P4-cao.png, five Sessions rows): a Sessions row's centre y
-  // (first row, then a 33 px pitch) and the list's visible bottom, in tree and in cao; x inside the row's name.
+  // U6 (T7; probe P4, 2026-12-18, P1-scrolled.png, five Sessions rows): a Sessions row's x inside the row's name and
+  // the 33 px pitch from one row's centre to the next, in tree (#68: the cao-only first row and bottom went with C10).
   // shortcut: fixed coordinates from one layout and zoom 1, as `plus`; re-measure from a T7 or T8 screenshot if they move.
   sessionX: 100,
   sessionPitch: 33,
-  caoSessionsTop: 101,
-  // #23 (FR5): cao from 0.1.21's `main` (footer 32 px, was 69) moves the Sessions/Agents divider down from y 488 to
-  // y 506-507 (probe-23 measure/cao.png, x 150); the visible bottom stays 2 px above it: 486 -> 504. caoSessionsTop
-  // (first row badge 92-109) and `plus` (52-74) did not move.
-  caoSessionsBottom: 504,
   // The agents block resized to px in tree: the Sessions rows (first centre, visible bottom), the Sessions header's
   // buttons (left of "+", 22 px each with a 6 px gap) and the Agents list's visible part (below the 30 px header, above
   // the footer at 968). The block takes px plus nothing; its view is px - agentsChrome (31: header 30, border 1).
@@ -276,7 +275,7 @@ export function revealProblems(lines, scroll, key) {
   return out;
 }
 
-// U6 (T7, C10): a Sessions row's point by its name's place in order (the Sessions order, oldest first): top is the
+// U6 (T7, T8): a Sessions row's point by its name's place in order (the Sessions order, oldest first): top is the
 // first row's centre; an absent name, or a row below maxY (the list's visible bottom), is an error.
 export function sessionRowPoint(order, name, { top, pitch, x, maxY }) {
   const i = Array.isArray(order) ? order.indexOf(name) : -1;
@@ -284,14 +283,6 @@ export function sessionRowPoint(order, name, { top, pitch, x, maxY }) {
   const y = top + i * pitch;
   if (y > maxY) return { kind: "error", reason: `Sessions row ${name} at y ${y} is below ${maxY}, the list's visible bottom` };
   return { kind: "point", point: [x, y] };
-}
-
-// U6 (C10): in cao a Sessions click writes {kind: session, name} and nothing else (no click stamp).
-export function selectionProblems(shared, name) {
-  const s = shared["caowin.selection"];
-  if (s?.kind !== "session" || s.name !== name) return [`caowin.selection is ${JSON.stringify(s ?? null)}, wanted ${name}`];
-  const extra = Object.keys(s).filter((k) => k !== "kind" && k !== "name");
-  return extra.length ? [`caowin.selection has ${extra.join(", ")} besides kind and name (a click stamp in cao)`] : [];
 }
 
 // U6 (T7): caowin.rside open on list (with that list's view read: its at a number), or closed.
@@ -599,6 +590,9 @@ async function keys(ctx, ...args) {
 
 const layoutSwitch = (ctx, name) =>
   must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "layout.switch", "--name", name]), `layout.switch ${name}`);
+// R-02 (#68): a tree-to-tree switch keeps tree's mod state (scroll, folds), so every case's end reloads tree through
+// main, as the old switch back to cao did; the next case never depends on the one before it.
+const backToTree = (ctx) => (layoutSwitch(ctx, "main"), layoutSwitch(ctx, "tree"));
 
 function shot(ctx, name) {
   const file = path.join(ctx.shotDir, `${name}.png`);
@@ -813,9 +807,9 @@ async function c8(ctx, notes) {
   const open = isOpen(ctx);
   notes.push(`C8: a swap to main with an edited form open ${open ? "kept the form open" : "closed the form (its typed text is lost)"}`);
   const problems = [...statusCheck("main")(ctx), ...(open ? ["the form is still open after the swap to main"] : [])];
-  layoutSwitch(ctx, "cao");
+  layoutSwitch(ctx, "tree");
   await ctx.sleep(SETTLE_MS);
-  return [...problems, ...statusCheck("cao")(ctx)];
+  return [...problems, ...statusCheck("tree")(ctx)];
 }
 
 async function c9(ctx, notes) {
@@ -828,7 +822,7 @@ async function c9(ctx, notes) {
   return [];
 }
 
-// T1: two normal stand-in agents in scratch spaces, layout tree shown, then back to cao so C3 starts where it did.
+// T1: two normal stand-in agents in scratch spaces, layout tree shown, then back to tree so C3 starts where it did.
 async function t1(ctx) {
   const agents = startNormalAgents(ctx.run, { runIsoFn: ctx.runIsoFn });
   layoutSwitch(ctx, "tree");
@@ -837,13 +831,13 @@ async function t1(ctx) {
     ctx.sleep,
   );
   const tree = shot(ctx, "T1-tree");
-  layoutSwitch(ctx, "cao");
+  backToTree(ctx);
   await ctx.sleep(SETTLE_MS);
-  return [...problems, ...(tree.problem ? [tree.problem] : []), ...statusCheck("cao")(ctx)];
+  return [...problems, ...(tree.problem ? [tree.problem] : []), ...statusCheck("tree")(ctx)];
 }
 
 // T2: a scratch repository with one linked worktree, one stand-in in each, tree shown until tree-side groups them under
-// r > main and r > feat-x (the git lookups are async), then back to cao.
+// r > main and r > feat-x (the git lookups are async), then back to tree.
 async function t2(ctx) {
   const { main, worktree } = makeScratchRepo(ctx.run.root, { runGit: ctx.runGit });
   const list = [
@@ -867,13 +861,13 @@ async function t2(ctx) {
     return [...statusCheck("tree")(ctx), ...(base.kind === "depth" ? repoProblems(lines, { ...want, depth: base.depth }) : [base.reason])];
   }, ctx.sleep);
   const tree = shot(ctx, "T2-tree");
-  layoutSwitch(ctx, "cao");
+  backToTree(ctx);
   await ctx.sleep(SETTLE_MS);
-  return [...problems, ...(tree.problem ? [tree.problem] : []), ...statusCheck("cao")(ctx)];
+  return [...problems, ...(tree.problem ? [tree.problem] : []), ...statusCheck("tree")(ctx)];
 }
 
 // T3: scratch folders notes/a and notes/b under the run's root (not in git), one stand-in in each, tree shown until
-// tree-side nests them notes > a, b at whatever depth the other agents' folders put notes, then back to cao. U7: a and
+// tree-side nests them notes > a, b at whatever depth the other agents' folders put notes, then back to tree. U7: a and
 // b each hold one agent, so each is that agent's merged line.
 async function t3(ctx) {
   const made = makeScratchFolders(ctx.run.root, ["notes/a", "notes/b"]);
@@ -897,15 +891,15 @@ async function t3(ctx) {
     ctx.sleep,
   );
   const tree = shot(ctx, "T3-tree");
-  layoutSwitch(ctx, "cao");
+  backToTree(ctx);
   await ctx.sleep(SETTLE_MS);
-  return [...problems, ...(tree.problem ? [tree.problem] : []), ...statusCheck("cao")(ctx)];
+  return [...problems, ...(tree.problem ? [tree.problem] : []), ...statusCheck("tree")(ctx)];
 }
 
 // T4: scratch folder keys under the run's root, k-idle started before k-blocked; tree shown until k-blocked sorts above
 // k-idle in the lines and in the order sent to Herdr; then a click on the keys heading (at its computed row) folds it,
 // with both agents still in the order (Q88 A), and a second click unfolds it. Every outcome leaves keys open, if a
-// click can, and switches back to cao.
+// click can, and switches back to tree.
 const treeProbe = (ctx) => {
   const s = readShared(ctx.run.root);
   return { lines: s["tree-side.lines"], order: s["tree-side.order"] };
@@ -960,15 +954,15 @@ async function t4(ctx) {
   } catch (e) {
     problems.push(`keys left folded: ${e.message}`);
   }
-  layoutSwitch(ctx, "cao");
+  backToTree(ctx);
   await ctx.sleep(SETTLE_MS);
-  return [...problems, ...statusCheck("cao")(ctx)];
+  return [...problems, ...statusCheck("tree")(ctx)];
 }
 
 // T5 (U5): a scratch repository r5 with worktree r5-feat-x; CAO session cao-t5 on cao-local: supervisor s5 and worker
 // w6 with no pane (w6 runs one working-to-done turn and prints Claude Code's context text, so tree-side reads it),
 // worker w5 with a pane in r5-feat-x (a Herdr agent at a CAO address: drawn once, as CAO); a normal n5 in r5. Tree is
-// shown until caoTeamProblems is empty; every outcome after that switches back to cao.
+// shown until caoTeamProblems is empty; every outcome after that switches back to tree.
 async function t5(ctx) {
   const { main, worktree } = makeScratchRepo(ctx.run.root, { runGit: ctx.runGit, name: "r5" });
   const worker = (id) => ({ "cao.caller": "s5", "cao.profile": "developer", "cao.window": id });
@@ -996,10 +990,10 @@ async function t5(ctx) {
     const tree = shot(ctx, "T5-tree");
     if (tree.problem) problems.push(tree.problem);
   } finally {
-    layoutSwitch(ctx, "cao");
+    backToTree(ctx);
   }
   await ctx.sleep(SETTLE_MS);
-  return [...problems, ...statusCheck("cao")(ctx)];
+  return [...problems, ...statusCheck("tree")(ctx)];
 }
 
 // T6 (U9): the overlay a terminal.peek shows in herdr-app status (spec T6 step 4).
@@ -1042,7 +1036,7 @@ async function t6Steps(ctx, want) {
 // T6 (U9): s6 in folder a6 (checked to have no parent, P7), sub-agents h6a (idle) and h6b (blocked) started by hc run
 // --parent s6, and o6 started by a quiet sh terminal (P3: an outlived child goes with terminal.kill), so o6 is an
 // orphan under a6. Every outcome after the first hc run sets helpers back to show, kills what it started (it may be
-// gone) and switches back to cao.
+// gone) and switches back to tree.
 async function t6(ctx) {
   const made = makeScratchFolders(ctx.run.root, [T6.folder]);
   if (made.kind !== "folders") return [made.reason];
@@ -1078,13 +1072,13 @@ async function t6(ctx) {
       }
     }
     try {
-      layoutSwitch(ctx, "cao");
+      backToTree(ctx);
     } catch (e) {
       problems.push(e.message);
     }
   }
   await ctx.sleep(SETTLE_MS);
-  return [...problems, ...statusCheck("cao")(ctx)];
+  return [...problems, ...statusCheck("tree")(ctx)];
 }
 
 // T7 (U6): CAO session cao-t7's stand-ins, supervisor s7 and worker w7 (caller s7), no pane. U7: a third, o7, with no
@@ -1150,12 +1144,12 @@ async function toastFreeStatus(ctx, who) {
   if (problems.length) throw new Error(problems[0]);
   return s.status;
 }
-// T7's error check (P7): a toast beyond T7's start baseline, or any status error (statusProblems), named by where.
-// layout: the layout status must show (C10 passes cao).
-const t7ErrorCheck = (ctx, baseline, where, layout = "tree") =>
+// T7's error check (P7): a toast beyond T7's start baseline, or any status error (statusProblems), named by where; the
+// layout status must show is tree.
+const t7ErrorCheck = (ctx, baseline, where) =>
   watch(() => {
     const s = readStatus(ctx.run, ctx.runIsoFn);
-    const problems = s.problem ? [s.problem] : [...toastProblems(s.status.overlays, baseline), ...statusProblems(s.status, layout)];
+    const problems = s.problem ? [s.problem] : [...toastProblems(s.status.overlays, baseline), ...statusProblems(s.status, "tree")];
     return problems.map((p) => `${where}: ${p}`);
   }, ctx.sleep);
 // overlay.close (as T6), then the settle wait (Q114 B): status polled SETTLE_POLL_MS apart until peekSettle says
@@ -1178,17 +1172,9 @@ async function closePeek(ctx, focus, shotName = "T7-peek-settle") {
 }
 // Q113 X: after a Sessions click on the no-pane cao-t7: no toast or error, a peek opened (P7 d), then closed (P7 e),
 // since an open peek is modal and the next click would only close it (P7 f).
-// where: the click, for the problems; shotName: the settle timeout's screenshot (T8 names its own); layout: as
-// t7ErrorCheck (C10: cao).
-async function t7AfterSessionsClick(
-  ctx,
-  baseline,
-  focus,
-  where = `after the Sessions click on ${T7.session}`,
-  shotName = undefined,
-  layout = "tree",
-) {
-  const errors = await t7ErrorCheck(ctx, baseline, where, layout);
+// where: the click, for the problems; shotName: the settle timeout's screenshot (T8 names its own).
+async function t7AfterSessionsClick(ctx, baseline, focus, where = `after the Sessions click on ${T7.session}`, shotName = undefined) {
+  const errors = await t7ErrorCheck(ctx, baseline, where);
   if (errors.length) return errors;
   const peek = await poll(() => (overlays(ctx).includes(PEEK) ? [] : [`no peek ${where}`]), ctx.sleep);
   return peek.length ? peek : closePeek(ctx, focus, shotName);
@@ -1259,7 +1245,7 @@ async function t7Steps(ctx, state) {
 
 // T7 (U6): every outcome after the first stand-in closes an open peek first (Q113 X: it is modal and may cover the
 // panel buttons), then the panel (its own button, while the points hold), then undoes the resize, kills what it
-// started (it may be gone) and switches back to cao; each step on its own.
+// started (it may be gone) and switches back to tree; each step on its own.
 async function t7(ctx) {
   const state = { started: [], resized: false };
   let problems;
@@ -1297,12 +1283,12 @@ async function t7(ctx) {
   }
   killAll(ctx, state.started);
   try {
-    layoutSwitch(ctx, "cao");
+    backToTree(ctx);
   } catch (e) {
     problems.push(e.message);
   }
   await ctx.sleep(SETTLE_MS);
-  return [...problems, ...statusCheck("cao")(ctx)];
+  return [...problems, ...statusCheck("tree")(ctx)];
 }
 
 // ---------- r2 U4 (T18): fold a supervisor's workers (#58) ----------
@@ -1421,7 +1407,7 @@ async function t18Unfold(ctx) {
 }
 
 // T18: every outcome closes an open peek, opens a fold left folded, sizes agents back, kills what T18 started and
-// switches back to cao.
+// switches back to tree.
 async function t18(ctx) {
   const state = { started: [], resized: false };
   let problems;
@@ -1453,12 +1439,12 @@ async function t18(ctx) {
   }
   killAll(ctx, state.started);
   try {
-    layoutSwitch(ctx, "cao");
+    backToTree(ctx);
   } catch (e) {
     problems.push(e.message);
   }
   await ctx.sleep(SETTLE_MS);
-  return [...problems, ...statusCheck("cao")(ctx)];
+  return [...problems, ...statusCheck("tree")(ctx)];
 }
 
 // Kills each terminal a case started (it may be gone already; the run's teardown stops the scratch core anyway).
@@ -1516,7 +1502,9 @@ async function t8Steps(ctx, state) {
   const s8c = term(standInArgs(T8.session, T8.supervisor, { labels: { "cao.profile": "supervisor", "cao.window": T8.supervisor } }));
   const caoWorker = { "cao.caller": T8.supervisor, "cao.profile": "developer", "cao.window": T8.worker };
   const w8c = term(standInArgs(T8.session, T8.worker, { labels: caoWorker }));
-  layoutSwitch(ctx, "tree");
+  // #68: through main, so tree loads fresh and T7's reveal scroll is gone (T7 ends in tree now, not cao; smoke run
+  // 2026-12-28: the click on m8's line hit t3 in the list T7 left scrolled)
+  backToTree(ctx);
   const baseline = (await toastFreeStatus(ctx, "T8")).overlays ?? [];
   // the keys tree-side gives T8's headings (git's common dir and top level, absolute; the folder's path)
   const repoKey = `repo:${path.join(main, ".git")}`;
@@ -1630,7 +1618,7 @@ async function t8Resized(ctx, state, baseline) {
 }
 
 // T8: every outcome after the first start closes an open peek, unfolds a T8 heading left folded (only unresized: the
-// points are weight 3's), undoes the resize, kills what T8 started and switches back to cao; each step on its own.
+// points are weight 3's), undoes the resize, kills what T8 started and switches back to tree; each step on its own.
 async function t8(ctx) {
   const state = { started: [], resized: false, focus: null, repoKey: null, mainKey: null };
   let problems;
@@ -1660,12 +1648,12 @@ async function t8(ctx) {
   }
   killAll(ctx, state.started);
   try {
-    layoutSwitch(ctx, "cao");
+    backToTree(ctx);
   } catch (e) {
     problems.push(e.message);
   }
   await ctx.sleep(SETTLE_MS);
-  return [...problems, ...statusCheck("cao")(ctx)];
+  return [...problems, ...statusCheck("tree")(ctx)];
 }
 
 // ---------- U8 (T9): time in state ----------
@@ -1747,7 +1735,8 @@ async function t9Steps(ctx, state) {
   const counting = shot(ctx, "T9-counting"); // a seconds time on w9c and times on the rows, checked by eye
   if (JSON.stringify(lines()) !== before) return ["tree-side.lines changed in 3 s with no state change (R8.12)"];
   // step 4 (AC6.2.3): another layout and back starts tree-side fresh: w9c no time until its next change, n9 its since
-  layoutSwitch(ctx, "cao");
+  // (#68: main, Herdr's own, as the other layout; layout cao is gone)
+  layoutSwitch(ctx, "main");
   await ctx.sleep(SETTLE_MS);
   layoutSwitch(ctx, "tree");
   problems = await poll(() => {
@@ -1760,7 +1749,7 @@ async function t9Steps(ctx, state) {
   return [...problems.map((p) => `after the mod restart: ${p}`), loaded.problem, counting.problem].filter(Boolean);
 }
 
-// T9: every outcome after the folder removes the flag, kills what T9 started and switches back to cao; each on its own.
+// T9: every outcome after the folder removes the flag, kills what T9 started and switches back to tree; each on its own.
 async function t9(ctx) {
   const state = { started: [], flag: path.join(ctx.run.root, "t9-flag") };
   let problems;
@@ -1776,12 +1765,12 @@ async function t9(ctx) {
   }
   killAll(ctx, state.started);
   try {
-    layoutSwitch(ctx, "cao");
+    backToTree(ctx);
   } catch (e) {
     problems.push(e.message);
   }
   await ctx.sleep(SETTLE_MS);
-  return [...problems, ...statusCheck("cao")(ctx)];
+  return [...problems, ...statusCheck("tree")(ctx)];
 }
 
 // ---------- U10 (T10): machines ----------
@@ -1850,7 +1839,7 @@ async function t10Steps(ctx, state) {
 }
 
 // T10: every outcome after the add kills what T10 started, removes m2, stops its hc session's core (refused or
-// stop-failed is a problem; no-core is not) and switches back to cao; each step on its own.
+// stop-failed is a problem; no-core is not) and switches back to tree; each step on its own.
 async function t10(ctx) {
   const state = { started: [], m2: false };
   let problems;
@@ -1869,12 +1858,12 @@ async function t10(ctx) {
   const o = stopScratchSession(ctx.run, "m2", { runIsoFn: ctx.runIsoFn });
   if (o.kind === "refused" || o.kind === "stop-failed") problems.push(`m2 core: ${o.kind}: ${o.reason}`);
   try {
-    layoutSwitch(ctx, "cao");
+    backToTree(ctx);
   } catch (e) {
     problems.push(e.message);
   }
   await ctx.sleep(SETTLE_MS);
-  return [...problems, ...statusCheck("cao")(ctx)];
+  return [...problems, ...statusCheck("tree")(ctx)];
 }
 
 // ---------- #45, #46, #47 (T12): the machine line, the focus mark, the bar ----------
@@ -2001,7 +1990,7 @@ async function t12Steps(ctx, state, notes) {
   // R-07 (probe): tree shown again with the left sidebar hidden, a Schedules press still opens the panel
   must(ctx.runIsoFn(ctx.run, "herdr-app", ["do", "layout.hide", "--id", "sidebar"]), "layout.hide sidebar");
   state.sidebarHidden = true;
-  layoutSwitch(ctx, "cao");
+  layoutSwitch(ctx, "main"); // #68: main as the other layout (cao is gone)
   await ctx.sleep(SETTLE_MS);
   layoutSwitch(ctx, "tree");
   await ctx.sleep(SETTLE_MS);
@@ -2022,7 +2011,7 @@ async function t12Steps(ctx, state, notes) {
 }
 
 // T12: every outcome after the add closes an open peek, shows the left sidebar and puts the window back if need be,
-// kills what T12 started, removes m2, stops its core (as T10) and switches back to cao; each step on its own.
+// kills what T12 started, removes m2, stops its core (as T10) and switches back to tree; each step on its own.
 async function t12(ctx, notes) {
   const state = { started: [], m2: false, sidebarHidden: false, narrow: false };
   let problems;
@@ -2048,9 +2037,9 @@ async function t12(ctx, notes) {
   if (state.m2) step(() => must(ctx.runIsoFn(ctx.run, "hc", secondMachineRemoveArgs()), `hc ${secondMachineRemoveArgs().join(" ")}`));
   const o = stopScratchSession(ctx.run, "m2", { runIsoFn: ctx.runIsoFn });
   if (o.kind === "refused" || o.kind === "stop-failed") problems.push(`m2 core: ${o.kind}: ${o.reason}`);
-  step(() => layoutSwitch(ctx, "cao"));
+  step(() => backToTree(ctx));
   await ctx.sleep(SETTLE_MS);
-  return [...problems, ...statusCheck("cao")(ctx)];
+  return [...problems, ...statusCheck("tree")(ctx)];
 }
 
 // #47 (T12, T13 finally): an open list is closed by its own bar button, as T7 closes its own (tree only, where the bar
@@ -2148,7 +2137,7 @@ async function t13Steps(ctx, state) {
   if (problems.length) return problems.map((p) => `before the press: ${p}`);
   sidebar(ctx, "hide");
   state.sidebarHidden = true;
-  layoutSwitch(ctx, "cao");
+  layoutSwitch(ctx, "main"); // #68: main as the other layout (cao is gone)
   await ctx.sleep(SETTLE_MS);
   layoutSwitch(ctx, "tree");
   await ctx.sleep(SETTLE_MS);
@@ -2213,7 +2202,7 @@ async function t13Steps(ctx, state) {
 
 // T13: every outcome brings the fake server back up if T13 took it down (revision 1), shows the left sidebar if hidden,
 // closes an open list with its own bar button, removes the flow and the workflow it added on the fake server (#48) and
-// switches back to cao; each step on its own.
+// switches back to tree; each step on its own.
 async function t13(ctx) {
   const state = { sidebarHidden: false, flowAdded: false, serverDown: false, workflowAdded: false };
   let problems;
@@ -2248,12 +2237,12 @@ async function t13(ctx) {
       problems.push(e.message);
     }
   try {
-    layoutSwitch(ctx, "cao");
+    backToTree(ctx);
   } catch (e) {
     problems.push(e.message);
   }
   await ctx.sleep(SETTLE_MS);
-  return [...problems, ...statusCheck("cao")(ctx)];
+  return [...problems, ...statusCheck("tree")(ctx)];
 }
 
 // ---------- U12 (T11): CAO failure states ----------
@@ -2339,7 +2328,7 @@ async function t11Steps(ctx, state) {
   return [...problems, unreachable.problem].filter(Boolean);
 }
 
-// T11: every outcome after the folder kills what T11 started and switches back to cao; each step on its own.
+// T11: every outcome after the folder kills what T11 started and switches back to tree; each step on its own.
 async function t11(ctx) {
   const state = { started: [] };
   let problems;
@@ -2350,34 +2339,12 @@ async function t11(ctx) {
   }
   killAll(ctx, state.started);
   try {
-    layoutSwitch(ctx, "cao");
+    backToTree(ctx);
   } catch (e) {
     problems.push(e.message);
   }
   await ctx.sleep(SETTLE_MS);
-  return [...problems, ...statusCheck("cao")(ctx)];
-}
-
-// C10 (U6, NFR4.3): in cao, a click on the first fixture CAO session's row, found by name, writes {kind, name} only.
-// #31 (FR4): that CAO session's terminal has no pane, so the click peeks it: C10 starts once no toast shows
-// (toastFreeStatus), then after the click no toast or error for 2 s, the peek shown and closed with T7's settle wait
-// (t7AfterSessionsClick, layout cao; timeout shot C10-peek-settle). A peek still open after a failure is closed too,
-// so C3 never starts under one. The selection is checked on every outcome.
-async function c10(ctx) {
-  const start = await toastFreeStatus(ctx, "C10");
-  const focus = focusOf(start);
-  const geometry = { top: AT.caoSessionsTop, pitch: AT.sessionPitch, x: AT.sessionX, maxY: AT.caoSessionsBottom };
-  const row = sessionRowPoint(sessionsOrder(ctx, T8.session), ctx.names[0], geometry);
-  if (row.kind === "error") return [row.reason];
-  await click(ctx, row.point);
-  const where = `after the Sessions click on ${ctx.names[0]}`;
-  const problems = await t7AfterSessionsClick(ctx, start.overlays ?? [], focus, where, "C10-peek-settle", "cao");
-  if (overlays(ctx).includes(PEEK)) problems.push(...(await closePeek(ctx, focus, "C10-peek-settle")).map((p) => `closing the peek: ${p}`));
-  return [
-    ...problems,
-    ...(await poll(() => selectionProblems(readShared(ctx.run.root), ctx.names[0]), ctx.sleep)),
-    ...statusCheck("cao")(ctx),
-  ];
+  return [...problems, ...statusCheck("tree")(ctx)];
 }
 
 // ---------- #51 (T14): the Sessions highlight follows the focus in tree ----------
@@ -2467,7 +2434,7 @@ async function t14Steps(ctx, state, notes) {
   return shots.map((s) => s.problem).filter(Boolean);
 }
 
-// T14: every outcome kills what T14 started and switches back to cao; each step on its own.
+// T14: every outcome kills what T14 started and switches back to tree; each step on its own.
 async function t14(ctx, notes) {
   const state = { started: [], spacesHidden: false };
   let problems;
@@ -2484,12 +2451,12 @@ async function t14(ctx, notes) {
     }
   killAll(ctx, state.started);
   try {
-    layoutSwitch(ctx, "cao");
+    backToTree(ctx);
   } catch (e) {
     problems.push(e.message);
   }
   await ctx.sleep(SETTLE_MS);
-  return [...problems, ...statusCheck("cao")(ctx)];
+  return [...problems, ...statusCheck("tree")(ctx)];
 }
 
 // ---------- #56 (T15): tree places agents where they run ----------
@@ -2551,7 +2518,7 @@ async function t15Steps(ctx, state) {
   return [...problems, tree.problem].filter(Boolean);
 }
 
-// T15: every outcome kills what T15 started and switches back to cao.
+// T15: every outcome kills what T15 started and switches back to tree.
 async function t15(ctx) {
   const state = { started: [] };
   let problems;
@@ -2562,15 +2529,15 @@ async function t15(ctx) {
   }
   killAll(ctx, state.started);
   try {
-    layoutSwitch(ctx, "cao");
+    backToTree(ctx);
   } catch (e) {
     problems.push(e.message);
   }
   await ctx.sleep(SETTLE_MS);
-  return [...problems, ...statusCheck("cao")(ctx)];
+  return [...problems, ...statusCheck("tree")(ctx)];
 }
 
-// ---------- r2 U2 (T16): the keys of tree and cao ----------
+// ---------- r2 U2 (T16): the keys of tree ----------
 
 // wtype arguments for a Herdr key name ("ctrl-shift-s", "alt-n"): each modifier held, the key, the modifiers let go.
 // r2 U5: Herdr's backtick is the keysym grave (key-probe 2026-12-26).
@@ -2626,12 +2593,10 @@ async function oneDialog(ctx, chord, where) {
   if (isOpen(ctx)) await click(ctx, AT.discard);
   return [...out, ...(isOpen(ctx) ? [`${where}: the dialog did not close`] : []), s.problem].filter(Boolean);
 }
-// T16: chord sets caowin.rside to want (the panel block too in tree, where its saved state is read).
+// T16: chord sets caowin.rside to want, and the panel block, whose saved state is read (#68: tree only).
 async function panelKey(ctx, chord, want, where) {
   await press(ctx, chord);
-  const check = () =>
-    where === "tree" ? t12PanelCheck(ctx, want) : barProblems(readShared(ctx.run.root)["caowin.rside"], want.open ? want.list : null);
-  const problems = await poll(check, ctx.sleep, T12_SYNC_MS);
+  const problems = await poll(() => t12PanelCheck(ctx, want), ctx.sleep, T12_SYNC_MS);
   return problems.map((p) => `${where}, after ${chord}: ${p}`);
 }
 
@@ -2640,8 +2605,8 @@ async function panelKey(ctx, chord, want, where) {
 // by its peek and mark, and the alt-n pressed inside that open peek must reach the head after s16c (supervisor Q1,
 // noted); alt-p steps back. The tree sidebar hidden: alt-n still steps, ctrl-shift-s still opens one dialog. Shown again:
 // ctrl-shift-s one dialog; ctrl-shift-h Schedules, ctrl-shift-u Workflows, again closed (one action per press: two
-// copies acting would toggle twice); ctrl-shift-a tree -> main -> tree. In cao:
-// ctrl-shift-s, ctrl-shift-h, ctrl-shift-u, ctrl-shift-a -> main. Shots T16-*.
+// copies acting would toggle twice); ctrl-shift-a tree -> main -> tree (#68: the cao steps went with layout cao).
+// Shots T16-*.
 async function t16Steps(ctx, state, notes) {
   const add = (address) => (state.started.push(address), address);
   const list = [
@@ -2726,28 +2691,11 @@ async function t16Steps(ctx, state, notes) {
   await press(ctx, "ctrl-shift-a");
   problems = await poll(layoutIs(ctx, "tree"), ctx.sleep);
   if (problems.length) return problems.map((p) => `main, after ctrl-shift-a: ${p}`);
-  // S/H/U in cao (US2.1, D2), then ctrl-shift-a -> main
-  layoutSwitch(ctx, "cao");
-  await ctx.sleep(SETTLE_MS);
-  problems = await oneDialog(ctx, "ctrl-shift-s", "cao");
-  if (problems.length) return problems;
-  for (const [chord, want, name] of [
-    ["ctrl-shift-h", { open: true, list: "flows" }, "T16-cao-schedules"],
-    ["ctrl-shift-u", { open: true, list: "workflows" }, null],
-    ["ctrl-shift-u", { open: false }, null],
-  ]) {
-    problems = await panelKey(ctx, chord, want, "cao");
-    if (name) shots.push(shot(ctx, name));
-    if (problems.length) return problems;
-  }
-  await press(ctx, "ctrl-shift-a");
-  problems = await poll(layoutIs(ctx, "main"), ctx.sleep);
-  if (problems.length) return problems.map((p) => `cao, after ctrl-shift-a: ${p}`);
   return shots.map((s) => s.problem).filter(Boolean);
 }
 
 // T16: every outcome closes an open peek and dialog, shows the tree sidebar, closes an open list, kills what T16
-// started, takes the server down again and switches back to cao; each step on its own.
+// started, takes the server down again and switches back to tree; each step on its own.
 // T16 runs after C3 with the server up again (the CAO lines on its shots as normal), and takes it down again after.
 async function t16(ctx, notes) {
   const state = { started: [], sidebarHidden: false, serverUp: false };
@@ -2782,9 +2730,9 @@ async function t16(ctx, notes) {
   });
   killAll(ctx, state.started);
   if (state.serverUp) await step(() => ctx.fake.down());
-  await step(() => layoutSwitch(ctx, "cao"));
+  await step(() => backToTree(ctx));
   await ctx.sleep(SETTLE_MS);
-  return [...problems, ...statusCheck("cao")(ctx)];
+  return [...problems, ...statusCheck("tree")(ctx)];
 }
 
 // ---------- r2 U3 (T17): the highlighted Sessions row comes into view in tree ----------
@@ -2882,7 +2830,7 @@ async function t17Steps(ctx, state, notes) {
   return s.problem ? [s.problem] : [];
 }
 
-// T17: every outcome kills what T17 started and switches back to cao; each step on its own.
+// T17: every outcome kills what T17 started and switches back to tree; each step on its own.
 async function t17(ctx, notes) {
   const state = { started: [] };
   let problems;
@@ -2893,12 +2841,12 @@ async function t17(ctx, notes) {
   }
   killAll(ctx, state.started);
   try {
-    layoutSwitch(ctx, "cao");
+    backToTree(ctx);
   } catch (e) {
     problems.push(e.message);
   }
   await ctx.sleep(SETTLE_MS);
-  return [...problems, ...statusCheck("cao")(ctx)];
+  return [...problems, ...statusCheck("tree")(ctx)];
 }
 
 // ---------- r2 U5 (T19, T20): the last pane on Alt + backtick; ctrl-shift-m tree -> focus and back ----------
@@ -3001,7 +2949,7 @@ async function t19DialogPress(ctx, state, from) {
 // T19 steps (FR3.1-FR3.6): A, B and C are cat -v terminals, each in a space of its own, so every press below crosses
 // spaces, not only tabs. In tree with the left sidebar hidden (FR3.5): A, B; the key -> A, again -> B. C; B closed; the
 // key -> A (B skipped), again -> C. A move to A made in tree; a peek of a no-pane CAO supervisor, the key -> A, the
-// peek closed (Revision 1); the New session dialog open, the key does nothing (Revision 1); in focus the key -> C (the list carried over). In cao the key -> A. Every check also finds
+// peek closed (Revision 1); the New session dialog open, the key does nothing (Revision 1); in focus the key -> C (the list carried over) (#68: the cao step went with layout cao). Every check also finds
 // no backtick on any screen. Shots T19-tree, T19-focus.
 async function t19Steps(ctx, state, notes) {
   const [a, b, c] = [T19.a, T19.b, T19.c].map((name) => {
@@ -3047,14 +2995,10 @@ async function t19Steps(ctx, state, notes) {
   problems = await t19Press(ctx, state, a, c, `focus, ${LAST_PANE} from ${a}`);
   if (problems.length) return problems;
   const focus = shot(ctx, "T19-focus");
-  layoutSwitch(ctx, "cao");
-  problems = await poll(layoutIs(ctx, "cao"), ctx.sleep);
-  if (problems.length) return problems;
-  problems = await t19Press(ctx, state, c, a, `cao, ${LAST_PANE} from ${c}`);
-  return [...problems, tree.problem, focus.problem].filter(Boolean);
+  return [tree.problem, focus.problem].filter(Boolean);
 }
 
-// T19: every outcome shows the tree sidebar again, kills what T19 started and is still live, and switches back to cao;
+// T19: every outcome shows the tree sidebar again, kills what T19 started and is still live, and switches back to tree;
 // each step on its own.
 async function t19(ctx, notes) {
   const state = { cats: [], marks: 0, toggled: false };
@@ -3081,12 +3025,12 @@ async function t19(ctx, notes) {
     }
   killAll(ctx, state.cats);
   try {
-    layoutSwitch(ctx, "cao");
+    backToTree(ctx);
   } catch (e) {
     problems.push(e.message);
   }
   await ctx.sleep(SETTLE_MS);
-  return [...problems, ...statusCheck("cao")(ctx)];
+  return [...problems, ...statusCheck("tree")(ctx)];
 }
 
 // T20 steps (FR2.1-FR2.4): tree -> ctrl-shift-m -> focus -> ctrl-shift-m -> tree; then exactly tree -> ctrl-shift-m ->
@@ -3120,7 +3064,7 @@ async function t20Steps(ctx) {
   return [];
 }
 
-// T20: every outcome switches back to cao.
+// T20: every outcome switches back to tree.
 async function t20(ctx) {
   let problems;
   try {
@@ -3129,12 +3073,12 @@ async function t20(ctx) {
     problems = [e.message];
   }
   try {
-    layoutSwitch(ctx, "cao");
+    backToTree(ctx);
   } catch (e) {
     problems.push(e.message);
   }
   await ctx.sleep(SETTLE_MS);
-  return [...problems, ...statusCheck("cao")(ctx)];
+  return [...problems, ...statusCheck("tree")(ctx)];
 }
 
 const poller = (check) => (ctx) => poll(() => check(ctx), ctx.sleep);
@@ -3142,8 +3086,8 @@ const poller = (check) => (ctx) => poll(() => check(ctx), ctx.sleep);
 export const CASES = [
   {
     id: "C1",
-    title: "layout cao loads",
-    run: (ctx) => (layoutSwitch(ctx, "cao"), statusCheck("cao")(ctx)),
+    title: "layout tree loads",
+    run: (ctx) => (layoutSwitch(ctx, "tree"), statusCheck("tree")(ctx)),
   },
   { id: "C2", title: "CAO sessions appear", run: poller((ctx) => sessionsProblems(readShared(ctx.run.root), ctx.names)) },
   { id: "C5", title: "+ opens New session", run: c5 },
@@ -3161,7 +3105,6 @@ export const CASES = [
   { id: "T8", title: "tree compresses one-child chains", run: t8 },
   { id: "T9", title: "tree shows time in state", run: t9 },
   { id: "T10", title: "tree groups by machine", run: t10 },
-  { id: "C10", title: "cao Sessions click peeks a no-pane CAO session, no toast, no click stamp", run: c10 },
   { id: "T13", title: "tree: the bar with the left sidebar hidden, and after a Herdr restart", run: t13 },
   {
     id: "C3",
@@ -3181,12 +3124,12 @@ export const CASES = [
   { id: "T12", title: "tree: the machine line, the focus mark, the bar's two buttons", run: t12 },
   { id: "T14", title: "tree: the Sessions highlight follows the focus", run: t14 },
   { id: "T15", title: "tree places agents where they run", run: t15 },
-  { id: "T16", title: "keys: ctrl-shift-a, S/H/U in tree and cao, alt-n/alt-p over top-level agents (from inside a peek too)", run: t16 },
+  { id: "T16", title: "keys: ctrl-shift-a, S/H/U in tree, alt-n/alt-p over top-level agents (from inside a peek too)", run: t16 },
   { id: "T17", title: "tree: the highlighted Sessions row comes into view", run: t17 },
   { id: "T18", title: "tree folds a supervisor's workers", run: t18 },
   {
     id: "T19",
-    title: "keys: Alt + backtick goes to the last pane in tree (sidebar hidden), focus and cao, skipping a closed one",
+    title: "keys: Alt + backtick goes to the last pane in tree (sidebar hidden) and focus, skipping a closed one",
     run: t19,
   },
   { id: "T20", title: "keys: ctrl-shift-m tree -> focus -> back, and never to a stale layout", run: t20 },

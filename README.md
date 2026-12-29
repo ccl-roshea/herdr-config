@@ -26,13 +26,12 @@ Job: hold the operator's Herdr configuration, and release it for `cfg` to instal
 
 - A host gets this through `cfg`: its `herdr` component pins a release tag here.
 - Upgrade: raise that pin in `cfg`, then `cfg sync`.
-- Minimum Herdr: 0.1.21 (from v0.3.0). Layouts `tree` and `cao` are copies of Herdr 0.1.21's `main` with CAO blocks; on an older Herdr they may not load.
+- Minimum Herdr: 0.1.21 (from v0.3.0). Layout `tree` is a copy of Herdr 0.1.21's `main` with CAO blocks; on an older Herdr it may not load.
 
 ### Layouts
 
 | Layout | What it is | From |
 |---|---|---|
-| `cao` | the CAO window: CAO sessions, their agents, Schedules and Workflows | v0.1.0 |
 | `focus` | one space at a time, with a status line | v0.2.0 |
 | `tree` | Herdr's `main` with the CAO sessions list, an Agents list (`tree-side`) and the CAO status bar; `ctrl-shift-a` swaps it with `main` | v0.3.0 |
 
@@ -44,11 +43,9 @@ the folder (Herdr writes its own type files into a mod folder). How to release: 
 
 | Path in the tarball | Files | Where `cfg` links it | From |
 |---|---|---|---|
-| `dist/mods/cao-window-side/` | `main.js`, `mod.json`, `crown.svg`, `pin-filled.svg`, `pin-tilted.svg` | `~/.config/herdr-app/mods/cao-window-side/` | v0.1.0 |
+| `dist/mods/cao-window-side/` | `main.js`, `mod.json`, `crown.svg`, `pin-filled.svg`, `pin-tilted.svg`, `flows.svg`, `workflows.svg` | `~/.config/herdr-app/mods/cao-window-side/` | v0.1.0 |
 | `dist/mods/cao-window-status/` | `main.js`, `mod.json` | `~/.config/herdr-app/mods/cao-window-status/` | v0.1.0 |
-| `dist/mods/cao-window-tabs/` | `main.js`, `mod.json`, `flows.svg`, `workflows.svg` | `~/.config/herdr-app/mods/cao-window-tabs/` | v0.1.0 |
 | `dist/mods/cao-window-panel/` | `main.js`, `mod.json` | `~/.config/herdr-app/mods/cao-window-panel/` | v0.1.0 |
-| `layouts/cao.json` | `cao.json` | `~/.config/herdr-app/layouts/cao.json` | v0.1.0 |
 | `mods/focus-status/` | `main.js`, `mod.json` | `~/.config/herdr-app/mods/focus-status/` | v0.2.0 |
 | `mods/files-key/` | `main.js`, `mod.json` | `~/.config/herdr-app/mods/files-key/` | v0.2.0 |
 | `mods/changes-key/` | `main.js`, `mod.json` | `~/.config/herdr-app/mods/changes-key/` | v0.2.0 |
@@ -79,7 +76,8 @@ the folder (Herdr writes its own type files into a mod folder). How to release: 
   `bash`, `git` or `jq` is missing), and the mod check covers the five moved mods.
 - Changed in the move: `keys.json` added the `ctrl-shift-a` swap between layouts `cao` and `main` (`cfg`'s cfg#168
   added the same ones). Changed since (#44, #57): `ctrl-shift-a` goes `main` to `tree` and back, `cao` to `main`, and
-  `tree` and `cao` gain their own keys; `AGENTS.local.md` lists every binding, `moved-files.json` the reason.
+  `tree` and `cao` gain their own keys (#68: layout `cao` and its keys removed); `AGENTS.local.md` lists every
+  binding, `moved-files.json` the reason.
   The Focus swap on `ctrl-shift-m` is unchanged. `AGENTS.local.md` says where each part is edited now. The
   marketplace is renamed. `test/cfg/record` checks this repository's marketplace instead of `cfg`'s declaration.
 - Stays in `cfg`: `settings.json`, the theme files, the darkman hook `20-herdr`, and the plugin's declaration

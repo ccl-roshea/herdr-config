@@ -144,25 +144,24 @@ test("keys.json is cfg's plus the ctrl-shift-a swap main -> tree -> main (r2 U2 
   const keys = JSON.parse(fs.readFileSync(path.join(repo, "config/keys.json"), "utf8"));
   assert.equal(keys["layout:main"]["ctrl-shift-a"], "layout.switch:tree");
   assert.equal(keys["layout:tree"]["ctrl-shift-a"], "layout.switch:main");
-  assert.equal(keys["layout:cao"]["ctrl-shift-a"], "layout.switch:main");
   assert.equal(keys["layout:main"]["ctrl-shift-m"], "layout.switch:focus");
-  assert.deepEqual(Object.keys(keys), ["global", "terminal", "layout:focus", "layout:main", "layout:cao", "layout:tree"]);
+  // #68: no layout:cao
+  assert.deepEqual(Object.keys(keys), ["global", "terminal", "layout:focus", "layout:main", "layout:tree"]);
 });
 
-test("keys.json (r2 U5, #61, #62): ctrl-shift-m tree -> focus and back, Alt + backtick last pane in tree, focus and cao", () => {
+test("keys.json (r2 U5, #61, #62): ctrl-shift-m tree -> focus and back, Alt + backtick last pane in tree and focus", () => {
   const keys = JSON.parse(fs.readFileSync(path.join(repo, "config/keys.json"), "utf8"));
   // the spelling a real key press proved (2026-12-26): alt-backquote and alt-grave reach the terminal as text
   const LAST = "alt-`";
   assert.deepEqual(keys["layout:focus"], { "ctrl-shift-m": "focus-status.back", [LAST]: "focus-status.last-pane" });
   assert.equal(keys["layout:tree"]["ctrl-shift-m"], "cao-window-status.to-focus");
   assert.equal(keys["layout:tree"][LAST], "cao-window-status.last-pane");
-  assert.equal(keys["layout:cao"][LAST], "cao-window-status.last-pane");
   for (const s of ["global", "terminal", "layout:main"]) assert.equal(keys[s][LAST], undefined, `${LAST} unbound in ${s}`);
   for (const bad of ["alt-backquote", "alt-grave"])
     for (const s of Object.keys(keys)) assert.equal(keys[s][bad], undefined, `${bad} in ${s}`);
 });
 
-test("keys.json (r2 U2 D1, D2, D9; r2 U5 FR4.1): S/H/U in tree and cao, alt-n/alt-p over top-level agents in tree, alt-shift-n/p gone", () => {
+test("keys.json (r2 U2 D1, D2, D9; r2 U5 FR4.1): S/H/U in tree, alt-n/alt-p over top-level agents in tree, alt-shift-n/p gone", () => {
   const keys = JSON.parse(fs.readFileSync(path.join(repo, "config/keys.json"), "utf8"));
   assert.deepEqual(keys["layout:tree"], {
     "ctrl-shift-a": "layout.switch:main",
@@ -174,13 +173,7 @@ test("keys.json (r2 U2 D1, D2, D9; r2 U5 FR4.1): S/H/U in tree and cao, alt-n/al
     "ctrl-shift-m": "cao-window-status.to-focus",
     "alt-`": "cao-window-status.last-pane",
   });
-  assert.deepEqual(keys["layout:cao"], {
-    "ctrl-shift-a": "layout.switch:main",
-    "ctrl-shift-s": "cao-window-tabs.new",
-    "ctrl-shift-h": "cao-window-tabs.schedules",
-    "ctrl-shift-u": "cao-window-tabs.workflows",
-    "alt-`": "cao-window-status.last-pane",
-  });
+  assert.equal(keys["layout:cao"], undefined, "#68: layout cao is gone");
   assert.equal(keys.global["alt-n"], "agent.next");
   assert.equal(keys.global["alt-p"], "agent.prev");
   for (const k of ["ctrl-shift-s", "ctrl-shift-h", "ctrl-shift-u", "alt-shift-n", "alt-shift-p"])
