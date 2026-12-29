@@ -2,7 +2,7 @@
 // host modules and node cannot load it. mods/cao-window-side/main.js (ported) holds every U6 behaviour in new methods
 // whose first statement is `if (!this.treeSessions) return ...;` (no else); each upstream method keeps its frozen
 // number of calls, less its calls of a new method (init: one more, the props() of `this.treeSessions = ...`); the top
-// level outside the class keeps its count; exactly two `*.timer.every` calls. #47: also `if (!this.listPolls) return`
+// level outside the class keeps its count; exactly one `*.timer.every` call (#72: the Agents timer is gone). #47: also `if (!this.listPolls) return`
 // (listPolls = treeSessions or section "bar"), barView behind render's section "bar" dispatch, and the run mark RUN's two
 // top-level calls, each only with its exact line. Reads the file; never runs it.
 import { test } from "node:test";
@@ -16,17 +16,16 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 const FILE = "mods/cao-window-side/main.js";
 
 // CallExpressions per method of CAO v2.6.0's file (sha256 a39edeb9... in upstream-manifest.json), closures included,
-// counted before any U6 edit; "(top level)" is the module outside the class.
+// counted before any U6 edit; "(top level)" is the module outside the class. #72: the "agents" section is removed (no
+// layout runs it since #68), so its methods are gone from the table, the methods that branched on it count less, and
+// one timer.every is left.
 const FROZEN = Object.freeze({
-  init: 15,
+  init: 12,
   model: 12,
   tick: 18,
-  tickAgents: 13,
-  readScreen: 3,
   cfg: 0,
   fetchTerminal: 10,
   syncCache: 6,
-  adoptCache: 6,
   fetchHealth: 5,
   report: 4,
   watchSeen: 15,
@@ -34,26 +33,18 @@ const FROZEN = Object.freeze({
   openRow: 2,
   newSession: 3,
   clearFilter: 1,
-  openFlow: 3,
-  openItem: 4,
-  togglePin: 5,
+  openItem: 2,
   isFolded: 2,
   setFold: 7,
-  onKey: 11,
-  headParts: 5,
-  headerView: 85,
-  noticeLines: 24,
-  renderBody: 2,
+  onKey: 10,
+  headParts: 4,
+  headerView: 83,
+  noticeLines: 13,
   badgeColours: 4,
   sessionsBody: 38,
   sessionLineView: 56,
-  agentsModel: 7,
-  recapView: 16,
-  tagged: 17,
-  agentsBody: 59,
-  agentRowView: 72,
-  render: 29,
-  "(top level)": 9,
+  render: 28,
+  "(top level)": 7,
 });
 // init's one allowed new call: props() in `this.treeSessions = props()?.treeSessions === true`.
 const ALLOWED_EXTRA = { init: 1 };
@@ -121,11 +112,11 @@ function guardProblems(source, frozen = FROZEN) {
   const timers = calls(ast).filter(
     (c) => c.callee.type === "MemberExpression" && c.callee.property.name === "every" && c.callee.object.property?.name === "timer",
   ).length;
-  if (timers !== 2) problems.push(`${timers} timer.every calls, want 2`);
+  if (timers !== 1) problems.push(`${timers} timer.every calls, want 1`);
   return problems;
 }
 
-test("mods/cao-window-side/main.js: new code only in guarded new methods, upstream call counts kept, two timers", () => {
+test("mods/cao-window-side/main.js: new code only in guarded new methods, upstream call counts kept, one timer", () => {
   assert.deepEqual(guardProblems(fs.readFileSync(path.join(repo, FILE), "utf8")), []);
 });
 
@@ -133,7 +124,7 @@ test("r2 U5: render may move its overflow_y_scrollbar() into rootScroll only whe
   const real = fs.readFileSync(path.join(repo, FILE), "utf8");
   assert.ok(real.includes(ROOT_SCROLL));
   const dropped = real.replace(ROOT_SCROLL, ROOT_SCROLL.replace("root.overflow_y_scrollbar()", "root"));
-  assert.deepEqual(guardProblems(dropped), ["render: 28 calls besides new methods, want 29"]);
+  assert.deepEqual(guardProblems(dropped), ["render: 27 calls besides new methods, want 28"]);
 });
 
 test("mods/cao-window-side/main.js carries the change notice on line 1", () => {
@@ -154,9 +145,9 @@ export default class S {
   }
   ${extra}
 }
-other.timer.every(5, f);`;
+other.thing(5, f);`;
 
-test("samples: one passing; a late guard, a direct run in tick, a third timer, a second new call in init all fail", () => {
+test("samples: one passing; a late guard, a direct run in tick, a second timer, a second new call in init all fail", () => {
   assert.deepEqual(guardProblems(sample(), SAMPLE_FROZEN), []);
   assert.deepEqual(
     guardProblems(sample({ extra: "clickStamp() { const a = 1; if (!this.treeSessions) return {}; return {at: a}; }" }), SAMPLE_FROZEN),
@@ -167,7 +158,7 @@ test("samples: one passing; a late guard, a direct run in tick, a third timer, a
   ]);
   assert.deepEqual(
     guardProblems(sample({ extra: "pollFlows(cx2) { if (!this.treeSessions) return; cx2.timer.every(1, f); }" }), SAMPLE_FROZEN),
-    ["3 timer.every calls, want 2"],
+    ["2 timer.every calls, want 1"],
   );
   assert.deepEqual(guardProblems(sample({ init: "this.x = Date.now();" }), SAMPLE_FROZEN), ["init: 5 calls besides new methods, want 4"]);
 });
@@ -390,8 +381,8 @@ test("mods/cao-window-side/main.js (#51): the Sessions highlight follows focus t
   assert.deepEqual(focusProblems(fs.readFileSync(path.join(repo, FILE), "utf8")), []);
 });
 
-// #48 (FR2.3, FR2.5): init's one Sessions timer also starts for the bar (no third timer); tick opens with
-// `if (this.tickBar(cx)) return;`; tickBar opens with the listPolls guard; still exactly two timer.every.
+// #48 (FR2.3, FR2.5): init's one Sessions timer also starts for the bar (no second timer); tick opens with
+// `if (this.tickBar(cx)) return;`; tickBar opens with the listPolls guard; still exactly one timer.every (#72).
 const BAR_TIMER = 'if (this.section === "sessions" || this.section === "bar") cx.timer.every(TICK_MS, (cx) => this.tick(cx));';
 const TICK_BAR = "if (this.tickBar(cx)) return;";
 function barPollProblems(source) {
@@ -416,11 +407,11 @@ function barPollProblems(source) {
   const timers = calls(ast).filter(
     (c) => c.callee.type === "MemberExpression" && c.callee.property.name === "every" && c.callee.object.property?.name === "timer",
   );
-  if (timers.length !== 2) problems.push(`${timers.length} timer.every calls, want 2`);
+  if (timers.length !== 1) problems.push(`${timers.length} timer.every calls, want 1`);
   return problems;
 }
 
-test("mods/cao-window-side/main.js (#48): the bar ticks on the Sessions timer line, tick hands it to guarded tickBar, two timers", () => {
+test("mods/cao-window-side/main.js (#48): the bar ticks on the Sessions timer line, tick hands it to guarded tickBar, one timer", () => {
   assert.deepEqual(barPollProblems(fs.readFileSync(path.join(repo, FILE), "utf8")), []);
 });
 

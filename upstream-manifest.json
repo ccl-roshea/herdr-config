@@ -197,11 +197,6 @@
       "sha256": "636e50bba4d3989511a385c7106dfc26eab1ed3e190d40dbdd43de64b0b0b781"
     },
     {
-      "upstream": "mods/cao-window-side/crown.svg",
-      "local": "mods/cao-window-side/crown.svg",
-      "sha256": "347233dc354945155ea553901da36f049d6f103938fc5c823e8f09ab6705f868"
-    },
-    {
       "upstream": "mods/cao-window-side/main.js",
       "local": "mods/cao-window-side/main.js",
       "sha256": "a39edeb93a93b7a3c86959a3a03bf5c12f881e0199115fbcc74fbd081298b2b2"
@@ -210,16 +205,6 @@
       "upstream": "mods/cao-window-side/mod.json",
       "local": "mods/cao-window-side/mod.json",
       "sha256": "e8e0a91d23a0addf19f9f4dab48f597f252a1d44e5063e4d6ae884a88cbf735d"
-    },
-    {
-      "upstream": "mods/cao-window-side/pin-filled.svg",
-      "local": "mods/cao-window-side/pin-filled.svg",
-      "sha256": "32dc558d2c54e472fafd27021dcadc47ba9565e9a7a3f9a7d00e4313972cf85e"
-    },
-    {
-      "upstream": "mods/cao-window-side/pin-tilted.svg",
-      "local": "mods/cao-window-side/pin-tilted.svg",
-      "sha256": "484e4fc9ecc8f2f285768bf5a3a6430c44a9f925868b3c2576ae2599a4b50707"
     },
     {
       "upstream": "mods/cao-window-status/main.js",

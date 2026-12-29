@@ -46,15 +46,7 @@ test("C1's v0.1.0 rows are the three CAO mods and no layout, linked under ~/.con
       "~/.config/herdr-app/mods/cao-window-panel/",
     ],
   );
-  assert.deepEqual(C1_V0_1_0[0].files, [
-    "main.js",
-    "mod.json",
-    "crown.svg",
-    "pin-filled.svg",
-    "pin-tilted.svg",
-    "flows.svg",
-    "workflows.svg",
-  ]);
+  assert.deepEqual(C1_V0_1_0[0].files, ["main.js", "mod.json", "flows.svg", "workflows.svg"]);
 });
 
 test("C1's v0.2.0 rows are the moved mods, the Focus layout, the config files, the commands and the marketplace", () => {
