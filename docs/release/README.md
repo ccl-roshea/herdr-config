@@ -42,7 +42,8 @@ git push --delete origin vX.Y.Z
 ## Raising the pin in `cfg`
 
 In `cfg`, set the `herdr` component's pin to the new tag and the sha256 the script printed (also the first line
-of the Release notes), then `cfg sync` on each host.
+of the Release notes). Then, on each host, follow "Upgrade" in `cfg`'s `components/herdr/README.md` (build the
+package, `sudo pacman -S herdr-config`, `cfg sync`). `cfg sync` alone does not upgrade an installed `herdr-config`.
 
 ## Rollback
 

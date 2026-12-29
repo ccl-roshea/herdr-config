@@ -25,7 +25,7 @@ Job: hold the operator's Herdr configuration, and release it for `cfg` to instal
 ## Install
 
 - A host gets this through `cfg`: its `herdr` component pins a release tag here.
-- Upgrade: raise that pin in `cfg`, then `cfg sync`.
+- Upgrade: raise that pin in `cfg`, then on each host follow "Upgrade" in `cfg`'s `components/herdr/README.md`. `cfg sync` alone does not upgrade an installed `herdr-config`.
 - Minimum Herdr: 0.1.21 (from v0.3.0). Layout `tree` is a copy of Herdr 0.1.21's `main` with CAO blocks; on an older Herdr it may not load.
 
 ### Layouts
