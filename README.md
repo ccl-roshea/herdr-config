@@ -43,7 +43,7 @@ the folder (Herdr writes its own type files into a mod folder). How to release: 
 
 | Path in the tarball | Files | Where `cfg` links it | From |
 |---|---|---|---|
-| `dist/mods/cao-window-side/` | `main.js`, `mod.json`, `crown.svg`, `pin-filled.svg`, `pin-tilted.svg`, `flows.svg`, `workflows.svg` | `~/.config/herdr-app/mods/cao-window-side/` | v0.1.0 |
+| `dist/mods/cao-window-side/` | `main.js`, `mod.json`, `flows.svg`, `workflows.svg` | `~/.config/herdr-app/mods/cao-window-side/` | v0.1.0 |
 | `dist/mods/cao-window-status/` | `main.js`, `mod.json` | `~/.config/herdr-app/mods/cao-window-status/` | v0.1.0 |
 | `dist/mods/cao-window-panel/` | `main.js`, `mod.json` | `~/.config/herdr-app/mods/cao-window-panel/` | v0.1.0 |
 | `mods/focus-status/` | `main.js`, `mod.json` | `~/.config/herdr-app/mods/focus-status/` | v0.2.0 |

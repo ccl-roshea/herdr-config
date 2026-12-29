@@ -60,3 +60,18 @@ test("#68 (FR3.2, R-03): lib/tree.js names both icons in cao-window-side, and ev
   const dist = distFiles();
   for (const icon of icons) assert.ok(dist.includes(`dist/${icon}`), `dist/${icon} is not built`);
 });
+
+// #72: no layout runs cao-window-side with section "agents" since #68, so the section and the three icons only it drew
+// are gone. Why: code and installed files that nothing reaches.
+test("#72: the repo packs no crown or pin icon, and cao-window-side has no agents section", () => {
+  const files = tracked();
+  for (const f of ["crown.svg", "pin-filled.svg", "pin-tilted.svg"])
+    assert.ok(!files.includes(`mods/cao-window-side/${f}`), `mods/cao-window-side/${f} is tracked`);
+  assert.deepEqual(
+    distFiles().filter((f) => /\/(crown|pin-filled|pin-tilted)\.svg$/.test(f)),
+    [],
+  );
+  const src = fs.readFileSync(path.join(repo, "mods/cao-window-side/main.js"), "utf8");
+  for (const gone of ["tickAgents", "agentsBody", "agentRowView", "cao-agents", "crownIcon", "pinIcon", '=== "agents"'])
+    assert.ok(!src.includes(gone), `mods/cao-window-side/main.js still has ${gone}`);
+});

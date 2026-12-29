@@ -1,15 +1,12 @@
-// Changed by herdr-config from CAO v2.6.0 examples/herdr-app-cao-window: with block prop treeSessions (layout tree only), Schedules and Workflows buttons beside "+", the right sidebar's list polls and show/hide (as cao-window-tabs), and a click stamp on the selected CAO session; every click on a CAO session whose terminal has no pane peeks it, in every layout, through lib/ui.js focusTerminal (#31); (U12), with treeSessions, a 10 s health check stamping checkedAt in caowin.cao, the heading Sessions (unreachable), no retry note and dimmed rows while CAO is unreachable; (#47) a section `bar` (layout tree, right of sheet-tabs): a divider and the labelled Schedules and Workflows buttons, a press writing caowin.rside and a run mark caowin.barRun, and showing or hiding the panel and fetching the open list once itself while the Sessions block is not shown; the Sessions block's first panel sync keeps a panel opened by a bar press of this Herdr run; (#51) with treeSessions, the Sessions row highlighted is the focused agent's CAO session (followed on the tick, published to caowin.sessionsMark), never the stored selection; and (#48) the bar block ticking on the Sessions timer line and polling the open list itself while the Sessions block is not shown; (r2 U2) every copy reads nextCommand() and the bar copy alone acts on layout tree's keys: new (the "+"), schedules and workflows (the bar buttons, via barAct), next-top and prev-top (alt-n / alt-p over tree-side.tops, lib/tree.js topStep); (r2 U3) badges with two letters in the theme's fg or bg (sessionBadge(..., t)), and with treeSessions the highlighted Sessions row scrolled into view once per highlight change (ScrollHandle, newSessionsScroll, trackSessions, probe caowin.sessionsScroll); (r2 U5) with treeSessions the root clips instead of scrolling, so the Sessions list scrolls itself, and the probe gets the list's place {y, view, content} once the request has run (sessionsSettle).
-// The left sidebar of the CAO window: one mod, two layout blocks told apart by props().section. "sessions" is
-// one line per session (lib/agents.js sessionLine) with the header "+" that opens the dialog;
-// "agents" is the selected session's header lines and agent tree (agentsHeader, agentRows). Every row is one line:
-// a session's letter badge or an agent's program logo, a name that ends in an ellipsis when it does not fit, and at the
-// right end the state mark (and for an agent its age before it and its pin after it, as in Herdr's own lists); the
+// Changed by herdr-config from CAO v2.6.0 examples/herdr-app-cao-window: with block prop treeSessions (layout tree only), Schedules and Workflows buttons beside "+", the right sidebar's list polls and show/hide (as cao-window-tabs), and a click stamp on the selected CAO session; every click on a CAO session whose terminal has no pane peeks it, in every layout, through lib/ui.js focusTerminal (#31); (U12), with treeSessions, a 10 s health check stamping checkedAt in caowin.cao, the heading Sessions (unreachable), no retry note and dimmed rows while CAO is unreachable; (#47) a section `bar` (layout tree, right of sheet-tabs): a divider and the labelled Schedules and Workflows buttons, a press writing caowin.rside and a run mark caowin.barRun, and showing or hiding the panel and fetching the open list once itself while the Sessions block is not shown; the Sessions block's first panel sync keeps a panel opened by a bar press of this Herdr run; (#51) with treeSessions, the Sessions row highlighted is the focused agent's CAO session (followed on the tick, published to caowin.sessionsMark), never the stored selection; and (#48) the bar block ticking on the Sessions timer line and polling the open list itself while the Sessions block is not shown; (r2 U2) every copy reads nextCommand() and the bar copy alone acts on layout tree's keys: new (the "+"), schedules and workflows (the bar buttons, via barAct), next-top and prev-top (alt-n / alt-p over tree-side.tops, lib/tree.js topStep); (r2 U3) badges with two letters in the theme's fg or bg (sessionBadge(..., t)), and with treeSessions the highlighted Sessions row scrolled into view once per highlight change (ScrollHandle, newSessionsScroll, trackSessions, probe caowin.sessionsScroll); (r2 U5) with treeSessions the root clips instead of scrolling, so the Sessions list scrolls itself, and the probe gets the list's place {y, view, content} once the request has run (sessionsSettle). (#72) The "agents" section (the selected session's header lines, agent tree, pins, recap and flow link) is removed: no layout runs it since #68.
+// The left sidebar of the CAO window: one mod, its layout blocks told apart by props().section. "sessions" is
+// one line per session (lib/agents.js sessionLine) with the header "+" that opens the dialog; "bar" is the Schedules
+// and Workflows buttons of layout tree. Every row is one line: a session's letter badge, a name that ends in an
+// ellipsis when it does not fit, and at the right end the state mark; the
 // state's words and the other facts are the row's tooltip, and an honesty label is never cut (each
 // `truncate()` below says what it cuts). The rules live in
 // lib/agents.js, lib/shell.js and lib/logic.js; this file watches Herdr's push data, fetches the per-terminal fallback for
-// terminals without a cao.profile label, and the health probe, and draws. The Sessions copy runs `tick`; the Agents copy runs `tickAgents` (the recap read
-// and a repaint) and none of the Sessions duties, so herdr.seen is written once per focus and the fallback
-// fetches do not double.
+// terminals without a cao.profile label, and the health probe, and draws. The Sessions copy runs `tick`.
 //
 // Every CAO call goes through callCao (lib/cao.js): exec on the CAO machine through herdr-core, never
 // fetch. The mods share state through shared() keys under "caowin." (KEYS below).
@@ -46,15 +43,15 @@ import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { exec, hc, spaces, machines, terminals, focused, layout, run, theme, props, shared, setShared, checking, window, nextCommand } from "herdr";
 import { callCao, seg, AUTH_MESSAGE } from "./cao.js";
 import { createStore } from "./store.js";
-import { shapeMark, pinIcon, programMark, crownIcon, sessionBadge, focusTerminal, hasPane, openDialog, dialogBusyNotice } from "./ui.js";
-import { sessionLine, agentRows, pinMark, focusedRow, sessionSelection, agentsHeader, sessionsHeader, foldSummary, badgeColors, badgeFill, goalLines, CROWN_MARK } from "./agents.js";
+import { shapeMark, sessionBadge, focusTerminal, hasPane, openDialog, dialogBusyNotice } from "./ui.js";
+import { sessionLine, sessionSelection, sessionsHeader, foldSummary, badgeColors, badgeFill } from "./agents.js";
 import { rsideStep, rsideLayoutStep, initialLayoutState, listView } from "./shell.js";
 import { flowRows, publishedFlows, flowsPollDue } from "./flows.js";
 import { workflowsPollDue, WORKFLOW_RUNS_LIMIT } from "./workflows-view.js";
 import { sessionsButtons, barButtons, barPress, barLayoutState, barPollList, focusedSessionName, TREE_HEALTH_MS, healthStamp, treeSessionsHead, treeSessionsNote, topStep, TOPS_KEY, sessionsScroll, sessionsSettle, SESSIONS_SCROLL_KEY } from "./tree.js";
 import {
   buildModel, holdModel, sharedCache, cacheKey, shownBlock, fallbackPlan, markPending, fallbackResult, prunePins, initialObs, observe, quietHint,
-  filterSessions, navStep, applyOutcome, writesDisabled, readOfThisTurn, repaintDue,
+  filterSessions, navStep, applyOutcome, writesDisabled,
   headerNote, rememberFinishedSeen, seenWrite, seenVerify, SEEN_MODE_DEFAULT,
 } from "./logic.js";
 
@@ -62,8 +59,8 @@ const KEYS = {
   selection: "caowin.selection", pins: "caowin.pins", seen: "caowin.seen", drafts: "caowin.drafts",
   filter: "caowin.filter", cache: "caowin.cache", cao: "caowin.cao",
   colors: "caowin.colors",                    // session name -> the colour name of its letter badge (Herdr's spaces rule, see badgeColors)
-  rside: "caowin.rside",                      // the right sidebar's state; the Agents block's flow link writes it
-  flows: "caowin.flows",                      // the trimmed flow list the top bar publishes; the Agents header reads it
+  rside: "caowin.rside",                      // the right sidebar's state
+  flows: "caowin.flows",                      // the trimmed flow list this mod publishes in layout tree
   barRun: "caowin.barRun",                    // #47 R-02: the run mark (RUN) of the last bar press
   sessionsMark: "caowin.sessionsMark",        // #51: the session the Sessions block highlights in `tree`, or null; only the smoke run reads it
 };
@@ -73,7 +70,6 @@ const RUN = `${Date.now()}-${Math.random()}`;
 // The layout block of each section (make-window.jq) and the size a fold returns to.
 const BLOCKS = {
   sessions: { id: "cao-sessions", title: "Sessions", open: { weight: 1 } },
-  agents: { id: "cao-agents", title: "Agents", open: { weight: 1 } },
   bar: { id: "cao-tree-bar", title: "", open: { px: 210 } },   // #47: never folds; #48: ticks only to poll the open list (tickBar)
 };
 // treeSessions only: the keys cao-window-tabs keeps in `cao`, and the right sidebar's block.
@@ -84,13 +80,9 @@ const TREE_KEYS = {
 const RSIDE_BLOCK = "cao-window-panel";
 const TICK_MS = 1000;
 const HEALTH_MS = 60_000;
-const REPAINT_MS = 30_000;      // the times in state age; a repaint redraws the whole window, so rarely
 const COLLAPSED_PX = 34;        // the header row: what a fold resizes the block to
 const COLLAPSED_MAX_PX = 40;    // a block this short or shorter reads as folded
-const PIN_SLOT = 18;            // the pin's width: its 14 px drawing and 2 px of padding on each side
 const listOf = (v) => (Array.isArray(v) ? v : []);
-const focusKey = () => `${focused()?.terminal ?? ""}|${focused()?.agent ?? ""}`;   // the terminal Herdr has focused, as one comparable string
-const finishedTurn = (t) => t.state === "done" || t.state === "idle";
 
 // The small text of a row that must be read whole (an honesty label, a note, an age): it does not shrink and
 // does not wrap, so the name beside it is what gives way, and none of it is ever cut (cao-window-honesty-labels).
@@ -108,20 +100,16 @@ export default class CaoSide extends View {
     this.lastHealth = 0;
     this.quiet = "";
     this.lastModel = null;                          // the last model that had sessions
-    this.reads = {};                                // Agents: terminal id -> {turn, text}, the screen read once per finished turn
-    this.paintedAt = Date.now();                    // Agents: when the block last painted (the times in state age)
-    this.paintedFocus = "";                         // Agents: the terminal Herdr had focused at the last paint (the highlighted row)
     this.nav = { index: 0, active: false };
     this.items = [];
     this.height = null;
-    this.width = null;   // the block's width as last drawn: the recap's clamp reads it (goalLines)
+    this.width = null;   // the block's width as last drawn: the Sessions title is shortened to it (sessionsHeader)
     this.keys = cx.focus_handle();
     this.treeSessions = props()?.treeSessions === true;   // layout tree only: the U6 methods below run only with it
     this.listPolls = this.treeSessions || this.section === "bar";   // #47 R-01: the bar also runs pollFlows, pollWorkflows, publishList
     this.newSessionsScroll();                       // r2 U3: before the check's return, so a check render can attach it
     if (checking()) return;                         // a check renders once: no timers, no exec
     if (this.section === "sessions" || this.section === "bar") cx.timer.every(TICK_MS, (cx) => this.tick(cx));
-    else if (this.section === "agents") cx.timer.every(TICK_MS, (cx) => this.tickAgents(cx));
     this.watchCommands(cx);
   }
 
@@ -202,37 +190,6 @@ export default class CaoSide extends View {
     }
   }
 
-  // The Agents copy's own tick: the recap of the selected session's talkable agent, read once per finished turn
-  // (and so the context percentage), the profiles and callers the Sessions copy has learned since (adoptCache), and a
-  // repaint now and then so the times in state age. No fetch and no write.
-  tickAgents(cx) {
-    const m = this.model();
-    this.adoptCache(m, cx);
-    const sel = sessionSelection(this.store.get(KEYS.selection));
-    const s = sel ? m.sessions.find((x) => x.name === sel.name) : undefined;
-    for (const t of s?.talkable ?? []) {
-      if (finishedTurn(t) && t.turn >= 1 && this.reads[t.id]?.turn !== t.turn) this.readScreen(cx, t);
-    }
-    if (focusKey() !== this.paintedFocus) cx.notify();      // the focus moved (agent.next, space.select, a click elsewhere): the highlighted row follows
-    if (repaintDue(this.paintedAt, Date.now(), REPAINT_MS)) { this.paintedAt = Date.now(); cx.notify(); }
-  }
-
-  // `hc read <machine>/<terminal>` through the window's own core, where the CAO machine is listed (the same
-  // route as the seen label write). The recap and the context percentage are read from that text, and only
-  // while the agent is still at the turn the text was read at (readOfThisTurn).
-  readScreen(cx, t) {
-    this.reads[t.id] = { turn: t.turn };            // no second read for this turn, whatever happens
-    cx.spawn(async (cx2) => {
-      let text = "";
-      try {
-        const r = await hc(["read", t.address]);
-        if (r?.code === 0) text = r.stdout;
-      } catch { /* the block then shows no recap: nothing is inferred */ }
-      this.reads[t.id] = { turn: t.turn, text };
-      cx2.notify();
-    });
-  }
-
   cfg(m) { return { machine: m.machine, port: m.props?.caoPort }; }
 
   // GET /terminals/{id}, once per terminal without a cao.profile label (an older server, or a restored window).
@@ -257,16 +214,6 @@ export default class CaoSide extends View {
     this.cache = next.cache;
     if (cacheKey(next.published) === cacheKey(stored)) return;
     this.store.set(KEYS.cache, next.published);
-  }
-
-  // The Agents copy never fetches, so its own cache was only what the shared key held when it started: a terminal that came later stayed
-  // unresolved and its tree was drawn flat. Every tick it takes the answered entries under the shared key (a read of a local value), and
-  // repaints when that taught it something.
-  adoptCache(m, cx) {
-    const next = sharedCache(this.cache, m.terms.map((x) => x.id), {}, this.store.get(KEYS.cache));
-    if (cacheKey(next.cache) === cacheKey(this.cache)) return;
-    this.cache = next.cache;
-    cx.notify();
   }
 
   // GET /health at start and every minute: the "CAO unreachable" note works when no fallback fetch runs.
@@ -538,27 +485,13 @@ export default class CaoSide extends View {
     this.store.set(KEYS.filter, null);
   }
 
-  // "Started by schedule X": opens the right sidebar at that schedule. The top bar's tick shows the block.
-  openFlow(name) {
-    const state = this.store.get(KEYS.rside);
-    this.store.set(KEYS.rside, rsideStep(state, { type: "link", list: "flows", item: name }));
-  }
-
   // Enter on a row: a session line selects its session and focuses its agent, and an agent row focuses its
   // terminal (the selected session stays).
   openItem(item, m) {
     if (item.section === "sessions") {
       const s = m.sessions.find((x) => x.name === item.id);
       if (s) this.openRow(s);
-    } else if (item.section === "agents") {
-      const t = m.terms.find((x) => x.id === item.id);
-      if (t) focusTerminal(t.address);
     }
-  }
-
-  togglePin(id) {
-    const pins = listOf(this.store.get(KEYS.pins));
-    this.store.set(KEYS.pins, pins.includes(id) ? pins.filter((x) => x !== id) : [...pins, id]);
   }
 
   // ---------- fold: the block's height lives in the layout, which Herdr saves ----------
@@ -591,7 +524,6 @@ export default class CaoSide extends View {
     const item = a && this.items[step.index];
     if (a?.type === "fold") this.setFold(a.section, a.folded);
     else if (a?.type === "open" && item) this.openItem(item, this.model());
-    else if (a?.type === "pin") this.togglePin(a.id);
     cx.notify();
   }
 
@@ -600,22 +532,17 @@ export default class CaoSide extends View {
   // The title, its tooltip and the folded summary of this block's header, and whether it carries the filter's clear control.
   // Sessions: `Sessions` (or `Sessions M of S . filter: <name>` while a filter is on, shortened by sessionsHeader to what fits
   // the block's width, the whole text in the tooltip) and its count when folded;
-  // Agents: `Agents . <session>` and the session's name or "none selected" when folded.
-  headParts(m, folded, ag) {
-    if (this.section === "sessions") {
-      const filter = this.store.get(KEYS.filter) ?? null;
-      const head = sessionsHeader(m.sessions, filterSessions(m.sessions, filter, m.replied), filter, this.width);
-      return this.unreachableHead(folded ? { title: "Sessions", tip: "Sessions", summary: foldSummary("sessions", m.sessions), clearable: false } : { title: head.text, tip: head.full, summary: "", clearable: head.clearable });
-    }
-    const title = folded ? "Agents" : ag.head.title;
-    return { title, tip: title, summary: folded ? foldSummary("agents", ag.name) : "", clearable: false };
+  headParts(m, folded) {
+    const filter = this.store.get(KEYS.filter) ?? null;
+    const head = sessionsHeader(m.sessions, filterSessions(m.sessions, filter, m.replied), filter, this.width);
+    return this.unreachableHead(folded ? { title: "Sessions", tip: "Sessions", summary: foldSummary("sessions", m.sessions), clearable: false } : { title: head.text, tip: head.full, summary: "", clearable: head.clearable });
   }
 
-  headerView(t, m, folded, ag) {
+  headerView(t, m, folded) {
     const cao = this.store.get(KEYS.cao);
     const off = writesDisabled(cao, this.view);
-    const head = this.headParts(m, folded, ag);
-    const plus = this.section === "agents" ? null : h_flex().id(`cao-plus-${this.section}`).w(22).h(22).flex_none().items_center().justify_center().rounded(6)   // fixed: a control with one character
+    const head = this.headParts(m, folded);
+    const plus = h_flex().id(`cao-plus-${this.section}`).w(22).h(22).flex_none().items_center().justify_center().rounded(6)   // fixed: a control with one character
       .bg(t.surface).text_color(off ? t.dim : t.foreground).when(off, (e) => e.opacity(0.5))
       .when(!off, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => { cx.stop_propagation(); this.newSession(); cx.notify(); }))
@@ -629,21 +556,15 @@ export default class CaoSide extends View {
         .text_size(11).text_color(t.foreground).cursor_pointer().hover((st) => st.bg(t.hover))
         .on_click((_e, cx) => { cx.stop_propagation(); this.clearFilter(); cx.notify(); })
         .child("clear")))
-      .when(Boolean(plus), (e) => e.child(this.treeButtons(t, plus)));
+      .child(this.treeButtons(t, plus));
   }
 
   // The lines under the header: what is wrong, in the words of lib/logic.js and lib/cao.js.
   noticeLines(t, m) {
     const cao = this.store.get(KEYS.cao);
-    if (this.section === "agents") return [this.store.notice(), dialogBusyNotice()].filter(Boolean).map((line) => div().flex_none().px(12).pb(4).text_size(11).text_color(t.blocked).child(line));
     const note = this.treeNote(headerNote({ connected: m.connected, unreachable: cao?.unreachable === true }), m);
     return [cao?.auth === true ? AUTH_MESSAGE : null, note, this.store.notice(), dialogBusyNotice()].filter(Boolean)
       .map((line) => div().flex_none().px(12).pb(4).text_size(11).text_color(t.blocked).child(line));
-  }
-
-  renderBody(t, m, ag) {
-    if (this.section === "sessions") return this.sessionsBody(t, m);
-    return this.agentsBody(t, m, ag);
   }
 
   // The colour name of every session's badge: Herdr's spaces rule (badgeColors, lib/agents.js) over all the sessions, not only the ones
@@ -695,86 +616,6 @@ export default class CaoSide extends View {
       .when(line.shape !== null, (e) => e.child(shapeMark(line.shape, t)));
   }
 
-  // What the Agents block shows: the selected session (or the stored selection naming a session the list no longer
-  // has) and its header from agentsHeader. The recap and the context percentage
-  // come from the screen read of the talkable root, shown only while that root is still at the turn it was read at.
-  agentsModel(m) {
-    const sel = sessionSelection(this.store.get(KEYS.selection));
-    const found = sel ? m.sessions.find((x) => x.name === sel.name) : undefined;
-    const root = found?.talkable[0];
-    const read = root ? readOfThisTurn(root, this.reads[root.id]) : null;
-    const head = agentsHeader(found ?? sel, listOf(this.store.get(KEYS.flows)), m.props, { text: read?.text });
-    return { name: sel?.name ?? null, found, head };
-  }
-
-  // The recap, the one multi-line text of the left sidebar: its honesty label on a line of its own above, never clipped, then
-  // the text wrapped to at most three lines at the size of the agent rows, with an ellipsis after the third (goalLines, a pure clamp: the
-  // toolkit has no line clamp). The whole text is the tooltip. Every row of the sidebar stays one line.
-  recapView(t, recap) {
-    return v_flex().id("cao-tg-recap").px(8).gap(2).tooltip(recap.text)
-      .child(whole(recap.label, t.dim))
-      .children(goalLines(recap.text, this.width).map((line, i) => div().id(`cao-tx-recap-${i}`).min_w(0).truncate().text_size(12.5).child(line)));   // truncates: a line of the recap that the clamp already made fit; the tooltip has it whole
-  }
-
-  // One header line of text and its honesty label (the context percentage). The text gives way (an ellipsis, its words in the tooltip) and the
-  // label never does.
-  tagged(t, text, label) {
-    const note = whole(label, t.dim);
-    const key = label.replace(/\W+/g, "-");
-    return h_flex().id(`cao-tg-${key}`).px(8).gap(6).items_center()
-      .child(div().id(`cao-tx-${key}`).flex_1().min_w(0).truncate().text_size(12).tooltip(text).child(text))   // truncates: the context line's text; the tooltip has it whole
-      .child(note);
-  }
-
-  // The selected session's header lines, then its agent tree in the order of who started whom.
-  agentsBody(t, m, ag) {
-    const now = Date.now();
-    this.paintedAt = now;
-    const { head, found } = ag;
-    const tree = found ? agentRows(found, m.pins, { now, replied: m.replied, local: m.local }) : { rows: [] };
-    this.paintedFocus = focusKey();
-    const focus = focusedRow(tree, focused());   // which row holds the terminal Herdr has focused
-    const flowText = head.flow === null ? "" : head.flow.schedule ? `${head.flow.text} \u00b7 ${head.flow.schedule}` : head.flow.text;
-    return v_flex().id("cao-agents-list").flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(2)
-      .when(m.dimmed, (e) => e.opacity(0.5))
-      .when(head.note !== null, (e) => e.child(div().id("cao-d-note").px(8).py(4).truncate().text_size(12).text_color(t.dim).tooltip(head.note).child(head.note)))   // truncates: the note about the selected session; the tooltip has it whole
-      // The flow link's label on a line of its own above it, as the recap's: beside the link it took the room and left "Start...".
-      .when(head.flow !== null, (e) => e.child(v_flex().id("cao-tg-flow").px(8).gap(2)
-        .child(whole(head.flow.label, t.dim))
-        .child(h_flex().id("cao-d-flow").items_center().cursor_pointer().tooltip(flowText)
-          .on_click((_e, cx) => { this.openFlow(head.flow.flow); cx.notify(); })
-          .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.accent).child(flowText)))))   // truncates: "Started by schedule X" and its times; the tooltip has them whole
-      .when(head.recap !== null, (e) => e.child(this.recapView(t, head.recap)))
-      .when(head.context !== null, (e) => e.child(this.tagged(t, `context ${head.context.percent}%`, head.context.label)))
-      .children(tree.rows.map((r) => this.agentRowView(t, r, found, focus)));
-  }
-
-  // One agent as one line, as a row of Herdr's Agents list: the logo of its program, its name, its best-guess label and
-  // parent note, its age, its status shape and, in the 18 px slot at the right end, the pin of a worker, the crown of the session's
-  // main agent or nothing (another talkable agent). The indentation shows who started whom. The tooltip
-  // says the state in words and the other facts. A click focuses the terminal and leaves the selected session as it is.
-  agentRowView(t, r, session, focus) {
-    const index = this.items.length;
-    this.items.push({ kind: "row", section: "agents", id: r.id, worker: r.worker, session: session.name });
-    const isFocus = focus === r.id;
-    return h_flex().id(`cao-r-${r.id}`).py(4).pr(8).pl(8 + r.depth * 14).gap(6).items_center().text_size(12.5).rounded(6)
-      .when(isFocus, (e) => e.bg(t.selected)).when(!isFocus && this.nav.active && this.nav.index === index, (e) => e.bg(t.hover))
-      .cursor_pointer().hover((st) => st.bg(t.hover)).tooltip(r.tip)
-      .on_click(() => { this.nav = { index, active: false }; focusTerminal(r.term.address); })
-      .child(programMark(r.icon, t, 16, t.foreground))
-      .child(div().flex_1().min_w(0).truncate().child(r.name))   // truncates: the agent's name; the tooltip has it whole
-      .when(r.label !== null, (e) => e.child(whole(r.label, t.dim)))
-      .when(r.parentNote !== null, (e) => e.child(whole(r.parentNote, t.dim)))
-      .when(r.age !== null, (e) => e.child(whole(r.age, t.dim)))
-      .child(shapeMark(r.shape, t))
-      .when(r.slot === "blank", (e) => e.child(div().w(PIN_SLOT).flex_none()))
-      .when(r.slot === "crown", (e) => e.child(h_flex().w(PIN_SLOT).flex_none().items_center().justify_center().child(crownIcon(CROWN_MARK, t))))
-      .when(r.slot === "pin", (e) => e.child(h_flex().id(`cao-pin-${r.id}`).p(2).flex_none().items_center().rounded(4)
-        .cursor_pointer().hover((st) => st.bg(t.hover)).tooltip(r.pinTip)
-        .on_click((_e, cx) => { cx.stop_propagation(); this.togglePin(r.id); cx.notify(); })
-        .child(pinIcon(pinMark(r.pinned), t))));
-  }
-
   // #47 (FR3.2, FR3.3, FR3.5): the `bar` section: a 1 px divider, then Schedules and Workflows drawn as cao-window-tabs'
   // barButton (icon 14, word 12, the selected fill while its list is open, the hover fill). Review R-04: placed as
   // sheet-tabs' Files and Changes beside it (a 35 px strip at the bottom of the row, buttons 28 px high, centred), so
@@ -818,18 +659,17 @@ export default class CaoSide extends View {
     const m = this.model();
     const folded = this.isFolded(this.section);
     this.items = [{ kind: "header", section: this.section }];
-    const ag = this.section === "agents" ? this.agentsModel(m) : null;
     const root = this.rootScroll(v_flex().id(`cao-side-${this.section}`).size_full().min_h(0)).bg(t.chrome)
       .border_t(1).border_color(t.border).text_color(t.foreground).text_size(13)
       .track_focus(this.keys).on_key_down((e, cx) => this.onKey(e, cx)).on_click(() => this.keys.focus())
       .on_size_change((size, cx) => {
         const width = size?.width ?? null;
         this.height = size?.height ?? null;
-        if (width !== this.width) { this.width = width; cx?.notify(); }   // the recap's lines follow a drag of the sidebar's edge
+        if (width !== this.width) { this.width = width; cx?.notify(); }   // the title follows a drag of the sidebar's edge
       })
-      .child(this.headerView(t, m, folded, ag));
+      .child(this.headerView(t, m, folded));
     if (folded) return root;
-    const body = this.renderBody(t, m, ag);
+    const body = this.sessionsBody(t, m);
     return root.children(this.noticeLines(t, m)).when(Boolean(body), (e) => e.child(body));
   }
 }

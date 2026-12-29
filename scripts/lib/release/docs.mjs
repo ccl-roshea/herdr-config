@@ -14,7 +14,7 @@ const mod = (name, files) => ({ src: `dist/mods/${name}/`, files, target: `mods/
 // home, so a README target is checked as "~/" ... "herdr-app/" plus this. #68: as the tarball holds it now, not as
 // v0.1.0 shipped it: the layout `cao` and the mod cao-window-tabs are gone, their two icons are cao-window-side's.
 export const C1_V0_1_0 = [
-  mod("cao-window-side", ["main.js", "mod.json", "crown.svg", "pin-filled.svg", "pin-tilted.svg", "flows.svg", "workflows.svg"]),
+  mod("cao-window-side", ["main.js", "mod.json", "flows.svg", "workflows.svg"]),
   mod("cao-window-status", ["main.js", "mod.json"]),
   mod("cao-window-panel", ["main.js", "mod.json"]),
 ];
