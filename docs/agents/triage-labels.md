@@ -1,6 +1,6 @@
 # Triage labels
 
-The five triage roles and the two category labels, as GitHub labels in this repo. The `wayfinder:*` labels: `issue-tracker.md`, Wayfinding.
+The five triage roles and the two category labels, as GitHub labels in this repo.
 
 | Role in the skills | Label | Meaning |
 |---|---|---|

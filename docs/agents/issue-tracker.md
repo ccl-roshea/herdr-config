@@ -1,17 +1,17 @@
 # Issue tracker: GitHub Issues
 
-Issues and specs for this repo live in GitHub Issues, repo `ccl-roshea/herdr-config`.
+Tickets for this repo live in GitHub Issues, repo `ccl-roshea/herdr-config`.
 
 - Plain GitHub Issues under a user account: no issue types, no fields, no Project.
 - Labels carry the triage role and the category.
 - These are the whole rules for this repo.
 - Role and category labels: `triage-labels.md`.
-- `.scratch/` is not the tracker. Never write a ticket, spec or map there.
+- `.scratch/` is not the tracker. Never write a ticket there.
 
 ## Rules
 
-- An open issue carries one role label and one category label, except a Map and its Decisions (Wayfinding, below). A closed one keeps its category label, and `wontfix` keeps its role label too.
-- A Spec is one issue. Its Tickets are its sub-issues: `gh issue create --parent SPEC ...`, or `gh issue edit SPEC --add-sub-issue CHILD`.
+- An open issue carries one role label and one category label. A closed one keeps its category label, and `wontfix` keeps its role label too.
+- Goals and Plans live in the organisation `caracalcorp`: `~/rs/pm/docs/agents/github.md`, Kinds. A Ticket here can be a sub-issue of one, across owners: `gh issue create --parent URL ...`, or `gh issue edit URL --add-sub-issue CHILD_URL`.
 - Blocking: native "blocked by" only, never a `Blocked by` line in the body. `--blocked-by N,N` on create, or `gh issue edit CHILD --add-blocked-by BLOCKER`.
   - Open blockers: `gh api repos/ccl-roshea/herdr-config/issues/N --jq .issue_dependencies_summary.blocked_by`. 0 means startable.
   - `gh issue view N --json blockedBy` also lists closed blockers. Filter them: `--jq '[.blockedBy.nodes[] | select(.state == "OPEN")] | length'`.
@@ -32,11 +32,3 @@ Issues and specs for this repo live in GitHub Issues, repo `ccl-roshea/herdr-con
 | Close | Comment the reason first, then `gh issue close N`. `--reason "not planned"` for `wontfix` |
 
 - On an already-closed issue `gh issue close --comment` drops the comment and still exits 0.
-
-## Wayfinding
-
-- Map: one issue labelled `wayfinder:map`, holding the Notes, Decisions so far and Fog body.
-- Decision: a sub-issue of the Map, labelled `wayfinder:research`, `wayfinder:prototype`, `wayfinder:grilling` or `wayfinder:task`. A Map and its Decisions carry only `wayfinder:*` labels: no role, no category.
-- Frontier: the Map's open sub-issues (`gh issue view MAP --json subIssues`), less any with an open blocker or an assignee. First in Map order wins.
-- Claim: `gh issue edit N --add-assignee @me`, the session's first write.
-- Resolve: comment the answer, close the issue, add a gist and link to the Map's Decisions so far.
