@@ -1,34 +1,17 @@
 # Issue tracker: GitHub Issues
 
-Tickets for this repo live in GitHub Issues, repo `ccl-roshea/herdr-config`.
+Tickets for this repo live in GitHub Issues.
 
-- Plain GitHub Issues under a user account: no issue types, no fields, no Project.
-- Labels carry the triage role and the category.
-- These are the whole rules for this repo.
-- Role and category labels: `triage-labels.md`.
+- Repo: `ccl-roshea/herdr-config`. Work item IDs look like `#12`.
+- How the skills use it: `~/rs/pm/docs/agents/github.md`. Read it before any tracker operation. What differs here is below.
 - `.scratch/` is not the tracker. Never write a ticket there.
 
-## Rules
+## What differs from the organisation's repos
 
-- An open issue carries one role label and one category label. A closed one keeps its category label, and `wontfix` keeps its role label too.
-- Goals and Plans live in a repo of their own: `~/rs/home/CLAUDE.md`, Issue tracker. A Ticket here can be a sub-issue of one, across the two accounts: `gh issue create --parent URL ...`, or `gh issue edit URL --add-sub-issue CHILD_URL`.
-- Blocking: native "blocked by" only, never a `Blocked by` line in the body. `--blocked-by N,N` on create, or `gh issue edit CHILD --add-blocked-by BLOCKER`.
-  - Open blockers: `gh api repos/ccl-roshea/herdr-config/issues/N --jq .issue_dependencies_summary.blocked_by`. 0 means startable.
-  - `gh issue view N --json blockedBy` also lists closed blockers. Filter them: `--jq '[.blockedBy.nodes[] | select(.state == "OPEN")] | length'`.
-- A PR that finishes a Ticket: `Closes #N` in its body.
-- PRs from outside are not treated as feature requests (`/triage` asks).
-- Publish to the tracker: create an issue. No branch or worktree: the issue is not a file.
-- `gh` infers the repo from the clone's remote. File issues only into the repo the work belongs to.
+This repo sits under the user account `ccl-roshea`, not in the `caracalcorp` organisation.
 
-## Calls
-
-| Job | Call |
-|---|---|
-| Create | `gh issue create --title ... --body-file ...` |
-| Read | `gh issue view N --json number,title,body,labels,comments` |
-| List | `gh issue list --state open --json number,title,body,labels,comments`, with `--label` filters |
-| Comment | `gh issue comment N --body-file ...` |
-| Label | `gh issue edit N --add-label ...` / `--remove-label ...` |
-| Close | Comment the reason first, then `gh issue close N`. `--reason "not planned"` for `wontfix` |
-
-- On an already-closed issue `gh issue close --comment` drops the comment and still exits 0.
+- The differences are those of `~/rs/cfg-work/docs/agents/issue-tracker.md`, "What differs from the organisation's repos": no Project, its own `fieldId`s for Doer, and how to read State and Doer.
+- Goals and Plans live in `ccl-roshea/pm`: `~/rs/pm-personal/docs/agents/github.md`. A Ticket here can be a sub-issue of one.
+- Never link a Ticket here to an issue in the organisation.
+- Search with `-R ccl-roshea/herdr-config`.
+- `bug` and `enhancement` stay as labels: the category.

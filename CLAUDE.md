@@ -17,7 +17,7 @@ GitHub Issues in `ccl-roshea/herdr-config`, via `gh`. A Ticket can sit under a G
 
 ### Triage labels
 
-GitHub labels: the five default state roles, `bug` / `enhancement` for category. See `docs/agents/triage-labels.md`.
+Triage roles are States, with a Doer; `bug` / `enhancement` are labels, for category. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
