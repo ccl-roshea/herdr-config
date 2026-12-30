@@ -13,7 +13,7 @@ Job: hold the operator's Herdr configuration, and release it for `cfg` to instal
 
 ### Issue tracker
 
-GitHub Issues in `ccl-roshea/herdr-config`, via `gh`. A Ticket can sit under a Goal or Plan in `caracalcorp`; blocking is native. See `docs/agents/issue-tracker.md`.
+GitHub Issues in `ccl-roshea/herdr-config`, via `gh`. A Ticket can sit under a Goal or Plan; blocking is native. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
