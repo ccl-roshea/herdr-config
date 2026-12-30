@@ -13,11 +13,11 @@ Job: hold the operator's Herdr configuration, and release it for `cfg` to instal
 
 ### Issue tracker
 
-GitHub Issues in `ccl-roshea/herdr-config`, via `gh`. A spec is a parent issue, its tickets sub-issues; blocking is native. See `docs/agents/issue-tracker.md`.
+GitHub Issues in `ccl-roshea/herdr-config`, via `gh`. A Ticket can sit under a Goal or Plan in `caracalcorp`; blocking is native. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
-GitHub labels: the five default state roles, `bug` / `enhancement` for category, `wayfinder:*` for wayfinder. See `docs/agents/triage-labels.md`.
+GitHub labels: the five default state roles, `bug` / `enhancement` for category. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
