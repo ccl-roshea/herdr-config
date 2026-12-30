@@ -11,7 +11,7 @@ Tickets for this repo live in GitHub Issues, repo `ccl-roshea/herdr-config`.
 ## Rules
 
 - An open issue carries one role label and one category label. A closed one keeps its category label, and `wontfix` keeps its role label too.
-- Goals and Plans live in the organisation `caracalcorp`: `~/rs/pm/docs/agents/github.md`, Kinds. A Ticket here can be a sub-issue of one, across owners: `gh issue create --parent URL ...`, or `gh issue edit URL --add-sub-issue CHILD_URL`.
+- Goals and Plans live in a repo of their own: `~/rs/home/CLAUDE.md`, Issue tracker. A Ticket here can be a sub-issue of one, across the two accounts: `gh issue create --parent URL ...`, or `gh issue edit URL --add-sub-issue CHILD_URL`.
 - Blocking: native "blocked by" only, never a `Blocked by` line in the body. `--blocked-by N,N` on create, or `gh issue edit CHILD --add-blocked-by BLOCKER`.
   - Open blockers: `gh api repos/ccl-roshea/herdr-config/issues/N --jq .issue_dependencies_summary.blocked_by`. 0 means startable.
   - `gh issue view N --json blockedBy` also lists closed blockers. Filter them: `--jq '[.blockedBy.nodes[] | select(.state == "OPEN")] | length'`.
